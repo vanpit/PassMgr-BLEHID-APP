@@ -1,0 +1,86 @@
+# PassMgr — aplikacja startowa
+
+Prototyp Android / Avalonia dla protokołu BLE v1 z `..\PassMgr_BLE_iface\docs\protocol.md`.
+Aplikacja skanuje wyłącznie w czasie pracy na pierwszym planie, paruje dongiel
+przez systemowy dialog Bluetooth i ponawia połączenie po rozłączeniu. Android 12+
+wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje
+również uprawnienia lokalizacji (oraz włączonej lokalizacji). Bluetooth musi być
+włączony. Wybierany jest pierwszy wykryty dongiel z usługą PassMgr; nie używaj
+tego prototypu w otoczeniu z wieloma niezweryfikowanymi urządzeniami.
+
+Przy pierwszym uruchomieniu utwórz sejf, podając i powtarzając hasło główne
+(minimum 8 znaków; zalecane jest długie, unikalne hasło). Nie ma mechanizmu
+odzyskiwania hasła głównego. Dodaj wpis przez **+**: nazwę, login i hasło
+albo wygeneruj hasło 20-znakowe. Wyszukiwarka filtruje nazwę i login.
+Rozwiń kartę, aby usunąć wpis lub wybrać jeden z dwóch sposobów wpisywania:
+login, TAB, hasło, ENTER albo samo hasło, bez dodatkowych klawiszy.
+Przez **Edytuj wpis** można zmienić nazwę, login lub hasło. Opcja **Zmień
+hasło** generuje nowe hasło; po zapisaniu wpisu hasło sprzed tej operacji
+pozostaje w szyfrowanej bazie jako pole `PassMgr.PreviousPassword`. Kolejne
+generowanie i zapis zastępują je poprzednim aktualnym hasłem. Ręczna edycja
+hasła nie zmienia tego zapisanego pola: przycisk **Stare hasło** wysyła hasło
+sprzed ostatniej zapisanej zmiany przez generator, bez TAB ani ENTER.
+Zmiana w aplikacji nie zmienia hasła w serwisie: ustaw nowe hasło również tam.
+Przed potwierdzeniem ustaw fokus w docelowym oknie komputera. Nie zmieniaj
+fokusu aż do komunikatu o zakończeniu.
+Po połączeniu porównaj identyfikator dongla w aplikacji z jego wyświetlaczem.
+W razie rozłączenia lub przekroczenia czasu wynik może być nieznany — sprawdź
+komputer przed ponowną próbą. Tekst jest ograniczony do drukowalnego ASCII i
+komputer musi używać układu klawiatury US. Login i hasło muszą mieścić się
+w limitach protokołu, w tym łącznym limicie długości polecenia BLE.
+
+Sejf jest lokalnym plikiem KDBX 4 (ChaCha20, AES-KDF, 600 000 rund)
+zabezpieczonym hasłem głównym. Zapis odbywa się przez plik tymczasowy i jego
+podmianę; błędne hasło nie nadpisuje istniejącej bazy. **Eksport** zapisuje
+zaszyfrowaną kopię KDBX poprzez systemowy wybór pliku; otwiera się ją tym
+samym hasłem głównym. Trzymaj kopie zapasowe: odinstalowanie aplikacji usuwa
+lokalny sejf. Androidowy automatyczny backup aplikacji jest wyłączony.
+Na Androidzie 9 lub nowszym można zaznaczyć **Włącz odblokowanie biometryczne**
+podczas tworzenia lub otwierania sejfu hasłem i potwierdzić systemowym
+dialogiem. Przy kolejnych uruchomieniach pojawi się automatycznie systemowy
+dialog biometryczny. Po jego anulowaniu można użyć hasła głównego albo przycisku
+**Odblokuj odciskiem / biometrią**; działa silna biometria obsługiwana przez
+telefon, w tym odcisk. Podczas tworzenia i otwierania sejfu wyświetlany jest
+animowany wskaźnik postępu.
+Hasło główne nadal jest niezbędne jako metoda awaryjna i do otwarcia eksportu.
+Telefon przechowuje tylko zaszyfrowaną kopię hasła; klucz Android Keystore
+wymaga uwierzytelnienia biometrycznego przy każdym użyciu. Po zmianie
+zarejestrowanych danych biometrycznych lub zabezpieczenia telefonu dostęp
+biometryczny może przestać działać: wyłącz biometrię w aplikacji, odblokuj
+hasłem i włącz ją ponownie. Przycisk **Wyłącz biometrię** usuwa lokalną kopię
+hasła i klucz, nie usuwa sejfu.
+Przycisk **Zablokuj** zamyka sejf; automatyczna blokada po przejściu w tło
+nie jest jeszcze zaimplementowana. Część danych podczas pracy znajduje się
+w pamięci procesu, a aplikacja blokuje zrzuty ekranu na Androidzie.
+To prototyp, nie audytowany menedżer haseł.
+
+Obsługę KDBX zapewnia `pt.KeePassLibStd`, nieoficjalny port KeePassLib na
+licencji GPL-2.0-or-later; informacje o źródłach i licencji:
+https://github.com/panteam-net/pt.KeePassLibStd oraz https://keepass.info/.
+
+## Budowanie w PowerShell
+
+Wymagane: .NET 10 SDK z `dotnet workload install android`, Android SDK oraz
+JDK 21. Przykład dla lokalnej instalacji Android Studio:
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+dotnet build .\PassMgr.Android\PassMgr.Android.csproj -p:AndroidSdkDirectory="$env:ANDROID_HOME" -p:JavaSdkDirectory="$env:JAVA_HOME"
+```
+
+## Debugowanie Wi-Fi
+
+1. Połącz telefon i komputer z tą samą siecią, w telefonie włącz opcje
+   programisty i debugowanie bezprzewodowe.
+2. W PowerShell ustaw `$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"`.
+   Otwórz „Sparuj urządzenie przy użyciu kodu parowania” i użyj:
+   `& $adb pair ADRES_IP:PORT_PAROWANIA`. Podaj kod z telefonu na żądanie.
+3. W razie potrzeby połącz przez `& $adb connect ADRES_IP:PORT_DEBUGOWANIA`;
+   port debugowania jest widoczny na głównym ekranie debugowania bezprzewodowego
+   i może być inny niż port parowania.
+4. Sprawdź `& $adb devices -l`, a następnie wybierz konkretny identyfikator
+   z listy (ważne, gdy telefon jest widoczny pod kilkoma adresami) i zainstaluj:
+   `& $adb -s IDENTYFIKATOR install -r .\PassMgr.Android\bin\Debug\net10.0-android\pl.passmgr.app-Signed.apk`.
+
+Parowanie ADB jest niezależne od parowania BLE z kodem wyświetlanym na donglu.

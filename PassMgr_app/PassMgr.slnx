@@ -1,0 +1,8 @@
+﻿<Solution>
+  <Project Path="PassMgr.Android/PassMgr.Android.csproj">
+    <Deploy />
+  </Project>
+  <Project Path="PassMgr.Desktop/PassMgr.Desktop.csproj" />
+  <Project Path="PassMgr.Tests/PassMgr.Tests.csproj" />
+  <Project Path="PassMgr/PassMgr.csproj" />
+</Solution>
