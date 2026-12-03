@@ -629,7 +629,7 @@ void initializeDisplay() {
   pinMode(kBacklightPin, OUTPUT);
   digitalWrite(kBacklightPin, LOW);
   display.init();
-  display.setRotation(1);
+  display.setRotation(3);
   display.fillScreen(TFT_BLACK);
 }
 
