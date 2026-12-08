@@ -26,6 +26,9 @@ constexpr size_t kMaxActions = 8;
 constexpr uint16_t kDefaultKeyIntervalMs = 50;
 constexpr uint16_t kMinKeyIntervalMs = 10;
 constexpr uint16_t kMaxKeyIntervalMs = 500;
+constexpr uint32_t kCpuActiveMhz = 240;
+constexpr uint32_t kCpuIdleMhz = 80;
+constexpr uint32_t kCpuCommandWaitMs = 1000;
 
 // LCD power management timeouts.
 constexpr uint32_t LCD_STARTUP_TIMEOUT_MS = 300000;    // No app connection since boot.
@@ -94,6 +97,98 @@ uint16_t lastDisplayedState = UINT16_MAX;
 uint16_t lastDisplayedInterval = UINT16_MAX;
 bool pairingScreenDrawn = false;
 int16_t lastPairingProgressWidth = -1;
+
+StaticSemaphore_t cpuMutexStorage;
+SemaphoreHandle_t cpuMutex = nullptr;
+std::atomic<bool> cpuCommandRequest{false};
+std::atomic<bool> cpuCommandInProgress{false};
+bool cpuIdleDisabled = false;
+bool cpuActiveFailed = false;
+
+// Only the Arduino loop changes the clock. The mutex also prevents a clock
+// transition while the NimBLE host is processing a command.
+bool setCpuFrequency(uint32_t mhz) {
+  const uint32_t before = getCpuFrequencyMhz();
+  if (before == mhz) {
+    return true;
+  }
+  const bool changed = setCpuFrequencyMhz(mhz);
+  const uint32_t after = getCpuFrequencyMhz();
+  if (changed && after == mhz) {
+    Serial.printf("PassMgr CPU: %lu -> %lu MHz\n",
+                  static_cast<unsigned long>(before),
+                  static_cast<unsigned long>(after));
+    return true;
+  }
+
+  cpuIdleDisabled = true;
+  Serial.printf("PassMgr CPU: failed to set %lu MHz (actual %lu MHz)\n",
+                static_cast<unsigned long>(mhz),
+                static_cast<unsigned long>(after));
+  if (after != kCpuActiveMhz) {
+    const bool restored = setCpuFrequencyMhz(kCpuActiveMhz);
+    const uint32_t actual = getCpuFrequencyMhz();
+    Serial.printf("PassMgr CPU: fallback to %lu MHz %s (actual %lu MHz)\n",
+                  static_cast<unsigned long>(kCpuActiveMhz),
+                  restored && actual == kCpuActiveMhz ? "succeeded" : "failed",
+                  static_cast<unsigned long>(actual));
+  }
+  return getCpuFrequencyMhz() == mhz;
+}
+
+bool ensureActiveCpu() {
+  xSemaphoreTake(cpuMutex, portMAX_DELAY);
+  const bool active = setCpuFrequency(kCpuActiveMhz);
+  xSemaphoreGive(cpuMutex);
+  cpuActiveFailed = !active;
+  return active;
+}
+
+void serviceCpuCommandRequest() {
+  if (cpuCommandRequest.load()) {
+    ensureActiveCpu();
+    cpuCommandRequest.store(false);
+  }
+}
+
+class CommandCpuGuard {
+ public:
+  CommandCpuGuard() {
+    cpuCommandInProgress.store(true);
+    xSemaphoreTake(cpuMutex, portMAX_DELAY);
+    if (getCpuFrequencyMhz() != kCpuActiveMhz) {
+      cpuCommandRequest.store(true);
+      xSemaphoreGive(cpuMutex);
+      const uint32_t started = millis();
+      while (cpuCommandRequest.load()) {
+        if (millis() - started >= kCpuCommandWaitMs) {
+          Serial.println("PassMgr CPU: command wait timed out");
+          return;
+        }
+        delay(1);
+      }
+      xSemaphoreTake(cpuMutex, portMAX_DELAY);
+    }
+    if (getCpuFrequencyMhz() == kCpuActiveMhz) {
+      locked_ = true;
+    } else {
+      xSemaphoreGive(cpuMutex);
+      Serial.println("PassMgr CPU: command rejected without active frequency");
+    }
+  }
+
+  ~CommandCpuGuard() {
+    if (locked_) {
+      xSemaphoreGive(cpuMutex);
+    }
+    cpuCommandInProgress.store(false);
+  }
+
+  bool ready() const { return locked_; }
+
+ private:
+  bool locked_ = false;
+};
 
 void clearJob(TypeJob& job) {
   volatile uint8_t* bytes = reinterpret_cast<volatile uint8_t*>(&job);
@@ -353,6 +448,7 @@ void displayStatus() {
 
 enum class LcdPowerState : uint8_t {
   On,          // Panel awake, backlight on.
+  SleepSettle, // SLPIN sent, waiting for the panel to enter sleep.
   Off,         // Panel in sleep mode, backlight off.
   WakeGuard,   // Wake requested, honouring the SLPIN -> SLPOUT minimum delay.
   WakeSettle,  // SLPOUT sent, waiting for the panel to stabilise.
@@ -388,11 +484,15 @@ void lcdEnterSleep() {
   display.writecommand(ST7735_DISPOFF);
   display.writecommand(ST7735_SLPIN);
   lcdSleepEnteredMs = millis();
-  lcdPowerState = LcdPowerState::Off;
+  lcdPowerState = LcdPowerState::SleepSettle;
 }
 
 void lcdRequestWake() {
-  if (lcdPowerState != LcdPowerState::Off) {
+  if (lcdPowerState != LcdPowerState::Off &&
+      lcdPowerState != LcdPowerState::SleepSettle) {
+    return;
+  }
+  if (!ensureActiveCpu()) {
     return;
   }
   lcdPowerState = LcdPowerState::WakeGuard;
@@ -400,6 +500,11 @@ void lcdRequestWake() {
 
 void serviceLcdWake(uint32_t now) {
   switch (lcdPowerState) {
+    case LcdPowerState::SleepSettle:
+      if (now - lcdSleepEnteredMs >= kLcdSleepInSettleMs) {
+        lcdPowerState = LcdPowerState::Off;
+      }
+      break;
     case LcdPowerState::WakeGuard:
       if (now - lcdSleepEnteredMs >= kLcdSleepInSettleMs) {
         display.writecommand(ST7735_SLPOUT);
@@ -443,6 +548,10 @@ void updateLcdPower() {
     lcdRequestWake();
   }
 
+  if (isConnected && lcdPowerState == LcdPowerState::Off && !cpuActiveFailed) {
+    lcdRequestWake();
+  }
+
   serviceLcdWake(now);
 
   if (!pairingModeActive.load() && lcdTimerActive && !isConnected &&
@@ -450,6 +559,18 @@ void updateLcdPower() {
       now - lcdTimerStartMs >= lcdTimerDurationMs) {
     lcdTimerActive = false;
     lcdEnterSleep();
+  }
+
+  if (lcdPowerState == LcdPowerState::Off && !cpuIdleDisabled &&
+      !connected.load() && !pairingModeActive.load() &&
+      !cpuCommandInProgress.load() && !cpuCommandRequest.load() &&
+      getCpuFrequencyMhz() != kCpuIdleMhz) {
+    xSemaphoreTake(cpuMutex, portMAX_DELAY);
+    if (!connected.load() && !pairingModeActive.load() &&
+        !cpuCommandInProgress.load() && !cpuCommandRequest.load()) {
+      setCpuFrequency(kCpuIdleMhz);
+    }
+    xSemaphoreGive(cpuMutex);
   }
 }
 // ---------------------------------------------------------------------------
@@ -636,6 +757,12 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& info) override {
     if (!info.isEncrypted() || !info.isAuthenticated() || !info.isBonded()) {
       sendResponse(0, false, "authentication_required");
+      return;
+    }
+
+    CommandCpuGuard cpuGuard;
+    if (!cpuGuard.ready()) {
+      sendResponse(0, false, "busy");
       return;
     }
 
@@ -882,6 +1009,10 @@ void activatePairingMode() {
   if ((connected.load() && authenticated.load()) || pairingModeActive.load()) {
     return;
   }
+  if (!ensureActiveCpu()) {
+    Serial.println("PassMgr CPU: pairing could not start");
+    return;
+  }
 
   pairingPasskey.store(generatePairingPasskey());
   pairingStartedMs.store(millis());
@@ -962,6 +1093,14 @@ void serviceBootButton() {
 
 void setup() {
   Serial.begin(115200);
+  cpuMutex = xSemaphoreCreateMutexStatic(&cpuMutexStorage);
+  if (cpuMutex == nullptr) {
+    Serial.println("PassMgr CPU: mutex initialization failed");
+    abort();
+  }
+  if (!ensureActiveCpu()) {
+    Serial.println("PassMgr CPU: startup at full frequency failed");
+  }
   initializeDisplay();
 
   const uint64_t chipId = ESP.getEfuseMac();
@@ -982,7 +1121,14 @@ void setup() {
 }
 
 void loop() {
-  processTyping();
+  serviceCpuCommandRequest();
+  if (connected.load() && !cpuActiveFailed &&
+      getCpuFrequencyMhz() != kCpuActiveMhz) {
+    ensureActiveCpu();
+  }
+  if (getCpuFrequencyMhz() == kCpuActiveMhz) {
+    processTyping();
+  }
   serviceBootButton();
   servicePairingMode();
   updateLcdPower();

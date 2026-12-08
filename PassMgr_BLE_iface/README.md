@@ -40,6 +40,37 @@ PlatformIO release used here does not ship LilyGo's `dongles3` board profile.
 core: without it, display initialization accesses an invalid SPI register and
 the board repeatedly resets before USB starts.
 
+## LCD and CPU power management
+
+The existing LCD timeout remains 300 seconds after startup without an app
+connection, or 30 seconds after disconnect. The ST7735 is sent `DISPOFF` and
+`SLPIN` as well as having its backlight turned off. After the 120 ms sleep-in
+settling period, the CPU can change from 240 to 80 MHz. It returns to 240 MHz
+before LCD wake or pairing; authenticated commands wait for the main loop
+to restore 240 MHz. Clock changes and errors are reported once on serial.
+On a clock-change failure, idle scaling is disabled and the firmware attempts
+to restore 240 MHz; a command is rejected as busy if full speed is unavailable.
+No light sleep or deep sleep is used.
+
+The pinned Arduino-ESP32 2.0.17 core accepts both clock rates on ESP32-S3 and
+keeps APB at 80 MHz at either rate; its SPI callbacks run on a frequency
+change. The core uses the ESP32-S3 system timer for `millis()` and FreeRTOS
+ticks, rather than a CPU-cycle-based delay. USB has its own PLL, and the BLE
+controller's documented APB requirement remains 80 MHz. This analysis does not
+replace testing BLE and USB timing and stability on the actual device.
+
+### Hardware regression checks
+
+- Verify the original startup and disconnect LCD timeouts, sleep/wake redraw,
+  BOOT button, pairing screen, cancellation, and existing bonds.
+- Leave the device advertising for hours at 80 MHz; reconnect a previously
+  bonded phone, including immediately around LCD sleep, and verify commands
+  and notifications. Repeat disconnect/reconnect and new pairing.
+- Verify USB enumeration remains stable across repeated frequency changes and
+  that typing, cancellation and configured key intervals work after idle.
+- Check serial transition/error messages and compare steady-state temperature
+  under the same ambient and USB conditions as before the change.
+
 ## Protocol
 
 Discovery, BLE security, GATT UUIDs, request/response JSON, command limits,
