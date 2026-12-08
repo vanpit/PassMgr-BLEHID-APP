@@ -15,6 +15,10 @@ oknie komputera.
 
 ### Możliwości i ograniczenia
 
+> **WAŻNE — tryb parowania BLE włącza się przyciskiem BOOT na donglu.**
+> Naciśnij go, aby otworzyć 60-sekundowe okno parowania; kod pojawi się na
+> ekranie urządzenia. Tryb parowania nie uruchamia się automatycznie.
+
 - Lokalny sejf KDBX 4 chroniony hasłem głównym; można eksportować zaszyfrowaną
   kopię. Nie ma mechanizmu odzyskiwania zapomnianego hasła.
 - Dodawanie, wyszukiwanie i edycja wpisów, generator haseł oraz opcjonalne
@@ -65,6 +69,10 @@ password into the computer's active window.
 > Do not use real passwords or production data during testing.
 
 ### Features and limitations
+
+> **IMPORTANT — BLE pairing is enabled with the BOOT button on the dongle.**
+> Press it to open a 60-second pairing window; the passkey appears on the
+> device display. Pairing mode does not start automatically.
 
 - A local KDBX 4 vault protected by a master password, with encrypted backup
   export. A forgotten master password cannot be recovered.
