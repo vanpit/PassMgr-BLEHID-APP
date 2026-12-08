@@ -26,6 +26,14 @@ constexpr uint16_t kDefaultKeyIntervalMs = 50;
 constexpr uint16_t kMinKeyIntervalMs = 10;
 constexpr uint16_t kMaxKeyIntervalMs = 500;
 
+// LCD power management timeouts.
+constexpr uint32_t LCD_STARTUP_TIMEOUT_MS = 300000;    // No app connection since boot.
+constexpr uint32_t LCD_DISCONNECT_TIMEOUT_MS = 30000;  // Grace period after disconnect.
+// ST7735 datasheet: minimum 120 ms between SLPIN and SLPOUT, and 120 ms after
+// SLPOUT before the panel output is stable.
+constexpr uint32_t kLcdSleepInSettleMs = 120;
+constexpr uint32_t kLcdSleepOutSettleMs = 120;
+
 enum class ActionKind : uint8_t {
   Username,
   Password,
@@ -259,6 +267,110 @@ void displayStatus() {
   display.setTextColor(TFT_DARKGREY, TFT_BLACK);
   display.printf("Interval %u ms", keyIntervalMs.load());
 }
+
+// --- LCD power management -------------------------------------------------
+// Keeps the panel awake while the app is connected, blanks it 300 s after
+// boot without a connection or 30 s after a disconnect, and wakes it again on
+// every connection. Sleep/wake uses the ST7735 sleep mode plus the backlight
+// pin (active low). All timing is non-blocking and overflow-safe thanks to
+// unsigned millis() subtraction.
+
+enum class LcdPowerState : uint8_t {
+  On,          // Panel awake, backlight on.
+  Off,         // Panel in sleep mode, backlight off.
+  WakeGuard,   // Wake requested, honouring the SLPIN -> SLPOUT minimum delay.
+  WakeSettle,  // SLPOUT sent, waiting for the panel to stabilise.
+};
+
+LcdPowerState lcdPowerState = LcdPowerState::On;
+bool lcdTimerActive = false;
+uint32_t lcdTimerStartMs = 0;
+uint32_t lcdTimerDurationMs = 0;
+uint32_t lcdSleepEnteredMs = 0;
+uint32_t lcdWakeStartedMs = 0;
+bool lcdWasConnected = false;
+
+bool lcdIsOn() {
+  return lcdPowerState == LcdPowerState::On;
+}
+
+void startLcdTimer(uint32_t durationMs) {
+  lcdTimerActive = true;
+  lcdTimerStartMs = millis();
+  lcdTimerDurationMs = durationMs;
+}
+
+void cancelLcdTimer() {
+  lcdTimerActive = false;
+}
+
+void lcdEnterSleep() {
+  if (lcdPowerState != LcdPowerState::On) {
+    return;
+  }
+  digitalWrite(kBacklightPin, HIGH);  // Backlight off (active low).
+  display.writecommand(ST7735_DISPOFF);
+  display.writecommand(ST7735_SLPIN);
+  lcdSleepEnteredMs = millis();
+  lcdPowerState = LcdPowerState::Off;
+}
+
+void lcdRequestWake() {
+  if (lcdPowerState != LcdPowerState::Off) {
+    return;
+  }
+  lcdPowerState = LcdPowerState::WakeGuard;
+}
+
+void serviceLcdWake(uint32_t now) {
+  switch (lcdPowerState) {
+    case LcdPowerState::WakeGuard:
+      if (now - lcdSleepEnteredMs >= kLcdSleepInSettleMs) {
+        display.writecommand(ST7735_SLPOUT);
+        lcdWakeStartedMs = now;
+        lcdPowerState = LcdPowerState::WakeSettle;
+      }
+      break;
+    case LcdPowerState::WakeSettle:
+      if (now - lcdWakeStartedMs >= kLcdSleepOutSettleMs) {
+        display.writecommand(ST7735_DISPON);
+        // Force a full redraw of the current state before enabling the
+        // backlight so stale content never flashes on screen.
+        lastDisplayedState = UINT16_MAX;
+        lastDisplayedInterval = UINT16_MAX;
+        lcdPowerState = LcdPowerState::On;
+        displayStatus();
+        digitalWrite(kBacklightPin, LOW);  // Backlight on (active low).
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+void updateLcdPower() {
+  const uint32_t now = millis();
+  const bool isConnected = connected.load();
+
+  if (isConnected != lcdWasConnected) {
+    lcdWasConnected = isConnected;
+    if (isConnected) {
+      cancelLcdTimer();
+      lcdRequestWake();
+    } else {
+      startLcdTimer(LCD_DISCONNECT_TIMEOUT_MS);
+    }
+  }
+
+  serviceLcdWake(now);
+
+  if (lcdTimerActive && !isConnected && lcdPowerState == LcdPowerState::On &&
+      now - lcdTimerStartMs >= lcdTimerDurationMs) {
+    lcdTimerActive = false;
+    lcdEnterSleep();
+  }
+}
+// ---------------------------------------------------------------------------
 
 bool copyAsciiText(JsonVariantConst value, char* destination, size_t capacity) {
   if (!value.is<const char*>()) {
@@ -688,13 +800,15 @@ void setup() {
   Serial.println("PassMgr USB HID initialized");
   initializeBluetooth();
   displayStatus();
+  startLcdTimer(LCD_STARTUP_TIMEOUT_MS);
 }
 
 void loop() {
   processTyping();
+  updateLcdPower();
 
   static uint32_t lastDisplayUpdate = 0;
-  if (millis() - lastDisplayUpdate >= 100) {
+  if (lcdIsOn() && millis() - lastDisplayUpdate >= 100) {
     lastDisplayUpdate = millis();
     displayStatus();
   }
