@@ -17,11 +17,18 @@ credentials to flash or print them to the display or serial log.
   per-entry confirmation dialog.
 - Read the `Status` characteristic or subscribe to it for current state. Send
   `info` to obtain the stable 12-hex-digit `deviceId` and capabilities.
-- Pairing uses BLE bonding, Secure Connections, MITM protection, and a
-  six-digit passkey shown on the dongle display. Enter that code in Android's
-  system pairing prompt. The passkey is regenerated on reboot; bonded phones
-  reconnect using their stored bond. Commands that can control the keyboard
-  require an encrypted, authenticated, bonded connection.
+- The dongle advertises at boot and accepts previously bonded devices using
+  their stored keys. New BLE bonding is available only for 60 seconds after
+  pressing the physical BOOT button while no authenticated app connection is
+  active. During that window, a fresh six-digit passkey is shown only on the
+  dongle's pairing screen; enter it in Android's system pairing prompt.
+  Cancelling or timing out aborts an unfinished new pairing. Commands that can
+  control the keyboard require an encrypted, authenticated, bonded connection.
+- Existing bonds are retained if a peer attempts to pair again; NimBLE's
+  default repeat-pairing behavior is patched at build time to reject that
+  attempt instead of deleting the stored bond. The configured bond-store limit
+  remains unchanged; a full store rejects additional keys rather than evicting
+  an existing bond.
 - Subscribe to `Events` after connecting. Android applications should request
   an MTU of at least 483 (preferably 517) before sending a maximum-size command.
   A command must fit in one GATT Write Request; long writes are rejected rather

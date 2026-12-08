@@ -18,6 +18,7 @@ constexpr char kEventUuid[] = "31d584b3-6409-42fb-8a37-c08bbc5dc9f4";
 constexpr char kStatusUuid[] = "31d584b4-6409-42fb-8a37-c08bbc5dc9f4";
 
 constexpr uint8_t kBacklightPin = 38;
+constexpr uint8_t kBootButtonPin = 0;
 constexpr size_t kMaxCommandBytes = 480;
 constexpr size_t kMaxUsernameBytes = 96;
 constexpr size_t kMaxPasswordBytes = 256;
@@ -29,6 +30,8 @@ constexpr uint16_t kMaxKeyIntervalMs = 500;
 // LCD power management timeouts.
 constexpr uint32_t LCD_STARTUP_TIMEOUT_MS = 300000;    // No app connection since boot.
 constexpr uint32_t LCD_DISCONNECT_TIMEOUT_MS = 30000;  // Grace period after disconnect.
+constexpr uint32_t PAIRING_TIMEOUT_MS = 60000;
+constexpr uint32_t kButtonDebounceMs = 35;
 // ST7735 datasheet: minimum 120 ms between SLPIN and SLPOUT, and 120 ms after
 // SLPOUT before the panel output is stable.
 constexpr uint32_t kLcdSleepInSettleMs = 120;
@@ -67,8 +70,13 @@ std::atomic<bool> typing{false};
 std::atomic<bool> bleAdvertising{false};
 std::atomic<bool> abortTyping{false};
 std::atomic<bool> cancelRequested{false};
+std::atomic<bool> pairingModeActive{false};
+std::atomic<bool> pairingEndedByAuthentication{false};
+std::atomic<bool> connectionWasBonded{false};
 std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
 std::atomic<uint16_t> connectionHandle{UINT16_MAX};
+std::atomic<uint32_t> pairingPasskey{0};
+std::atomic<uint32_t> pairingStartedMs{0};
 
 portMUX_TYPE jobMux = portMUX_INITIALIZER_UNLOCKED;
 TypeJob pendingJob{};
@@ -79,12 +87,13 @@ uint8_t activeActionIndex = 0;
 size_t activeTextIndex = 0;
 uint32_t lastKeyAt = 0;
 bool hasTypedKey = false;
-uint32_t pairingPasskey = 0;
 uint32_t lastTypeRequestId = 0;
 char deviceId[13]{};
 char deviceName[24]{};
 uint16_t lastDisplayedState = UINT16_MAX;
 uint16_t lastDisplayedInterval = UINT16_MAX;
+bool pairingScreenDrawn = false;
+int16_t lastPairingProgressWidth = -1;
 
 void clearJob(TypeJob& job) {
   volatile uint8_t* bytes = reinterpret_cast<volatile uint8_t*>(&job);
@@ -209,7 +218,80 @@ void sendStatusEvent() {
   publishStatus();
 }
 
+bool pairingAvailableAt(uint32_t now) {
+  return pairingModeActive.load() &&
+         now - pairingStartedMs.load() < PAIRING_TIMEOUT_MS;
+}
+
+uint32_t generatePairingPasskey() {
+  constexpr uint32_t kPasskeyRange = 1000000U;
+  constexpr uint32_t kAcceptableRandomLimit =
+      UINT32_MAX - (UINT32_MAX % kPasskeyRange);
+  uint32_t value = 0;
+  do {
+    value = esp_random();
+  } while (value >= kAcceptableRandomLimit);
+  return value % kPasskeyRange;
+}
+
+void drawPairingScreen(uint32_t now) {
+  const int16_t width = static_cast<int16_t>(display.width());
+  const int16_t height = static_cast<int16_t>(display.height());
+  const int16_t barX = 8;
+  const int16_t barY = height - 4;
+  const int16_t barWidth = width - 16;
+  constexpr int16_t barHeight = 2;
+
+  if (!pairingScreenDrawn) {
+    display.fillScreen(TFT_BLACK);
+    display.setTextSize(1);
+    display.setTextColor(TFT_CYAN, TFT_BLACK);
+    display.setCursor((width - 66) / 2, 4);
+    display.print("BLE PAIRING");
+
+    char passkeyText[7]{};
+    snprintf(passkeyText, sizeof(passkeyText), "%06lu",
+             static_cast<unsigned long>(pairingPasskey.load()));
+    display.setTextSize(4);
+    display.setTextColor(TFT_WHITE, TFT_BLACK);
+    display.setCursor((width - 144) / 2, (height - 32) / 2 - 1);
+    display.print(passkeyText);
+
+    display.setTextSize(1);
+    display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    display.setCursor((width - 132) / 2, height - 20);
+    display.print("Press button to cancel");
+
+    display.fillRect(barX, barY, barWidth, barHeight, TFT_DARKGREY);
+    pairingScreenDrawn = true;
+    lastPairingProgressWidth = barWidth;
+  }
+
+  const uint32_t elapsed = now - pairingStartedMs.load();
+  const uint32_t remaining =
+      elapsed >= PAIRING_TIMEOUT_MS ? 0 : PAIRING_TIMEOUT_MS - elapsed;
+  const int16_t progressWidth =
+      static_cast<int16_t>((remaining * static_cast<uint32_t>(barWidth)) /
+                           PAIRING_TIMEOUT_MS);
+  if (progressWidth < lastPairingProgressWidth) {
+    display.fillRect(barX + progressWidth, barY,
+                     lastPairingProgressWidth - progressWidth, barHeight,
+                     TFT_DARKGREY);
+    lastPairingProgressWidth = progressWidth;
+  }
+}
+
 void displayStatus() {
+  if (pairingModeActive.load()) {
+    drawPairingScreen(millis());
+    return;
+  }
+  if (pairingScreenDrawn) {
+    pairingScreenDrawn = false;
+    lastDisplayedState = UINT16_MAX;
+    lastDisplayedInterval = UINT16_MAX;
+  }
+
   uint16_t state = 0;
   if (connected.load()) {
     state = authenticated.load() ? (typing.load() ? 3 : 2) : 1;
@@ -236,9 +318,6 @@ void displayStatus() {
   switch (state) {
     case 1:
       display.println("BLE CONNECTED");
-      display.setCursor(4, 39);
-      display.setTextColor(TFT_YELLOW, TFT_BLACK);
-      display.printf("PAIR PIN %06lu", static_cast<unsigned long>(pairingPasskey));
       break;
     case 2:
       display.println("APP CONNECTED");
@@ -256,9 +335,6 @@ void displayStatus() {
         display.println("BLE START FAILED");
       } else {
         display.println("BLE ADVERTISING");
-        display.setCursor(4, 39);
-        display.setTextColor(TFT_YELLOW, TFT_BLACK);
-        display.printf("PAIR PIN %06lu", static_cast<unsigned long>(pairingPasskey));
       }
       break;
   }
@@ -350,7 +426,7 @@ void serviceLcdWake(uint32_t now) {
 
 void updateLcdPower() {
   const uint32_t now = millis();
-  const bool isConnected = connected.load();
+  const bool isConnected = connected.load() && authenticated.load();
 
   if (isConnected != lcdWasConnected) {
     lcdWasConnected = isConnected;
@@ -362,9 +438,15 @@ void updateLcdPower() {
     }
   }
 
+  if (pairingModeActive.load()) {
+    cancelLcdTimer();
+    lcdRequestWake();
+  }
+
   serviceLcdWake(now);
 
-  if (lcdTimerActive && !isConnected && lcdPowerState == LcdPowerState::On &&
+  if (!pairingModeActive.load() && lcdTimerActive && !isConnected &&
+      lcdPowerState == LcdPowerState::On &&
       now - lcdTimerStartMs >= lcdTimerDurationMs) {
     lcdTimerActive = false;
     lcdEnterSleep();
@@ -496,10 +578,16 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
       server->disconnect(info);
       return;
     }
+    const bool peerWasBonded = NimBLEDevice::isBonded(info.getIdAddress());
     connectionHandle.store(info.getConnHandle());
     connected.store(true);
+    connectionWasBonded.store(peerWasBonded);
     authenticated.store(info.isEncrypted() && info.isAuthenticated() && info.isBonded());
     lastTypeRequestId = 0;
+    if (!peerWasBonded && !pairingAvailableAt(millis())) {
+      server->disconnect(info);
+      return;
+    }
     server->updateConnParams(info.getConnHandle(), 6, 12, 0, 200);
     sendStatusEvent();
   }
@@ -510,6 +598,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     }
     authenticated.store(false);
     connected.store(false);
+    connectionWasBonded.store(false);
     eventsSubscribed.store(false);
     connectionHandle.store(UINT16_MAX);
     abortTyping.store(true);
@@ -520,7 +609,14 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
   }
 
   uint32_t onPassKeyDisplay() override {
-    return pairingPasskey;
+    const uint32_t now = millis();
+    if (pairingAvailableAt(now)) {
+      return pairingPasskey.load();
+    }
+    if (bleServer != nullptr) {
+      bleServer->disconnect(connectionHandle.load());
+    }
+    return 0;
   }
 
   void onAuthenticationComplete(NimBLEConnInfo& info) override {
@@ -528,6 +624,8 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     authenticated.store(secure);
     if (!secure) {
       bleServer->disconnect(info);
+    } else if (pairingModeActive.exchange(false)) {
+      pairingEndedByAuthentication.store(true);
     }
     sendStatusEvent();
   }
@@ -750,7 +848,7 @@ void initializeBluetooth() {
   NimBLEDevice::setMTU(517);
   NimBLEDevice::setSecurityAuth(true, true, true);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
-  NimBLEDevice::setSecurityPasskey(pairingPasskey);
+  NimBLEDevice::setSecurityPasskey(123456);
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
 
   bleServer = NimBLEDevice::createServer();
@@ -780,6 +878,86 @@ void initializeBluetooth() {
   Serial.println(started ? "PassMgr BLE advertising started" : "PassMgr BLE advertising failed");
 }
 
+void activatePairingMode() {
+  if ((connected.load() && authenticated.load()) || pairingModeActive.load()) {
+    return;
+  }
+
+  pairingPasskey.store(generatePairingPasskey());
+  pairingStartedMs.store(millis());
+  pairingEndedByAuthentication.store(false);
+  pairingScreenDrawn = false;
+  lastDisplayedState = UINT16_MAX;
+  lastDisplayedInterval = UINT16_MAX;
+  pairingModeActive.store(true);
+  cancelLcdTimer();
+  lcdRequestWake();
+}
+
+void finishPairingMode(bool abortUnbondedPeer) {
+  pairingPasskey.store(0);
+  pairingScreenDrawn = false;
+  lastPairingProgressWidth = -1;
+  lastDisplayedState = UINT16_MAX;
+  lastDisplayedInterval = UINT16_MAX;
+
+  const bool secureConnection = connected.load() && authenticated.load();
+  if (abortUnbondedPeer && !secureConnection && connected.load() &&
+      !connectionWasBonded.load()) {
+    bleServer->disconnect(connectionHandle.load());
+  }
+
+  if (secureConnection) {
+    cancelLcdTimer();
+  } else {
+    startLcdTimer(LCD_DISCONNECT_TIMEOUT_MS);
+    lcdRequestWake();
+  }
+}
+
+void servicePairingMode() {
+  if (pairingEndedByAuthentication.exchange(false)) {
+    finishPairingMode(false);
+    return;
+  }
+  if (pairingModeActive.load() &&
+      millis() - pairingStartedMs.load() >= PAIRING_TIMEOUT_MS) {
+    pairingModeActive.store(false);
+    finishPairingMode(true);
+  }
+}
+
+void initializeBootButton() {
+  pinMode(kBootButtonPin, INPUT_PULLUP);
+}
+
+void serviceBootButton() {
+  static int lastRawState = HIGH;
+  static int stableState = HIGH;
+  static uint32_t lastRawChangeMs = 0;
+
+  const uint32_t now = millis();
+  const int rawState = digitalRead(kBootButtonPin);
+  if (rawState != lastRawState) {
+    lastRawState = rawState;
+    lastRawChangeMs = now;
+  }
+  if (now - lastRawChangeMs < kButtonDebounceMs || rawState == stableState) {
+    return;
+  }
+
+  stableState = rawState;
+  if (stableState != LOW || (connected.load() && authenticated.load())) {
+    return;
+  }
+  if (pairingModeActive.load()) {
+    pairingModeActive.store(false);
+    finishPairingMode(true);
+  } else {
+    activatePairingMode();
+  }
+}
+
 }  // namespace
 
 void setup() {
@@ -791,7 +969,6 @@ void setup() {
            static_cast<unsigned long long>(chipId));
   snprintf(deviceName, sizeof(deviceName), "%s%.6s",
            kDevicePrefix, deviceId + 6);
-  pairingPasskey = esp_random() % 1000000U;
 
   if (!USB.begin()) {
     Serial.println("PassMgr USB initialization failed");
@@ -801,10 +978,13 @@ void setup() {
   initializeBluetooth();
   displayStatus();
   startLcdTimer(LCD_STARTUP_TIMEOUT_MS);
+  initializeBootButton();
 }
 
 void loop() {
   processTyping();
+  serviceBootButton();
+  servicePairingMode();
   updateLcdPower();
 
   static uint32_t lastDisplayUpdate = 0;
