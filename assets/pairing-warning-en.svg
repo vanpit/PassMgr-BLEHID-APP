@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="100" viewBox="0 0 920 100" role="img" aria-labelledby="title">
+  <title id="title">Important: BLE pairing is enabled with the BOOT button on the dongle.</title>
+  <rect x="1" y="1" width="918" height="98" rx="8" fill="#FFF7ED" stroke="#F97316" stroke-width="2"/>
+  <g fill="#C2410C" font-family="Arial, Helvetica, sans-serif">
+    <text x="20" y="30" font-size="18" font-weight="700">IMPORTANT — BLE pairing is enabled with the BOOT button on the dongle.</text>
+    <text x="20" y="58" font-size="16">Press it to open a 60-second pairing window; the passkey appears on the device display.</text>
+    <text x="20" y="82" font-size="16">Pairing mode does not start automatically.</text>
+  </g>
+</svg>
