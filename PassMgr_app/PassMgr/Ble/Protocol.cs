@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
+using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
 
@@ -7,6 +9,11 @@ namespace PassMgr.Ble;
 
 public static class Protocol
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     public static byte[] TypeCommand(uint id, string username, string password, int mtu, bool passwordOnly = false)
     {
         if (id == 0) throw new ArgumentOutOfRangeException(nameof(id));
@@ -15,20 +22,117 @@ public static class Protocol
         if (password.Length > 256 || password.Any(c => c < 0x20 || c > 0x7e))
             throw new ArgumentException("Hasło musi zawierać maksymalnie 256 znaków ASCII (spacje i znaki drukowalne).");
 
-        var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         var bytes = passwordOnly
             ? JsonSerializer.SerializeToUtf8Bytes(new
             {
                 v = 1, id, op = "type", password,
                 sequence = new object[] { new { field = "password" } }
-            }, options)
+            }, JsonOptions)
             : JsonSerializer.SerializeToUtf8Bytes(new
             {
                 v = 1, id, op = "type", username, password,
                 sequence = new object[] { new { field = "username" }, new { key = "TAB" }, new { field = "password" }, new { key = "ENTER" } }
-            }, options);
+            }, JsonOptions);
         if (bytes.Length > 480 || bytes.Length > mtu - 3)
             throw new ArgumentException("Polecenie jest zbyt długie dla połączenia BLE. Skróć dane i spróbuj ponownie.");
         return bytes;
+    }
+
+    public static byte[] QuickActionCommand(
+        uint id,
+        IReadOnlyList<QuickActionStep> steps,
+        int protocolExtensionMinor = 2,
+        int mtu = 517)
+    {
+        if (id == 0) throw new ArgumentOutOfRangeException(nameof(id));
+        if (steps is null || steps.Count is < 1 or > QuickActionRules.MaximumSteps)
+            throw new ArgumentException($"Sekwencja musi zawierać od 1 do {QuickActionRules.MaximumSteps} kroków.");
+
+        var textSteps = steps.Count(s => s.Type == QuickActionStepType.Text);
+        if (protocolExtensionMinor < 2 && textSteps > 1)
+            throw new ArgumentException("Ten dongiel obsługuje tylko jeden krok tekstowy w sekwencji.");
+        if (protocolExtensionMinor < 2 && steps.Any(s => s.Type == QuickActionStepType.Shortcut))
+            throw new ArgumentException("Skróty klawiszowe wymagają protokołu 1.2.");
+        if (protocolExtensionMinor < 1 && steps.Any(s => s.Type is QuickActionStepType.Delay or QuickActionStepType.Text))
+            throw new ArgumentException("Opóźnienia i tekst wymagają rozszerzenia protokołu 1.1.");
+
+        var sequence = new List<object>(steps.Count);
+        string? customText = null;
+        foreach (var step in steps)
+        {
+            switch (step.Type)
+            {
+                case QuickActionStepType.Key:
+                    QuickActionRules.ValidateKey(step.Key);
+                    sequence.Add(new { key = step.Key });
+                    break;
+                case QuickActionStepType.Shortcut:
+                    QuickActionRules.ValidateKey(step.Key);
+                    if (step.Modifiers is null || step.Modifiers.Count == 0 ||
+                        step.Modifiers.Any(m => !QuickActionRules.Modifiers.Contains(m, StringComparer.Ordinal)) ||
+                        step.Modifiers.Distinct(StringComparer.Ordinal).Count() != step.Modifiers.Count)
+                        throw new ArgumentException("Skrót musi zawierać unikalne, poprawne modyfikatory.");
+                    sequence.Add(new { shortcut = new { modifiers = step.Modifiers, key = step.Key } });
+                    break;
+                case QuickActionStepType.Delay:
+                    if (step.DelayMs is < 1 or > 5000)
+                        throw new ArgumentException("Opóźnienie musi wynosić od 1 do 5000 ms.");
+                    sequence.Add(new { delay = step.DelayMs });
+                    break;
+                case QuickActionStepType.Text:
+                    if (step.Text.Length > QuickActionRules.MaximumTextBytes || step.Text.Any(c => c < 0x20 || c > 0x7e))
+                        throw new ArgumentException("Tekst musi zawierać maksymalnie 256 drukowalnych znaków ASCII.");
+                    if (protocolExtensionMinor < 2)
+                    {
+                        customText = step.Text;
+                        sequence.Add(new { field = "customtext" });
+                    }
+                    else
+                        sequence.Add(new { text = step.Text });
+                    break;
+                default:
+                    throw new ArgumentException("Nieobsługiwany typ kroku.");
+            }
+        }
+
+        object request = customText is null
+            ? new { v = 1, id, op = "type", sequence }
+            : new { v = 1, id, op = "type", customtext = customText, sequence };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
+        if (bytes.Length > QuickActionRules.MaximumCommandBytes)
+            throw new ArgumentException("Zserializowane polecenie przekracza limit 8192 bajtów.");
+        if (mtu < 4) throw new ArgumentOutOfRangeException(nameof(mtu));
+        return bytes;
+    }
+
+    public static byte[] TransferEnvelope(uint id, string operation, int totalBytes = 0, int offset = 0, string? data = null)
+    {
+        if (operation == "typeBegin")
+            return JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation, totalBytes }, JsonOptions);
+        if (operation == "typeChunk")
+            return JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation, offset, data }, JsonOptions);
+        if (operation == "typeCommit" || operation == "cancel")
+            return JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation }, JsonOptions);
+        throw new ArgumentException("Nieznana operacja transferu.", nameof(operation));
+    }
+
+    public static int MaximumChunkLength(uint id, int offset, string command, int maximumWriteBytes)
+    {
+        var low = 1;
+        var high = Math.Min(command.Length - offset, maximumWriteBytes);
+        var best = 0;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            var envelope = TransferEnvelope(id, "typeChunk", offset: offset, data: command.Substring(offset, middle));
+            if (envelope.Length <= maximumWriteBytes)
+            {
+                best = middle;
+                low = middle + 1;
+            }
+            else high = middle - 1;
+        }
+        if (best == 0) throw new ArgumentException("MTU nie wystarcza do wysłania fragmentu polecenia.");
+        return best;
     }
 }

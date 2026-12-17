@@ -1,15 +1,30 @@
 
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using PassMgr.Ble;
 using PassMgr.ViewModels;
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace PassMgr.Views;
 
 public partial class MainView : UserControl
 {
+    private readonly Dictionary<QuickActionStepViewModel, Border> _stepRows = new();
+    private QuickActionStepViewModel? _draggedStep;
+    private CancellationTokenSource? _quickActionHold;
+    private QuickActionViewModel? _pressedQuickAction;
+    private bool _longPressTriggered;
+
     public MainView()
     {
         InitializeComponent();
@@ -20,6 +35,128 @@ public partial class MainView : UserControl
     {
         if (DataContext is MainViewModel vm) await vm.StartBiometricUnlockAsync();
     }
+
+    private void ViewSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.SetScreenWidth(e.NewSize.Width);
+    }
+
+    private void AddQuickActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.BeginAddQuickAction();
+    }
+
+    private async void QuickActionPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Border border || border.DataContext is not QuickActionViewModel action ||
+            DataContext is not MainViewModel vm) return;
+        e.Handled = true;
+        _quickActionHold?.Cancel();
+        _quickActionHold?.Dispose();
+        _quickActionHold = new CancellationTokenSource();
+        _pressedQuickAction = action;
+        _longPressTriggered = false;
+        e.Pointer.Capture(border);
+        var token = _quickActionHold.Token;
+        try
+        {
+            await Task.Delay(650, token);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_pressedQuickAction != action || token.IsCancellationRequested) return;
+                _longPressTriggered = true;
+                vm.OpenQuickActionMenu(action);
+            });
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void QuickActionReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not Border border || border.DataContext is not QuickActionViewModel action ||
+            DataContext is not MainViewModel vm) return;
+        e.Handled = true;
+        var shouldRun = _pressedQuickAction == action && !_longPressTriggered;
+        _quickActionHold?.Cancel();
+        _pressedQuickAction = null;
+        e.Pointer.Capture(null);
+        if (shouldRun) _ = vm.RunQuickActionAsync(action);
+    }
+
+    private void QuickActionCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _quickActionHold?.Cancel();
+        _pressedQuickAction = null;
+    }
+
+    private void EditQuickActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.BeginEditQuickAction();
+    }
+
+    private void DeleteQuickActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.PrepareQuickActionDelete();
+    }
+
+    private void CancelQuickActionDialogClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CancelQuickActionDialogs();
+    }
+
+    private async void ConfirmQuickActionDeleteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.ConfirmQuickActionDeleteAsync();
+    }
+
+    private void QuickActionStepRowLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Border row && row.DataContext is QuickActionStepViewModel step)
+            _stepRows[step] = row;
+    }
+
+    private void QuickActionStepRowUnloaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Border row && row.DataContext is QuickActionStepViewModel step)
+            _stepRows.Remove(step);
+    }
+
+    private void StepDragPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Border handle || handle.DataContext is not QuickActionStepViewModel step) return;
+        _draggedStep = step;
+        e.Pointer.Capture(handle);
+        e.Handled = true;
+    }
+
+    private void StepDragMoved(object? sender, PointerEventArgs e)
+    {
+        if (_draggedStep is null || sender is not Border handle ||
+            DataContext is not MainViewModel vm ||
+            this.FindControl<ItemsControl>("QuickActionSteps") is not { } items) return;
+        e.Handled = true;
+        var pointer = e.GetPosition(items);
+        QuickActionStepViewModel? target = null;
+        var distance = double.MaxValue;
+        foreach (var pair in _stepRows.ToArray())
+        {
+            var center = pair.Value.TranslatePoint(
+                new Point(pair.Value.Bounds.Width / 2, pair.Value.Bounds.Height / 2), items);
+            if (center is not Point point) continue;
+            var current = Math.Abs(point.Y - pointer.Y);
+            if (current < distance) { distance = current; target = pair.Key; }
+        }
+        if (target is not null) vm.MoveQuickActionStep(_draggedStep, target);
+    }
+
+    private void StepDragReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        e.Handled = true;
+        _draggedStep = null;
+        e.Pointer.Capture(null);
+    }
+
+    private void StepDragCaptureLost(object? sender, PointerCaptureLostEventArgs e) => _draggedStep = null;
 
     private async void ExportClicked(object? sender, RoutedEventArgs e)
     {
@@ -46,5 +183,43 @@ public partial class MainView : UserControl
         }
         catch (Exception ex) { vm.SetResult("Nie udało się wyeksportować bazy: " + ex.Message); }
         finally { vm.Busy = false; }
+    }
+
+    private async void RestoreClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || vm.Busy || !vm.Unlocked) return;
+        try
+        {
+            var provider = TopLevel.GetTopLevel(this)?.StorageProvider
+                ?? throw new InvalidOperationException("Brak dostępu do wyboru pliku.");
+            var files = await provider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Wybierz szyfrowany backup KeePass",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { new FilePickerFileType("KeePass") { Patterns = new[] { "*.kdbx" } } }
+            });
+            var file = files.FirstOrDefault();
+            if (file is null) return;
+            await using var stream = await file.OpenReadAsync();
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            vm.PrepareRestore(buffer.ToArray(), file.Name);
+        }
+        catch (Exception ex) { vm.SetResult("Nie udało się odczytać backupu: " + ex.Message); }
+    }
+
+    private async void ConfirmRestoreClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.ConfirmRestoreAsync();
+    }
+
+    private void CancelRestoreClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CancelRestore();
+    }
+
+    private async void CancelQuickActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.CancelQuickActionAsync();
     }
 }

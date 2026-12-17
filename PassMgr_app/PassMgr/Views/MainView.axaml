@@ -3,7 +3,8 @@
              xmlns:vm="using:PassMgr.ViewModels"
              x:Class="PassMgr.Views.MainView"
              x:DataType="vm:MainViewModel"
-             Background="#101319" Foreground="#E8EDF4">
+             Background="#101319" Foreground="#E8EDF4"
+             SizeChanged="ViewSizeChanged">
   <UserControl.Styles>
     <Style Selector="Button">
       <Setter Property="CornerRadius" Value="10" />
@@ -37,10 +38,11 @@
   <Grid>
     <ScrollViewer>
       <StackPanel Margin="16,20,16,24" Spacing="14" MaxWidth="720">
-        <Grid ColumnDefinitions="*,Auto,Auto">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
           <TextBlock Text="◈  PassMgr" FontSize="26" FontWeight="Bold" VerticalAlignment="Center" />
           <Button Grid.Column="1" Content="Eksport" Click="ExportClicked" IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" Margin="4,0" />
-          <Button Grid.Column="2" Content="Zablokuj" Command="{Binding LockCommand}" IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" />
+          <Button Grid.Column="2" Content="Przywróć" Click="RestoreClicked" IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" Margin="4,0" />
+          <Button Grid.Column="3" Content="Zablokuj" Command="{Binding LockCommand}" IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" />
         </Grid>
         <Border Background="#1B222C" CornerRadius="14" Padding="16">
           <Grid ColumnDefinitions="Auto,*">
@@ -53,6 +55,34 @@
             </StackPanel>
           </Grid>
         </Border>
+        <StackPanel IsVisible="{Binding Unlocked}" Spacing="8">
+          <TextBlock Text="SZYBKIE AKCJE" Foreground="#95A2B5" FontSize="12" FontWeight="SemiBold" />
+          <TextBlock Text="Brak połączenia — przytrzymaj przycisk, aby edytować."
+                     IsVisible="{Binding QuickActionsDisconnected}" Foreground="#E2BE8A" FontSize="11" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ItemsControl ItemsSource="{Binding QuickActions}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="8" /></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:QuickActionViewModel">
+                  <Border Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
+                          Background="#293A3A" CornerRadius="10" Padding="5" Opacity="{Binding ButtonOpacity}"
+                          PointerPressed="QuickActionPressed" PointerReleased="QuickActionReleased"
+                          PointerCaptureLost="QuickActionCaptureLost">
+                    <TextBlock Text="{Binding Label}" FontSize="{Binding LabelFontSize}" TextWrapping="Wrap"
+                               TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               MaxHeight="{Binding ButtonSize}" />
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="+" FontSize="25" Padding="2" Background="#204039" Foreground="#8DDCC4"
+                    Width="{Binding QuickActionButtonSize}" Height="{Binding QuickActionButtonSize}"
+                    IsVisible="{Binding CanAddQuickAction}" IsEnabled="{Binding CanInteract}"
+                    Click="AddQuickActionClicked" />
+          </StackPanel>
+        </StackPanel>
         <StackPanel IsVisible="{Binding Locked}" IsEnabled="{Binding CanInteract}" Spacing="12">
           <TextBlock Text="{Binding UnlockTitle}" FontSize="20" FontWeight="SemiBold" Margin="0,12,0,0" />
           <TextBlock Text="Hasło główne szyfruje lokalną bazę KeePass. Nie można go odzyskać, jeśli je zapomnisz." TextWrapping="Wrap" Foreground="#A1ADBD" />
@@ -115,6 +145,118 @@
       </StackPanel>
     </ScrollViewer>
 
+    <Grid IsVisible="{Binding EditingQuickAction}" Background="#B8000000">
+      <ScrollViewer VerticalAlignment="Center">
+        <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="600">
+          <StackPanel Spacing="12" IsEnabled="{Binding CanInteract}">
+            <TextBlock Text="Edytuj szybką akcję" FontSize="22" FontWeight="Bold" />
+            <TextBox Text="{Binding QuickActionLabel}" PlaceholderText="Etykieta przycisku" />
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="KROKI SEKWENCJI" VerticalAlignment="Center" Foreground="#95A2B5"
+                         FontSize="12" FontWeight="SemiBold" />
+              <Button Grid.Column="1" Content="Dodaj krok" Command="{Binding AddQuickActionStepCommand}"
+                      IsEnabled="{Binding CanAddQuickActionStep}" />
+            </Grid>
+            <ItemsControl Name="QuickActionSteps" ItemsSource="{Binding QuickActionSteps}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:QuickActionStepViewModel">
+                  <Border Background="#151B23" CornerRadius="10" Padding="8"
+                          Loaded="QuickActionStepRowLoaded" Unloaded="QuickActionStepRowUnloaded">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Border Grid.Column="0" Background="#304044" CornerRadius="6" Padding="8"
+                              VerticalAlignment="Top" Cursor="SizeAll"
+                              PointerPressed="StepDragPressed" PointerMoved="StepDragMoved"
+                              PointerReleased="StepDragReleased" PointerCaptureLost="StepDragCaptureLost">
+                        <TextBlock Text="☰" Foreground="#8DDCC4" />
+                      </Border>
+                      <StackPanel Grid.Column="1" Spacing="7">
+                        <Grid ColumnDefinitions="Auto,*">
+                          <TextBlock Text="{Binding Number}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                          <ComboBox Grid.Column="1" ItemsSource="{Binding StepTypes}" SelectedItem="{Binding StepType}" />
+                        </Grid>
+                        <ComboBox ItemsSource="{Binding Keys}" SelectedItem="{Binding Key}" IsVisible="{Binding IsKey}" />
+                        <StackPanel IsVisible="{Binding IsShortcut}" Spacing="5">
+                          <WrapPanel>
+                            <CheckBox Content="CTRL" IsChecked="{Binding Ctrl}" Margin="0,0,8,0" />
+                            <CheckBox Content="ALT" IsChecked="{Binding Alt}" Margin="0,0,8,0" />
+                            <CheckBox Content="SHIFT" IsChecked="{Binding Shift}" Margin="0,0,8,0" />
+                            <CheckBox Content="WIN" IsChecked="{Binding Win}" />
+                          </WrapPanel>
+                          <ComboBox ItemsSource="{Binding Keys}" SelectedItem="{Binding Key}" />
+                          <TextBlock Text="{Binding ShortcutPreview}" Foreground="#8DDCC4" FontSize="12" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsDelay}">
+                          <NumericUpDown Value="{Binding DelayMs}" Minimum="1" Maximum="5000" Increment="1"
+                                         FormatString="0" Width="150" />
+                          <TextBlock Text="ms" VerticalAlignment="Center" Foreground="#A1ADBD" />
+                        </StackPanel>
+                        <TextBox Text="{Binding Text}" PlaceholderText="Tekst (drukowalne ASCII, maks. 256 bajtów)"
+                                 MaxLength="256" IsVisible="{Binding IsText}" />
+                      </StackPanel>
+                      <Button Grid.Column="2" Content="×" Padding="8,4" VerticalAlignment="Top"
+                              Command="{Binding RemoveCommand}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding Result}" TextWrapping="Wrap" Foreground="#E2BE8A" />
+            <Button Classes="accent" Content="Zapisz akcję" Command="{Binding SaveQuickActionCommand}"
+                    IsEnabled="{Binding CanSaveQuickAction}" HorizontalAlignment="Stretch" />
+            <Button Content="Anuluj" Command="{Binding CancelQuickActionEditCommand}" HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </ScrollViewer>
+    </Grid>
+    <Grid IsVisible="{Binding QuickActionMenuVisible}" Background="#B8000000">
+      <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Szybka akcja" FontSize="20" FontWeight="Bold" />
+          <Button Classes="subtle" Content="Edytuj" Click="EditQuickActionClicked" HorizontalAlignment="Stretch" />
+          <Button Content="Usuń" Click="DeleteQuickActionClicked" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelQuickActionDialogClicked" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding QuickActionDeleting}" Background="#B8000000">
+      <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Usuń szybką akcję" FontSize="20" FontWeight="Bold" />
+          <TextBlock Text="{Binding QuickActionConfirmationText}" TextWrapping="Wrap" />
+          <Button Content="Usuń" Click="ConfirmQuickActionDeleteClicked" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelQuickActionDialogClicked" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding RestoreConfirming}" Background="#B8000000">
+      <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Przywróć backup" FontSize="20" FontWeight="Bold" />
+          <TextBlock Text="{Binding RestoreFileName}" Foreground="#8DDCC4" TextWrapping="Wrap" />
+          <TextBlock Text="Uwaga: przywrócenie zastąpi całą aktualną bazę danych. Przed podmianą aplikacja utworzy jej kopię bezpieczeństwa. Podaj hasło główne użyte do zaszyfrowania backupu."
+                     TextWrapping="Wrap" Foreground="#E2BE8A" />
+          <TextBox Text="{Binding RestoreMasterPassword}" PasswordChar="●" PlaceholderText="Hasło główne backupu" />
+          <TextBlock Text="{Binding Result}" TextWrapping="Wrap" Foreground="#E2BE8A" />
+          <Button Classes="accent" Content="Przywróć i zastąp bazę" Click="ConfirmRestoreClicked"
+                  IsEnabled="{Binding CanRestore}" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelRestoreClicked" IsEnabled="{Binding CanInteract}"
+                  HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding OtherBusy}" Background="#99000000">
+      <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Trwa operacja..." Foreground="#E8EDF4" HorizontalAlignment="Center" />
+          <Button Content="Anuluj szybką akcję" Click="CancelQuickActionClicked"
+                  IsVisible="{Binding QuickActionExecuting}" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
     <Grid IsVisible="{Binding Adding}" Background="#B8000000">
       <ScrollViewer VerticalAlignment="Center">
         <Border Background="#202933" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520">

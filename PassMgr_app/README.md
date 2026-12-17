@@ -20,6 +20,14 @@ pozostaje w szyfrowanej bazie jako pole `PassMgr.PreviousPassword`. Kolejne
 generowanie i zapis zastępują je poprzednim aktualnym hasłem. Ręczna edycja
 hasła nie zmienia tego zapisanego pola: przycisk **Stare hasło** wysyła hasło
 sprzed ostatniej zapisanej zmiany przez generator, bez TAB ani ENTER.
+Pod panelem dongla dostępnych jest do pięciu szybkich akcji. Naciśnij **+**,
+aby utworzyć sekwencję kroków KEY, SHORTCUT, DELAY lub TEXT. Przytrzymaj
+przycisk akcji, aby ją edytować albo usunąć. Wykonanie wymaga połączenia z
+donglem; aplikacja sprawdza jego zgłoszone możliwości przed wysłaniem całej
+sekwencji. Teksty szybkich akcji są przechowywane jako chronione pola w tej
+samej bazie KeePass. Protokół 1.2 obsługuje wiele niezależnych kroków TEXT;
+rozszerzenie 1.1 może wykonać najwyżej jeden tekst jako `customtext`, a
+urządzenie bez rozszerzenia 1.1 nie obsługuje tekstu ani opóźnień w makrze.
 Zmiana w aplikacji nie zmienia hasła w serwisie: ustaw nowe hasło również tam.
 Przed potwierdzeniem ustaw fokus w docelowym oknie komputera. Nie zmieniaj
 fokusu aż do komunikatu o zakończeniu.
@@ -33,7 +41,11 @@ Sejf jest lokalnym plikiem KDBX 4 (ChaCha20, AES-KDF, 600 000 rund)
 zabezpieczonym hasłem głównym. Zapis odbywa się przez plik tymczasowy i jego
 podmianę; błędne hasło nie nadpisuje istniejącej bazy. **Eksport** zapisuje
 zaszyfrowaną kopię KDBX poprzez systemowy wybór pliku; otwiera się ją tym
-samym hasłem głównym. Trzymaj kopie zapasowe: odinstalowanie aplikacji usuwa
+samym hasłem głównym. **Przywróć** pozwala wybrać backup KDBX; aplikacja
+sprawdza jego integralność, odszyfrowuje go przed podmianą i prosi o
+potwierdzenie zastąpienia bieżącej bazy. Przed przywróceniem tworzy kopię
+bezpieczeństwa aktualnej bazy w katalogu sejfu. Starsze backupy bez szybkich
+akcji pozostają obsługiwane. Trzymaj kopie zapasowe: odinstalowanie aplikacji usuwa
 lokalny sejf. Androidowy automatyczny backup aplikacji jest wyłączony.
 Na Androidzie 9 lub nowszym można zaznaczyć **Włącz odblokowanie biometryczne**
 podczas tworzenia lub otwierania sejfu hasłem i potwierdzić systemowym
@@ -51,7 +63,7 @@ hasłem i włącz ją ponownie. Przycisk **Wyłącz biometrię** usuwa lokalną 
 hasła i klucz, nie usuwa sejfu.
 Przycisk **Zablokuj** zamyka sejf; automatyczna blokada po przejściu w tło
 nie jest jeszcze zaimplementowana. Część danych podczas pracy znajduje się
-w pamięci procesu, a aplikacja blokuje zrzuty ekranu na Androidzie.
+w pamięci procesu. Zrzuty ekranu na Androidzie są dozwolone.
 To prototyp, nie audytowany menedżer haseł.
 
 Obsługę KDBX zapewnia `pt.KeePassLibStd`, nieoficjalny port KeePassLib na

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
@@ -21,6 +22,10 @@ public partial class MainViewModel : ViewModelBase
     private VaultEntry? _editingEntry;
     private bool _generatedReplacement;
     private bool _startupBiometricsRequested;
+    private QuickAction? _contextQuickAction;
+    private QuickAction? _editingQuickAction;
+    private byte[]? _restoreData;
+    private double _screenWidth = 360;
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string Result { get; set; } = "";
@@ -44,11 +49,29 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string CountText { get; set; } = "";
     [ObservableProperty] public partial bool EnableBiometrics { get; set; }
     [ObservableProperty] public partial bool BiometricsEnabled { get; set; }
+    [ObservableProperty] public partial bool EditingQuickAction { get; set; }
+    [ObservableProperty] public partial string QuickActionLabel { get; set; } = "";
+    [ObservableProperty] public partial bool QuickActionMenuVisible { get; set; }
+    [ObservableProperty] public partial bool QuickActionDeleting { get; set; }
+    [ObservableProperty] public partial bool RestoreConfirming { get; set; }
+    [ObservableProperty] public partial bool QuickActionExecuting { get; set; }
+    [ObservableProperty] public partial string RestoreMasterPassword { get; set; } = "";
+    [ObservableProperty] public partial string RestoreFileName { get; set; } = "";
+    [ObservableProperty] public partial string QuickActionConfirmationText { get; set; } = "";
     public ObservableCollection<EntryViewModel> Entries { get; } = new();
+    public ObservableCollection<QuickActionViewModel> QuickActions { get; } = new();
+    public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
     public bool Locked => !Unlocked;
     public bool CanInteract => !Busy;
     public bool OtherBusy => Busy && !Unlocking;
     public bool CanType => Connected && !Busy;
+    public bool QuickActionsDisconnected => !Connected;
+    public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
+    public bool CanAddQuickAction => QuickActions.Count < QuickActionRules.MaximumActions;
+    public int QuickActionCount => QuickActions.Count;
+    public bool CanAddQuickActionStep => QuickActionSteps.Count < QuickActionRules.MaximumSteps;
+    public bool CanSaveQuickAction => !Busy && !string.IsNullOrWhiteSpace(QuickActionLabel) && QuickActionSteps.Count is > 0 and <= QuickActionRules.MaximumSteps;
+    public bool CanRestore => !Busy && RestoreMasterPassword.Length > 0;
     public string UnlockTitle => Creating ? "Utwórz sejf" : "Odblokuj sejf";
     public string UnlockButton => Creating ? "Utwórz sejf" : "Odblokuj";
     public string UnlockProgressText => Creating ? "Tworzenie sejfu..." : "Odblokowywanie sejfu...";
@@ -98,13 +121,18 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanInteract));
         OnPropertyChanged(nameof(OtherBusy));
         OnPropertyChanged(nameof(CanType));
+        OnPropertyChanged(nameof(CanSaveQuickAction));
+        OnPropertyChanged(nameof(CanRestore));
         foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnUnlockingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
     partial void OnConnectedChanged(bool value)
     {
         OnPropertyChanged(nameof(CanType));
+        OnPropertyChanged(nameof(QuickActionsDisconnected));
         foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnShowPasswordChanged(bool value) => OnPropertyChanged(nameof(PasswordMask));
     partial void OnEditingChanged(bool value)
@@ -113,6 +141,9 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(GenerateButtonText));
     }
     partial void OnSearchChanged(string value) { if (Unlocked) Refresh(); }
+    partial void OnQuickActionLabelChanged(string value) => OnPropertyChanged(nameof(CanSaveQuickAction));
+    partial void OnRestoreMasterPasswordChanged(string value) => OnPropertyChanged(nameof(CanRestore));
+    partial void OnEditingQuickActionChanged(bool value) => OnPropertyChanged(nameof(CanSaveQuickAction));
 
     public async Task StartBiometricUnlockAsync()
     {
@@ -218,9 +249,13 @@ public partial class MainViewModel : ViewModelBase
         if (Busy) return;
         _vault.Lock();
         Entries.Clear();
+        QuickActions.Clear();
+        QuickActionSteps.Clear();
         _selected = null;
         Search = "";
         Adding = Confirming = Deleting = false;
+        EditingQuickAction = QuickActionMenuVisible = QuickActionDeleting = RestoreConfirming = false;
+        ClearRestoreData();
         ClearForm();
         Unlocked = false;
         Result = "";
@@ -363,6 +398,214 @@ public partial class MainViewModel : ViewModelBase
     }
 
     public void SetResult(string message) => Result = message;
+    public void SetScreenWidth(double width)
+    {
+        _screenWidth = width;
+        OnPropertyChanged(nameof(QuickActionButtonSize));
+        foreach (var action in QuickActions) action.RefreshButtonState();
+    }
+
+    public void OpenQuickActionMenu(QuickActionViewModel action)
+    {
+        if (Busy || !Unlocked) return;
+        _contextQuickAction = action.Action;
+        QuickActionMenuVisible = true;
+    }
+
+    public async Task RunQuickActionAsync(QuickActionViewModel action)
+    {
+        if (!Unlocked || Busy || !Connected || _ble is null) return;
+        var error = _ble.QuickActionCompatibilityError(action.Action.Steps);
+        if (error is not null)
+        {
+            Result = error;
+            return;
+        }
+        Busy = true;
+        QuickActionExecuting = true;
+        Result = "";
+        try { Result = await _ble.TypeQuickActionAsync(action.Action.Steps); }
+        catch (Exception ex) { Result = ex.Message; }
+        finally { QuickActionExecuting = false; Busy = false; }
+    }
+
+    public async Task CancelQuickActionAsync()
+    {
+        if (!Busy || _ble is null) return;
+        try { await _ble.CancelTypingAsync(); }
+        catch (Exception ex) { Result = "Nie udało się anulować akcji: " + ex.Message; }
+    }
+
+    public void BeginAddQuickAction()
+    {
+        if (!Unlocked || Busy || !CanAddQuickAction) return;
+        _editingQuickAction = null;
+        QuickActionLabel = "";
+        QuickActionSteps.Clear();
+        EditingQuickAction = true;
+        QuickActionMenuVisible = false;
+        OnPropertyChanged(nameof(CanAddQuickActionStep));
+    }
+
+    public void BeginEditQuickAction()
+    {
+        if (_contextQuickAction is null || Busy) return;
+        _editingQuickAction = _contextQuickAction;
+        QuickActionLabel = _contextQuickAction.Label;
+        QuickActionSteps.Clear();
+        foreach (var step in _contextQuickAction.Steps)
+            QuickActionSteps.Add(FromStep(step));
+        EditingQuickAction = true;
+        QuickActionMenuVisible = false;
+        OnPropertyChanged(nameof(CanAddQuickActionStep));
+    }
+
+    [RelayCommand]
+    public void CancelQuickActionEdit()
+    {
+        EditingQuickAction = false;
+        QuickActionSteps.Clear();
+        QuickActionLabel = "";
+        _editingQuickAction = null;
+        OnPropertyChanged(nameof(CanAddQuickActionStep));
+    }
+
+    [RelayCommand]
+    public void AddQuickActionStep()
+    {
+        if (!EditingQuickAction || !CanAddQuickActionStep) return;
+        var step = new QuickActionStepViewModel(this);
+        QuickActionSteps.Add(step);
+        UpdateQuickActionStepNumbers();
+    }
+
+    public void RemoveQuickActionStep(QuickActionStepViewModel step)
+    {
+        QuickActionSteps.Remove(step);
+        UpdateQuickActionStepNumbers();
+    }
+
+    public void MoveQuickActionStep(QuickActionStepViewModel source, QuickActionStepViewModel target)
+    {
+        var from = QuickActionSteps.IndexOf(source);
+        var to = QuickActionSteps.IndexOf(target);
+        if (from < 0 || to < 0 || from == to) return;
+        QuickActionSteps.Move(from, to);
+        UpdateQuickActionStepNumbers();
+    }
+
+    [RelayCommand]
+    public async Task SaveQuickActionAsync()
+    {
+        if (Busy || !Unlocked) return;
+        try
+        {
+            var steps = QuickActionSteps.Select(s => s.ToStep()).ToArray();
+            var action = new QuickAction(_editingQuickAction?.Id ?? Guid.NewGuid(), QuickActionLabel.Trim(),
+                _editingQuickAction?.Order ?? QuickActions.Count, steps);
+            QuickActionRules.Validate(action);
+            var actions = QuickActions.Select(a => a.Action).ToList();
+            if (_editingQuickAction is null)
+                actions.Add(action);
+            else
+            {
+                var index = actions.FindIndex(a => a.Id == _editingQuickAction.Id);
+                if (index < 0) throw new InvalidOperationException("Nie znaleziono szybkiej akcji do edycji.");
+                actions[index] = action;
+            }
+            actions = actions.OrderBy(a => a.Order).Select((a, index) => a with { Order = index }).ToList();
+            Busy = true;
+            await Task.Run(() => _vault.SaveQuickActions(actions));
+            EditingQuickAction = false;
+            QuickActionSteps.Clear();
+            QuickActionLabel = "";
+            _editingQuickAction = null;
+            RefreshQuickActions();
+            Result = "Szybka akcja zapisana.";
+        }
+        catch (Exception ex) { Result = "Nie udało się zapisać szybkiej akcji: " + ex.Message; }
+        finally { Busy = false; OnPropertyChanged(nameof(CanAddQuickActionStep)); }
+    }
+
+    public void PrepareQuickActionDelete()
+    {
+        if (_contextQuickAction is null || Busy) return;
+        QuickActionConfirmationText = $"Usunąć szybką akcję „{_contextQuickAction.Label}”?";
+        QuickActionDeleting = true;
+        QuickActionMenuVisible = false;
+    }
+
+    public async Task ConfirmQuickActionDeleteAsync()
+    {
+        var selected = _contextQuickAction;
+        QuickActionDeleting = false;
+        if (selected is null || Busy || !Unlocked) return;
+        Busy = true;
+        try
+        {
+            var actions = QuickActions.Select(a => a.Action).Where(a => a.Id != selected.Id)
+                .OrderBy(a => a.Order).Select((a, index) => a with { Order = index }).ToArray();
+            await Task.Run(() => _vault.SaveQuickActions(actions));
+            RefreshQuickActions();
+            Result = "Szybka akcja usunięta.";
+        }
+        catch (Exception ex) { Result = "Nie udało się usunąć szybkiej akcji: " + ex.Message; }
+        finally { Busy = false; _contextQuickAction = null; }
+    }
+
+    public void CancelQuickActionDialogs()
+    {
+        QuickActionMenuVisible = QuickActionDeleting = false;
+        _contextQuickAction = null;
+    }
+
+    public void PrepareRestore(byte[] data, string fileName)
+    {
+        if (!Unlocked || Busy || data.Length == 0) return;
+        ClearRestoreData();
+        _restoreData = data;
+        RestoreFileName = fileName;
+        RestoreMasterPassword = "";
+        RestoreConfirming = true;
+    }
+
+    public void CancelRestore()
+    {
+        RestoreConfirming = false;
+        RestoreMasterPassword = "";
+        ClearRestoreData();
+    }
+
+    public async Task ConfirmRestoreAsync()
+    {
+        if (Busy || _restoreData is null || string.IsNullOrEmpty(RestoreMasterPassword)) return;
+        Busy = true;
+        var password = RestoreMasterPassword;
+        try
+        {
+            using var source = new MemoryStream(_restoreData, false);
+            await Task.Run(() => _vault.RestoreBackup(source, password));
+            RestoreConfirming = false;
+            RestoreMasterPassword = "";
+            ClearRestoreData();
+            try
+            {
+                Refresh();
+                Result = "Backup przywrócono. Aktualna baza została wcześniej zachowana w kopii bezpieczeństwa.";
+            }
+            catch (Exception ex)
+            {
+                Result = "Backup przywrócono, ale nie udało się odświeżyć widoku: " + ex.Message;
+            }
+        }
+        catch (Exception ex) { Result = "Nie udało się przywrócić backupu; bieżąca baza pozostała bez zmian: " + ex.Message; }
+        finally
+        {
+            RestoreMasterPassword = "";
+            Busy = false;
+            OnPropertyChanged(nameof(CanRestore));
+        }
+    }
 
     private void ClearForm()
     {
@@ -381,6 +624,56 @@ public partial class MainViewModel : ViewModelBase
         Entries.Clear();
         foreach (var entry in filtered) Entries.Add(new EntryViewModel(this, entry));
         CountText = $"{Entries.Count} / {all.Count}";
+        RefreshQuickActions();
+    }
+
+    private void RefreshQuickActions()
+    {
+        QuickActions.Clear();
+        foreach (var action in _vault.QuickActions().OrderBy(a => a.Order))
+            QuickActions.Add(new QuickActionViewModel(this, action));
+        OnPropertyChanged(nameof(CanAddQuickAction));
+        OnPropertyChanged(nameof(QuickActionCount));
+    }
+
+    private QuickActionStepViewModel FromStep(QuickActionStep step)
+    {
+        var result = new QuickActionStepViewModel(this)
+        {
+            Key = step.Key,
+            StepType = step.Type switch
+            {
+                QuickActionStepType.Key => "KEY",
+                QuickActionStepType.Shortcut => "SHORTCUT",
+                QuickActionStepType.Delay => "DELAY",
+                _ => "TEXT"
+            },
+            DelayMs = step.DelayMs == 0 ? 100 : step.DelayMs,
+            Text = step.Text
+        };
+        if (step.Modifiers is not null)
+        {
+            result.Ctrl = step.Modifiers.Contains("CTRL");
+            result.Alt = step.Modifiers.Contains("ALT");
+            result.Shift = step.Modifiers.Contains("SHIFT");
+            result.Win = step.Modifiers.Contains("WIN");
+        }
+        return result;
+    }
+
+    private void UpdateQuickActionStepNumbers()
+    {
+        for (var index = 0; index < QuickActionSteps.Count; index++)
+            QuickActionSteps[index].Index = index;
+        OnPropertyChanged(nameof(CanAddQuickActionStep));
+        OnPropertyChanged(nameof(CanSaveQuickAction));
+    }
+
+    private void ClearRestoreData()
+    {
+        if (_restoreData is not null) Array.Clear(_restoreData);
+        _restoreData = null;
+        RestoreFileName = "";
     }
 }
 

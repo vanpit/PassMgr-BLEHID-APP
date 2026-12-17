@@ -59,6 +59,9 @@ public class EntryEditingTests
         public int Calls { get; private set; }
         public string Password { get; private set; } = "";
         public bool PasswordOnly { get; private set; }
+        public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
+        public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("OK");
+        public Task CancelTypingAsync() => Task.CompletedTask;
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false)
         {
             Calls++;

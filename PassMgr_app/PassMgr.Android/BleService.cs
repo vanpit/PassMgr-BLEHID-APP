@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Android.Bluetooth;
@@ -30,6 +31,22 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private bool _sending;
     private TaskCompletionSource<string>? _reply;
     private uint _replyId;
+    private uint _activeTypeId;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private int _protocolExtensionMinor;
+    private int _maxCommandBytes = 480;
+    private int _maxAssembledCommandBytes = 480;
+    private int _maxSequenceActions = QuickActionRules.MaximumSteps;
+    private int _maxDelayMs = 5000;
+    private int _maxCustomTextBytes = QuickActionRules.MaximumTextBytes;
+    private bool _supportsFragmentation;
+    private bool _supportsShortcuts;
+    private bool _supportsInlineText;
+    private HashSet<string> _supportedKeys = new(StringComparer.Ordinal);
+    private HashSet<string> _supportedModifiers = new(StringComparer.Ordinal);
+    private HashSet<string> _operations = new(StringComparer.Ordinal);
+    private HashSet<string> _fragmentationOperations = new(StringComparer.Ordinal);
+    private int _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
 
     public event Action<string, bool>? StateChanged;
     public string Status { get; private set; } = "Przygotowywanie Bluetooth...";
@@ -170,44 +187,225 @@ internal sealed class BleService : Java.Lang.Object, IBleService
 
     private async Task<string> ReadInfoAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback, CancellationToken token)
     {
-        TaskCompletionSource<string> reply;
-        uint id;
+        var id = NextRequestId();
+        var info = await SendRequestAsync(gatt, command, callback, id,
+            JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "info" }), token);
+        using var document = JsonDocument.Parse(info);
+        var root = document.RootElement;
+        if (GetCode(root) != "info" ||
+            !root.TryGetProperty("deviceId", out var deviceId) || deviceId.ValueKind != JsonValueKind.String ||
+            deviceId.GetString() is not { Length: 12 } identifier || !identifier.All(Uri.IsHexDigit) ||
+            !root.TryGetProperty("protocolVersion", out var protocol) || protocol.ValueKind != JsonValueKind.String ||
+            protocol.GetString()?.StartsWith("1.", StringComparison.Ordinal) != true)
+            throw new InvalidOperationException("Błędna odpowiedź info od dongla.");
+
+        _protocolExtensionMinor = ReadMinor(root, "protocolExtensionVersion");
+        _maxCommandBytes = Math.Min(ReadInt(root, "maxCommandBytes", 480), 480);
+        _maxAssembledCommandBytes = ReadInt(root, "maxAssembledCommandBytes",
+            _protocolExtensionMinor >= 1 ? QuickActionRules.MaximumCommandBytes : _maxCommandBytes);
+        _maxSequenceActions = Math.Min(ReadInt(root, "maxSequenceActions", QuickActionRules.MaximumSteps),
+            QuickActionRules.MaximumSteps);
+        _maxDelayMs = Math.Min(ReadInt(root, "maxDelayMs", 5000), 5000);
+        _maxCustomTextBytes = Math.Min(ReadInt(root, "maxCustomTextBytes", QuickActionRules.MaximumTextBytes),
+            QuickActionRules.MaximumTextBytes);
+        _supportsFragmentation = ReadBoolean(root, "supportsFragmentation");
+        _operations = ReadStringSet(root, "operations");
+        _supportsShortcuts = false;
+        _supportsInlineText = false;
+        _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
+        _supportedKeys.Clear();
+        _supportedModifiers.Clear();
+        _fragmentationOperations = new HashSet<string>(_operations.Where(x =>
+            x is "typeBegin" or "typeChunk" or "typeCommit"), StringComparer.Ordinal);
+        if (_protocolExtensionMinor >= 2 && _operations.Contains("capabilities"))
+        {
+            var capabilities = await SendOperationAsync(gatt, command, callback, "capabilities", token);
+            using var capsDocument = JsonDocument.Parse(capabilities);
+            var caps = capsDocument.RootElement;
+            if (GetCode(caps) != "capabilities") throw new InvalidOperationException("Nieprawidłowa odpowiedź capabilities.");
+            _supportsShortcuts = ReadBoolean(caps, "supportsShortcuts");
+            _supportsInlineText = ReadBoolean(caps, "supportsInlineText");
+            _maxInlineTextBytes = ReadInt(caps, "maxInlineTextBytes", QuickActionRules.MaximumTextBytes);
+            _fragmentationOperations = ReadStringSet(caps, "fragmentationOperations");
+            _supportedKeys = ReadStringSet(caps, "supportedKeys");
+            if (_operations.Contains("macroCapabilities"))
+            {
+                var macros = await SendOperationAsync(gatt, command, callback, "macroCapabilities", token);
+                using var macroDocument = JsonDocument.Parse(macros);
+                var macro = macroDocument.RootElement;
+                if (GetCode(macro) != "macroCapabilities")
+                    throw new InvalidOperationException("Nieprawidłowa odpowiedź macroCapabilities.");
+                var ranges = ReadStringSet(macro, "supportedKeyRanges");
+                _supportedModifiers = ReadStringSet(macro, "supportedModifiers");
+                foreach (var range in ranges)
+                {
+                    if (range == "A-Z") foreach (var key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") _supportedKeys.Add(key.ToString());
+                    else if (range == "0-9") foreach (var key in "0123456789") _supportedKeys.Add(key.ToString());
+                    else if (range == "F1-F12") for (var i = 1; i <= 12; i++) _supportedKeys.Add("F" + i);
+                }
+            }
+            else
+                _supportsShortcuts = false;
+        }
+        return identifier;
+    }
+
+    private async Task WriteAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback, byte[] payload, CancellationToken token)
+    {
+        await _writeLock.WaitAsync(token);
+        try
+        {
+            callback.Write = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            {
+                if (gatt.WriteCharacteristic(command, payload, (int)GattWriteType.Default) != (int)CurrentBluetoothStatusCodes.Success)
+                    throw new InvalidOperationException("Nie udało się wysłać polecenia BLE.");
+            }
+            else
+            {
+                command.WriteType = GattWriteType.Default;
+                command.SetValue(payload);
+                if (!gatt.WriteCharacteristic(command)) throw new InvalidOperationException("Nie udało się wysłać polecenia BLE.");
+            }
+            await callback.Write.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+        }
+        finally { _writeLock.Release(); }
+    }
+
+    private uint NextRequestId()
+    {
         lock (_sync)
         {
-            id = ++_nextId;
+            var id = ++_nextId;
             if (id == 0) id = ++_nextId;
+            return id;
+        }
+    }
+
+    private async Task<string> SendOperationAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
+        GattCallbacks callback, string operation, CancellationToken token)
+    {
+        var id = NextRequestId();
+        return await SendRequestAsync(gatt, command, callback, id,
+            JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation }), token);
+    }
+
+    private async Task<string> SendRequestAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
+        GattCallbacks callback, uint id, byte[] payload, CancellationToken token)
+    {
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_sync)
+        {
             _replyId = id;
-            _reply = reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _reply = reply;
         }
         try
         {
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "info" });
             await WriteAsync(gatt, command, callback, payload, token);
-            string result;
-            try { result = await reply.Task.WaitAsync(TimeSpan.FromSeconds(15), token); }
-            catch (TimeoutException) { throw new TimeoutException("Brak odpowiedzi info od dongla"); }
-            if (!result.StartsWith("info:", StringComparison.Ordinal))
-                throw new InvalidOperationException($"Błędna odpowiedź info: {result}.");
-            return result.Substring(5);
+            return await reply.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
         }
         finally { lock (_sync) { if (_reply == reply) _reply = null; } }
     }
 
-    private static async Task WriteAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback, byte[] payload, CancellationToken token)
+    private static string GetCode(JsonElement root)
     {
-        callback.Write = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+        var code = root.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+        if (code is null) return "nieprawidłowa odpowiedź";
+        return root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False
+            ? "błąd: " + code : code;
+    }
+
+    private static int ReadMinor(JsonElement root, string property)
+    {
+        if (!root.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String ||
+            value.GetString() is not { } version || !version.StartsWith("1.", StringComparison.Ordinal) ||
+            !int.TryParse(version.AsSpan(2), out var minor)) return 0;
+        return minor;
+    }
+
+    private static int ReadInt(JsonElement root, string property, int fallback) =>
+        root.TryGetProperty(property, out var value) && value.TryGetInt32(out var number) && number > 0
+            ? number : fallback;
+
+    private static bool ReadBoolean(JsonElement root, string property) =>
+        root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static HashSet<string> ReadStringSet(JsonElement root, string property)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        if (root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } text)
+                    result.Add(text);
+        return result;
+    }
+
+    public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps)
+    {
+        if (!IsConnected) return "Połącz dongiel, aby wykonać szybką akcję.";
+        try
         {
-            if (gatt.WriteCharacteristic(command, payload, (int)GattWriteType.Default) != (int)CurrentBluetoothStatusCodes.Success)
-                throw new InvalidOperationException("Nie udało się wysłać polecenia BLE.");
+            if (steps.Count is < 1 || steps.Count > _maxSequenceActions)
+                return $"Dongiel obsługuje od 1 do {_maxSequenceActions} kroków.";
+            var unsupportedDelay = steps.FirstOrDefault(s =>
+                s.Type == QuickActionStepType.Delay && s.DelayMs > _maxDelayMs);
+            if (unsupportedDelay is not null)
+                return $"Opóźnienie przekracza limit {_maxDelayMs} ms zgłoszony przez dongiel.";
+            if (_protocolExtensionMinor < 2 && steps.Any(s => s.Type == QuickActionStepType.Shortcut))
+                return "Połączony dongiel nie obsługuje skrótów klawiszowych (wymagany protokół 1.2).";
+            if (_protocolExtensionMinor < 2 && steps.Count(s => s.Type == QuickActionStepType.Text) > 1)
+                return "Połączony dongiel obsługuje tylko jeden tekst w sekwencji.";
+            if (_protocolExtensionMinor < 1 && steps.Any(s => s.Type is QuickActionStepType.Delay or QuickActionStepType.Text))
+                return "Opóźnienia i tekst wymagają rozszerzenia protokołu 1.1.";
+            if (_protocolExtensionMinor >= 2)
+            {
+                if (steps.Any(s => s.Type == QuickActionStepType.Shortcut) && !_supportsShortcuts)
+                    return "Połączony dongiel nie zgłasza obsługi skrótów klawiszowych.";
+                if (steps.Any(s => s.Type == QuickActionStepType.Text) && !_supportsInlineText)
+                    return "Połączony dongiel nie zgłasza obsługi tekstu w sekwencji.";
+                var oversizedText = steps.FirstOrDefault(s =>
+                    s.Type == QuickActionStepType.Text && Encoding.ASCII.GetByteCount(s.Text) > _maxInlineTextBytes);
+                if (oversizedText is not null)
+                    return $"Tekst przekracza limit {_maxInlineTextBytes} bajtów zgłoszony przez dongiel.";
+                var unsupportedKey = steps.FirstOrDefault(s =>
+                    (s.Type is QuickActionStepType.Key or QuickActionStepType.Shortcut) &&
+                    !_supportedKeys.Contains(s.Key));
+                if (unsupportedKey is not null)
+                    return $"Połączony dongiel nie obsługuje klawisza {unsupportedKey.Key}.";
+                var unsupportedModifier = steps.Where(s => s.Type == QuickActionStepType.Shortcut)
+                    .SelectMany(s => s.Modifiers ?? Array.Empty<string>())
+                    .FirstOrDefault(m => !_supportedModifiers.Contains(m));
+                if (unsupportedModifier is not null)
+                    return $"Połączony dongiel nie obsługuje modyfikatora {unsupportedModifier}.";
+            }
+            else
+            {
+                var legacyOversizedText = steps.FirstOrDefault(s =>
+                    s.Type == QuickActionStepType.Text && Encoding.ASCII.GetByteCount(s.Text) > _maxCustomTextBytes);
+                if (legacyOversizedText is not null)
+                    return $"Tekst przekracza limit {_maxCustomTextBytes} bajtów zgłoszony przez dongiel.";
+                var unsupportedKey = steps.FirstOrDefault(s =>
+                    (s.Type is QuickActionStepType.Key or QuickActionStepType.Shortcut) &&
+                    s.Key is not ("TAB" or "ENTER"));
+                if (unsupportedKey is not null)
+                    return $"Dongiel nie udostępnia możliwości klawisza {unsupportedKey.Key}; wykonanie zablokowano.";
+            }
+
+            var test = Protocol.QuickActionCommand(1, steps, _protocolExtensionMinor);
+            var maximumWrite = Math.Min(_maxCommandBytes, _mtu - 3);
+            if (test.Length > maximumWrite &&
+                (!_supportsFragmentation || !_fragmentationOperations.Contains("typeBegin") ||
+                 !_fragmentationOperations.Contains("typeChunk") || !_fragmentationOperations.Contains("typeCommit")))
+                return "Polecenie przekracza limit połączenia, a dongiel nie zgłasza obsługi fragmentacji.";
+            if (test.Length > _maxAssembledCommandBytes)
+                return "Polecenie przekracza limit rozmiaru sekwencji zgłoszony przez dongiel.";
+            return null;
         }
-        else
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            command.WriteType = GattWriteType.Default;
-            command.SetValue(payload);
-            if (!gatt.WriteCharacteristic(command)) throw new InvalidOperationException("Nie udało się wysłać polecenia BLE.");
+            return ex.Message;
         }
-        await callback.Write.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
     }
 
     public async Task<string> TypeAsync(string username, string password, bool passwordOnly = false)
@@ -234,7 +432,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             var callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
             await WriteAsync(gatt, command, callback, payload, CancellationToken.None);
             var code = await reply.Task.WaitAsync(TimeSpan.FromSeconds(30 + (username.Length + password.Length + 2) / 2.0));
-            return code == "completed" ? "Pisanie zakończone." : $"Dongiel odrzucił lub przerwał polecenie: {code}.";
+            var resultCode = GetReplyCode(code);
+            return resultCode == "completed" ? "Pisanie zakończone." : $"Dongiel odrzucił lub przerwał polecenie: {resultCode}.";
         }
         catch (TimeoutException)
         {
@@ -248,6 +447,137 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
+    public async Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps)
+    {
+        var incompatibility = QuickActionCompatibilityError(steps);
+        if (incompatibility is not null) throw new InvalidOperationException(incompatibility);
+
+        BluetoothGatt gatt;
+        BluetoothGattCharacteristic command;
+        GattCallbacks callback;
+        uint id;
+        byte[] payload;
+        var extension = _protocolExtensionMinor;
+        lock (_sync)
+        {
+            if (_sending || _gatt is null || _command is null || !IsConnected)
+                throw new InvalidOperationException("Dongiel jest niedostępny albo trwa inna sekwencja.");
+            gatt = _gatt;
+            command = _command;
+            callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
+            id = ++_nextId;
+            if (id == 0) id = ++_nextId;
+            payload = Protocol.QuickActionCommand(id, steps, extension);
+            _sending = true;
+            _activeTypeId = id;
+        }
+
+        try
+        {
+            var maxWrite = Math.Min(_maxCommandBytes, _mtu - 3);
+            string response;
+            if (payload.Length <= maxWrite)
+            {
+                response = await SendFinalTypeAsync(gatt, command, callback, id, payload, GetActionTimeout(steps));
+            }
+            else
+            {
+                if (payload.Length > _maxAssembledCommandBytes)
+                    throw new InvalidOperationException("Polecenie przekracza limit 8192 bajtów.");
+                var begin = Protocol.TransferEnvelope(id, "typeBegin", totalBytes: payload.Length);
+                var beginResponse = await SendRequestAsync(gatt, command, callback, id, begin, CancellationToken.None);
+                if (GetReplyCode(beginResponse) != "upload_started")
+                    throw new InvalidOperationException($"Dongiel odrzucił transfer sekwencji: {GetReplyCode(beginResponse)}.");
+
+                var commandJson = Encoding.ASCII.GetString(payload);
+                var offset = 0;
+                while (offset < commandJson.Length)
+                {
+                    var chunkLength = Protocol.MaximumChunkLength(id, offset, commandJson, maxWrite);
+                    var chunk = Protocol.TransferEnvelope(id, "typeChunk", offset: offset,
+                        data: commandJson.Substring(offset, chunkLength));
+                    var chunkResponse = await SendRequestAsync(gatt, command, callback, id, chunk, CancellationToken.None);
+                    using var chunkDocument = JsonDocument.Parse(chunkResponse);
+                    var chunkCode = GetCode(chunkDocument.RootElement);
+                    if (chunkCode is "błąd: cancelled" or "cancelled")
+                        throw new System.OperationCanceledException("Dongiel anulował szybką akcję.");
+                    if (chunkCode != "chunk_received" ||
+                        !chunkDocument.RootElement.TryGetProperty("receivedBytes", out var received) ||
+                        !received.TryGetInt32(out var acknowledged) || acknowledged != offset + chunkLength)
+                        throw new InvalidOperationException($"Dongiel nie potwierdził poprawnego fragmentu sekwencji: {chunkCode}.");
+                    offset += chunkLength;
+                }
+
+                response = await SendFinalTypeAsync(gatt, command, callback, id,
+                    Protocol.TransferEnvelope(id, "typeCommit"), GetActionTimeout(steps));
+            }
+            var code = GetReplyCode(response);
+            return code == "completed" ? "Szybka akcja zakończona." :
+                code is "cancelled" or "błąd: cancelled" ? "Szybka akcja anulowana." :
+                $"Dongiel odrzucił lub przerwał szybką akcję: {code}.";
+        }
+        catch (System.OperationCanceledException)
+        {
+                return "Szybka akcja anulowana.";
+        }
+        catch (TimeoutException)
+        {
+            lock (_sync) CloseConnection();
+            throw new InvalidOperationException("Brak potwierdzenia dongla. Wynik akcji jest nieznany; sprawdź komputer przed ponowieniem.");
+        }
+        finally
+        {
+            Array.Clear(payload);
+            lock (_sync) { _activeTypeId = 0; _sending = false; }
+        }
+    }
+
+    private async Task<string> SendFinalTypeAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
+        GattCallbacks callback, uint id, byte[] payload, TimeSpan timeout)
+    {
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_sync) { _replyId = id; _reply = reply; }
+        try
+        {
+            await WriteAsync(gatt, command, callback, payload, CancellationToken.None);
+            return await reply.Task.WaitAsync(timeout);
+        }
+        finally { lock (_sync) { if (_reply == reply) _reply = null; } }
+    }
+
+    private static TimeSpan GetActionTimeout(IReadOnlyList<QuickActionStep> steps)
+    {
+        var delays = steps.Where(s => s.Type == QuickActionStepType.Delay).Sum(s => (long)s.DelayMs);
+        var characters = steps.Where(s => s.Type == QuickActionStepType.Text).Sum(s => (long)s.Text.Length);
+        var hidActions = steps.Count(s => s.Type is QuickActionStepType.Key or QuickActionStepType.Shortcut) + characters;
+        return TimeSpan.FromMilliseconds(30_000 + delays + hidActions * 500L);
+    }
+
+    private static string GetReplyCode(string reply)
+    {
+        using var document = JsonDocument.Parse(reply);
+        return GetCode(document.RootElement);
+    }
+
+    public async Task CancelTypingAsync()
+    {
+        BluetoothGatt gatt;
+        BluetoothGattCharacteristic command;
+        GattCallbacks callback;
+        uint cancelId;
+        lock (_sync)
+        {
+            if (!_sending || _activeTypeId == 0 || _gatt is null || _command is null || _callbacks is null)
+                throw new InvalidOperationException("Nie ma aktywnej szybkiej akcji do anulowania.");
+            gatt = _gatt;
+            command = _command;
+            callback = _callbacks;
+            cancelId = ++_nextId;
+            if (cancelId == 0) cancelId = ++_nextId;
+        }
+        await WriteAsync(gatt, command, callback, Protocol.TransferEnvelope(cancelId, "cancel"), CancellationToken.None);
+    }
+
     private void HandleEvent(byte[] value)
     {
         try
@@ -259,21 +589,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 !root.TryGetProperty("code", out var codeValue) || codeValue.ValueKind != JsonValueKind.String ||
                 !root.TryGetProperty("ok", out var ok) || (ok.ValueKind != JsonValueKind.True && ok.ValueKind != JsonValueKind.False)) return;
             var code = codeValue.GetString();
-            if (code is null) return;
-            if (!ok.GetBoolean()) code = "błąd: " + code;
-            else if (code == "accepted") return;
-            if (code == "info")
-            {
-                if (!root.TryGetProperty("deviceId", out var deviceId) || deviceId.ValueKind != JsonValueKind.String ||
-                    deviceId.GetString() is not { Length: 12 } identifier ||
-                    !identifier.All(Uri.IsHexDigit) ||
-                    !root.TryGetProperty("protocolVersion", out var protocol) || protocol.ValueKind != JsonValueKind.String ||
-                    protocol.GetString()?.StartsWith("1.", StringComparison.Ordinal) != true)
-                    code = "nieprawidłowa odpowiedź info";
-                else
-                    code = "info:" + identifier;
-            }
-            lock (_sync) { if (requestId == _replyId) _reply?.TrySetResult(code); }
+            if (code is null || (ok.ValueKind == JsonValueKind.True && code == "accepted")) return;
+            lock (_sync) { if (requestId == _replyId) _reply?.TrySetResult(root.GetRawText()); }
         }
         catch (JsonException)
         {

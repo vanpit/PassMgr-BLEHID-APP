@@ -60,4 +60,73 @@ public class ProtocolTests
         Assert.Throws<ArgumentException>(() => Protocol.TypeCommand(1, new string('"', 96), new string('"', 256), 517));
         Assert.Throws<ArgumentOutOfRangeException>(() => Protocol.TypeCommand(0, "a", "b", 517));
     }
+
+    [Fact]
+    public void SerializesProtocol12ActionOrderAndIndependentText()
+    {
+        var steps = new[]
+        {
+            new QuickActionStep(QuickActionStepType.Shortcut, "ESC", new[] { "CTRL", "SHIFT" }),
+            new QuickActionStep(QuickActionStepType.Delay, DelayMs: 500),
+            new QuickActionStep(QuickActionStepType.Text, Text: "one two"),
+            new QuickActionStep(QuickActionStepType.Text, Text: "three!"),
+            new QuickActionStep(QuickActionStepType.Key, "ENTER")
+        };
+        using var json = JsonDocument.Parse(Protocol.QuickActionCommand(42, steps));
+        var root = json.RootElement;
+        var sequence = root.GetProperty("sequence");
+        Assert.Equal(5, sequence.GetArrayLength());
+        Assert.Equal(new[] { "CTRL", "SHIFT" },
+            sequence[0].GetProperty("shortcut").GetProperty("modifiers").EnumerateArray()
+                .Select(x => x.GetString()).ToArray());
+        Assert.Equal(500, sequence[1].GetProperty("delay").GetInt32());
+        Assert.Equal("one two", sequence[2].GetProperty("text").GetString());
+        Assert.Equal("three!", sequence[3].GetProperty("text").GetString());
+        Assert.Equal("ENTER", sequence[4].GetProperty("key").GetString());
+        Assert.False(root.TryGetProperty("customtext", out _));
+    }
+
+    [Fact]
+    public void Protocol11UsesSingleCustomTextAndRejects12OnlySteps()
+    {
+        var command = Protocol.QuickActionCommand(8, new[]
+        {
+            new QuickActionStep(QuickActionStepType.Text, Text: "hello"),
+            new QuickActionStep(QuickActionStepType.Delay, DelayMs: 1)
+        }, protocolExtensionMinor: 1);
+        using var json = JsonDocument.Parse(command);
+        Assert.Equal("hello", json.RootElement.GetProperty("customtext").GetString());
+        Assert.Equal("customtext", json.RootElement.GetProperty("sequence")[0].GetProperty("field").GetString());
+        Assert.Throws<ArgumentException>(() => Protocol.QuickActionCommand(8, new[]
+        {
+            new QuickActionStep(QuickActionStepType.Text, Text: "one"),
+            new QuickActionStep(QuickActionStepType.Text, Text: "two")
+        }, protocolExtensionMinor: 1));
+        Assert.Throws<ArgumentException>(() => Protocol.QuickActionCommand(8, new[]
+        {
+            new QuickActionStep(QuickActionStepType.Shortcut, "ESC", new[] { "CTRL" })
+        }, protocolExtensionMinor: 1));
+    }
+
+    [Fact]
+    public void EnforcesActionCountTextBytesAndEscapedChunkWriteSize()
+    {
+        Assert.Throws<ArgumentException>(() => Protocol.QuickActionCommand(1,
+            Enumerable.Repeat(new QuickActionStep(QuickActionStepType.Key, "A"), 33).ToArray()));
+        Assert.Throws<ArgumentException>(() => Protocol.QuickActionCommand(1,
+            Enumerable.Range(0, 32).Select(_ => new QuickActionStep(QuickActionStepType.Text, Text: new string('x', 256))).ToArray()));
+        Assert.Throws<ArgumentException>(() => Protocol.QuickActionCommand(1,
+            new[] { new QuickActionStep(QuickActionStepType.Text, Text: new string('x', 257)) }));
+
+        const string serialized = "{\"v\":1,\"id\":1,\"op\":\"type\",\"text\":\"\\\\\\\\\\\\\\\"\"}";
+        var offset = 0;
+        while (offset < serialized.Length)
+        {
+            var count = Protocol.MaximumChunkLength(42, offset, serialized, 100);
+            Assert.InRange(Protocol.TransferEnvelope(42, "typeChunk", offset: offset,
+                data: serialized.Substring(offset, count)).Length, 1, 100);
+            offset += count;
+        }
+        Assert.Equal(serialized.Length, offset);
+    }
 }

@@ -4,7 +4,6 @@ using Android;
 using Android.App;
 using Android.Content.PM;
 using Android.OS;
-using Android.Views;
 using Avalonia.Android;
 
 namespace PassMgr.Android;
@@ -22,7 +21,6 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
-        Window?.SetFlags(WindowManagerFlags.Secure, WindowManagerFlags.Secure);
         _ble = new BleService(this);
         _biometric = new BiometricUnlock(this);
         App.BleService = _ble;
