@@ -294,6 +294,7 @@ void testResponseLimits() {
   keyIntervalMs = 500;
   sendInfo(UINT32_MAX);
   assert(lastJson.size() <= 480);
+  assert(lastJson.find("\"macroCapabilities\"") != std::string::npos);
   sendCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
   assert(lastJson.find("\"supportsShortcuts\":true") != std::string::npos);

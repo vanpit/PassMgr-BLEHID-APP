@@ -99,7 +99,9 @@ firmware attempts to release all keys and stops the sequence.
 Returns `code:"info"`, `deviceId`, `deviceName`, `protocolVersion`,
 `keyIntervalMs`, `maxCommandBytes`, `maxUsernameBytes`, `maxPasswordBytes`,
 and the supported `operations` list, as before. The 1.2 firmware keeps
-`protocolVersion:"1.0"` as the base-version field and reports:
+`protocolVersion:"1.0"` as the base-version field and reports these extension
+fields. The `operations` list includes the additive `macroCapabilities`
+operation:
 
 - `protocolExtensionVersion:"1.2"`
 - `maxSequenceActions:32`
@@ -107,12 +109,10 @@ and the supported `operations` list, as before. The 1.2 firmware keeps
 - `maxDelayMs:5000`
 - `supportsFragmentation:true`
 - `maxAssembledCommandBytes:8192`
-- `minFragmentMtu:81`
 
 The legacy `maxCommandBytes:480` remains the maximum size of one GATT write
 value, including a fragment operation's JSON wrapper.
-`minFragmentMtu` is the minimum ATT MTU for a one-byte chunk and its largest
-`chunk_received` reply to fit; 483 or greater is still recommended.
+The `minFragmentMtu` transport detail is returned by `capabilities`.
 
 ### `capabilities`
 
@@ -131,6 +131,8 @@ The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.2"`,
 `fragmentationOperations` lists `typeBegin`, `typeChunk`, and `typeCommit`.
 The reply also includes `supportsShortcuts:true`, `supportsInlineText:true`,
 and `maxInlineTextBytes:256`. Other numeric limits are reported by `info`.
+`minFragmentMtu` is the minimum ATT MTU for a one-byte chunk and its largest
+`chunk_received` reply to fit; 483 or greater is still recommended.
 
 ### `macroCapabilities`
 

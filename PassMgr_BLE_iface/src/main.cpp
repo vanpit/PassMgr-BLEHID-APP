@@ -947,7 +947,6 @@ void sendInfo(uint32_t requestId) {
   response["maxDelayMs"] = kMaxDelayMs;
   response["supportsFragmentation"] = true;
   response["maxAssembledCommandBytes"] = kMaxAssembledCommandBytes;
-  response["minFragmentMtu"] = kMinFragmentMtu;
   JsonArray operations = response["operations"].to<JsonArray>();
   operations.add("info");
   operations.add("ping");
@@ -956,6 +955,7 @@ void sendInfo(uint32_t requestId) {
   operations.add("type");
   operations.add("cancel");
   operations.add("capabilities");
+  operations.add("macroCapabilities");
   sendJson(response);
 }
 
