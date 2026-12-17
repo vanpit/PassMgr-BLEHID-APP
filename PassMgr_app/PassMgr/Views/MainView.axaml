@@ -91,6 +91,13 @@
       <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
     </Style>
+    <Style Selector="TextBox.entry-field">
+      <Setter Property="Height" Value="48" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="TextAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
     <Style Selector="Path.unlock-spinner.animating">
       <Style.Animations>
         <Animation Duration="0:0:1" IterationCount="Infinite">
@@ -221,7 +228,8 @@
         </StackPanel>
         <StackPanel IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" Spacing="12">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBox Text="{Binding Search}" PlaceholderText="Szukaj loginu..." Margin="0,0,8,0" />
+            <TextBox Text="{Binding Search}" PlaceholderText="Szukaj loginu..." Margin="0,0,8,0"
+                     VerticalContentAlignment="Center" />
             <Button Grid.Column="1" Classes="accent icon-button" Command="{Binding BeginAddCommand}"
                     AutomationProperties.Name="Dodaj wpis" ToolTip.Tip="Dodaj wpis">
               <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 12,5 V 19 M 5,12 H 19" />
@@ -643,9 +651,9 @@
         <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520">
           <StackPanel Spacing="12" IsEnabled="{Binding CanInteract}">
             <TextBlock Text="{Binding EntryDialogTitle}" FontSize="22" FontWeight="Bold" />
-            <TextBox Text="{Binding NewTitle}" PlaceholderText="Nazwa wpisu" />
-            <TextBox Text="{Binding NewUsername}" PlaceholderText="Login (ASCII)" />
-            <TextBox Text="{Binding NewPassword}" PasswordChar="{Binding PasswordMask}" PlaceholderText="Hasło (ASCII)" />
+            <TextBox Classes="entry-field" Text="{Binding NewTitle}" PlaceholderText="Nazwa wpisu" />
+            <TextBox Classes="entry-field" Text="{Binding NewUsername}" PlaceholderText="Login (ASCII)" />
+            <TextBox Classes="entry-field" Text="{Binding NewPassword}" PasswordChar="{Binding PasswordMask}" PlaceholderText="Hasło (ASCII)" />
             <CheckBox Content="Pokaż hasło" IsChecked="{Binding ShowPassword}" />
             <Button Classes="subtle" Content="{Binding GenerateButtonText}" Command="{Binding GenerateCommand}" HorizontalAlignment="Stretch" />
             <TextBlock IsVisible="{Binding Editing}" Text="Zmiana hasła w aplikacji nie zmienia go w serwisie. Po wygenerowaniu i zapisaniu nowe hasło ustaw także w serwisie." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" FontSize="12" />
