@@ -9,6 +9,7 @@ using Android.Bluetooth;
 using Android.Bluetooth.LE;
 using Android.Content;
 using Android.OS;
+using Android.Provider;
 using PassMgr.Ble;
 using Java.Util;
 
@@ -22,6 +23,12 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private static readonly UUID CccdId = UUID.FromString("00002902-0000-1000-8000-00805f9b34fb")!;
     private readonly Context _context;
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _scanLock = new(1, 1);
+    private readonly SemaphoreSlim _connectionCycle = new(1, 1);
+    private readonly List<HidDeviceSignal> _signals = new();
+    private readonly RssiDeviceSelector _selector = new();
+    private DeviceManagerSettings _deviceSettings;
+    private IReadOnlyList<HidDeviceCandidate> _discoveredDevices = Array.Empty<HidDeviceCandidate>();
     private CancellationTokenSource? _run;
     private BluetoothGatt? _gatt;
     private BluetoothGattCharacteristic? _command;
@@ -29,6 +36,15 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private int _mtu = 23;
     private uint _nextId;
     private bool _sending;
+    private bool _ready;
+    private string _activeDeviceId = "";
+    private int? _activeRssi;
+    private string? _requestedBluetoothAddress;
+    private TaskCompletionSource<bool>? _pendingAdd;
+    private bool _addingDevice;
+    private bool _switchRequested;
+    private string? _lastFailedAddress;
+    private DateTimeOffset _retryAddressAfter;
     private TaskCompletionSource<string>? _reply;
     private uint _replyId;
     private uint _activeTypeId;
@@ -49,15 +65,455 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private int _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
 
     public event Action<string, bool>? StateChanged;
+    public event Action? DevicesChanged;
+    public event Action<string>? DeviceOperationChanged;
     public string Status { get; private set; } = "Przygotowywanie Bluetooth...";
     public bool IsConnected { get; private set; }
+    public bool IsReady { get { lock (_sync) return _ready; } }
+    public string ActiveDeviceId { get { lock (_sync) return _activeDeviceId; } }
+    public string ActiveDeviceName
+    {
+        get
+        {
+            lock (_sync)
+                return _deviceSettings.Devices.FirstOrDefault(device =>
+                    string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))?.Name
+                    ?? "Brak aktywnego dongla";
+        }
+    }
+    public int? ActiveRssi
+    {
+        get
+        {
+            lock (_sync)
+                return _ready ? _activeRssi ?? _selector.AverageRssi(
+                    _activeDeviceId, _signals, DateTimeOffset.UtcNow) : null;
+        }
+    }
+    public bool AutomaticSelection { get { lock (_sync) return _deviceSettings.AutomaticSelection; } }
+    public string? ManualDeviceId { get { lock (_sync) return _deviceSettings.ManualDeviceId; } }
+    public int InRangeDeviceCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var ids = _signals.Where(signal =>
+                        now - signal.ObservedAt <= TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds))
+                    .Select(signal => signal.DeviceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (_ready && _activeDeviceId.Length > 0) ids.Add(_activeDeviceId);
+                return ids.Count;
+            }
+        }
+    }
+    public IReadOnlyList<HidDeviceStatus> Devices
+    {
+        get
+        {
+            lock (_sync)
+            {
+                var now = DateTimeOffset.UtcNow;
+                return _deviceSettings.Devices.Select(device =>
+                {
+                    var lastSignal = _signals.Where(signal =>
+                            string.Equals(signal.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(signal => signal.ObservedAt).FirstOrDefault();
+                    var rssi = _selector.AverageRssi(device.DeviceId, _signals, now) ??
+                        (lastSignal is not null &&
+                         now - lastSignal.ObservedAt <= TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds)
+                            ? lastSignal.Rssi : null);
+                    var active = string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase);
+                    return new HidDeviceStatus(device.DeviceId, device.Name, active && _ready && _activeRssi is not null
+                        ? _activeRssi : rssi, active && _ready || rssi is not null, active);
+                }).ToArray();
+            }
+        }
+    }
+    public IReadOnlyList<HidDeviceCandidate> DiscoveredDevices
+    {
+        get
+        {
+            lock (_sync)
+            {
+                var now = DateTimeOffset.UtcNow;
+                return _discoveredDevices.Where(candidate =>
+                    now - candidate.LastSeen <= TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds)).ToArray();
+            }
+        }
+    }
 
-    public BleService(Context context) => _context = context;
+    public BleService(Context context)
+    {
+        _context = context;
+        var preferences = context.GetSharedPreferences("passmgr_hid_devices", FileCreationMode.Private);
+        _deviceSettings = DeviceManagerSettings.Parse(preferences?.GetString("configuration", null));
+    }
     public void SetStatus(string status, bool connected = false)
     {
-        Status = status;
-        IsConnected = connected;
+        lock (_sync)
+        {
+            Status = status;
+            IsConnected = connected;
+            _ready = connected;
+        }
         StateChanged?.Invoke(status, connected);
+        DevicesChanged?.Invoke();
+    }
+
+    private void SaveSettingsLocked()
+    {
+        var preferences = _context.GetSharedPreferences("passmgr_hid_devices", FileCreationMode.Private);
+        var editor = preferences?.Edit() ?? throw new InvalidOperationException("Nie można zapisać ustawień urządzeń HID.");
+        editor.PutString("configuration", _deviceSettings.Serialize());
+        editor.Apply();
+    }
+
+    public async Task ScanForDevicesAsync()
+    {
+        CancellationToken token;
+        lock (_sync)
+            token = _run?.Token ?? throw new InvalidOperationException("Otwórz aplikację na pierwszym planie, aby skanować BLE.");
+        var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
+        var scanner = manager?.Adapter?.BluetoothLeScanner
+            ?? throw new InvalidOperationException("Włącz Bluetooth, aby wyszukać dongle.");
+        await _scanLock.WaitAsync(token);
+        try
+        {
+            lock (_sync) _discoveredDevices = Array.Empty<HidDeviceCandidate>();
+            DevicesChanged?.Invoke();
+            var callback = new ScanCallbacks(this);
+            var filters = new List<ScanFilter>
+            {
+                new ScanFilter.Builder()!.SetServiceUuid(new ParcelUuid(ServiceId))!.Build()!
+            };
+            scanner.StartScan(filters, new ScanSettings.Builder()!
+                .SetScanMode(global::Android.Bluetooth.LE.ScanMode.LowLatency)!.Build(), callback);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6), token);
+                if (callback.Error is not null) throw callback.Error;
+            }
+            finally { scanner.StopScan(callback); }
+            DevicesChanged?.Invoke();
+        }
+        finally { _scanLock.Release(); }
+    }
+
+    private void RecordScanResult(ScanResult? result)
+    {
+        if (result?.Device is not { } device) return;
+        var address = device.Address;
+        if (string.IsNullOrWhiteSpace(address)) return;
+        var now = DateTimeOffset.UtcNow;
+        var advertisedName = result.ScanRecord?.DeviceName;
+        if (string.IsNullOrWhiteSpace(advertisedName)) advertisedName = $"PassMgr • {address[^Math.Min(5, address.Length)..]}";
+        lock (_sync)
+        {
+            _signals.RemoveAll(signal => now - signal.ObservedAt > TimeSpan.FromSeconds(10));
+            var saved = _deviceSettings.Devices.FirstOrDefault(item =>
+                string.Equals(item.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase));
+            if (saved is not null)
+            {
+                _signals.RemoveAll(signal =>
+                    string.Equals(signal.DeviceId, saved.DeviceId, StringComparison.OrdinalIgnoreCase) &&
+                    now - signal.ObservedAt > TimeSpan.FromSeconds(RssiDeviceSelector.AverageWindowSeconds));
+                _signals.Add(new HidDeviceSignal(saved.DeviceId, result.Rssi, now));
+            }
+            else
+            {
+                var candidates = _discoveredDevices.Where(candidate =>
+                    now - candidate.LastSeen <= TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds) &&
+                    !string.Equals(candidate.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase)).ToList();
+                candidates.Add(new HidDeviceCandidate(address, advertisedName, result.Rssi, now));
+                _discoveredDevices = candidates.OrderByDescending(candidate => candidate.Rssi).ToArray();
+            }
+        }
+        DevicesChanged?.Invoke();
+    }
+
+    private void RequestConnectionChangeLocked()
+    {
+        _switchRequested = true;
+        if (!_sending)
+        {
+            _ready = false;
+            IsConnected = false;
+            Status = "Przełączanie aktywnego dongla...";
+            _callbacks?.Disconnected.TrySetResult(true);
+        }
+    }
+
+    public async Task AddDeviceAsync(string bluetoothAddress)
+    {
+        if (string.IsNullOrWhiteSpace(bluetoothAddress))
+            throw new ArgumentException("Nieprawidłowy adres urządzenia.", nameof(bluetoothAddress));
+        CancellationToken token;
+        lock (_sync)
+        {
+            token = _run?.Token ?? throw new InvalidOperationException("Otwórz aplikację na pierwszym planie, aby dodać urządzenie.");
+            if (_addingDevice || _pendingAdd is not null)
+                throw new InvalidOperationException("Trwa już dodawanie urządzenia.");
+            if (!_discoveredDevices.Any(candidate =>
+                    string.Equals(candidate.BluetoothAddress, bluetoothAddress, StringComparison.OrdinalIgnoreCase) &&
+                    DateTimeOffset.UtcNow - candidate.LastSeen <=
+                    TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds)))
+                throw new InvalidOperationException("Wyszukaj i wybierz zgodny dongiel przed rozpoczęciem parowania.");
+            _addingDevice = true;
+            _switchRequested = true;
+            if (!_sending)
+            {
+                var interrupted = new System.OperationCanceledException("Połączenie wstrzymano na czas dodawania urządzenia.");
+                _callbacks?.Connected.TrySetException(interrupted);
+                _callbacks?.Services.TrySetException(interrupted);
+                _callbacks?.Mtu.TrySetException(interrupted);
+                _callbacks?.Descriptor.TrySetException(interrupted);
+                _callbacks?.Write.TrySetException(interrupted);
+                _callbacks?.Disconnected.TrySetResult(true);
+                _reply?.TrySetException(interrupted);
+            }
+        }
+        TaskCompletionSource<bool>? completion = null;
+        var cycleAcquired = false;
+        try
+        {
+            if (!_context.PackageManager!.HasSystemFeature("android.hardware.bluetooth_le"))
+                throw new InvalidOperationException("Urządzenie nie obsługuje BLE.");
+            var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
+            var adapter = manager?.Adapter ?? throw new InvalidOperationException("Bluetooth jest niedostępny.");
+            var device = adapter.GetRemoteDevice(bluetoothAddress)
+                ?? throw new InvalidOperationException("Nie znaleziono wybranego urządzenia.");
+
+            await _connectionCycle.WaitAsync(token);
+            cycleAcquired = true;
+            if (device.BondState != Bond.Bonded)
+                await WaitForBondAsync(device, token);
+
+            ReportDeviceOperation("Nawiązywanie połączenia…");
+            lock (_sync)
+            {
+                token.ThrowIfCancellationRequested();
+                completion = _pendingAdd = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _requestedBluetoothAddress = bluetoothAddress;
+                _lastFailedAddress = null;
+                _switchRequested = false;
+                _addingDevice = false;
+            }
+            cycleAcquired = false;
+            _connectionCycle.Release();
+            StateChanged?.Invoke(Status, IsConnected);
+            DevicesChanged?.Invoke();
+            await completion.Task.WaitAsync(TimeSpan.FromSeconds(120), token);
+        }
+        catch
+        {
+            lock (_sync)
+            {
+                _addingDevice = false;
+                if (completion is not null)
+                {
+                    if (_pendingAdd == completion) _pendingAdd = null;
+                    if (string.Equals(_requestedBluetoothAddress, bluetoothAddress, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _requestedBluetoothAddress = null;
+                        if (_run is not null) RequestConnectionChangeLocked();
+                    }
+                }
+                else
+                {
+                    _switchRequested = false;
+                }
+            }
+            if (cycleAcquired) _connectionCycle.Release();
+            throw;
+        }
+    }
+
+    private async Task WaitForBondAsync(BluetoothDevice device, CancellationToken token)
+    {
+        var receiver = new BondStateReceiver(device.Address!);
+        var filter = new IntentFilter(BluetoothDevice.ActionBondStateChanged);
+        var registered = false;
+        try
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                _context.RegisterReceiver(receiver, filter, ReceiverFlags.NotExported);
+            else
+                _context.RegisterReceiver(receiver, filter);
+            registered = true;
+
+            var state = device.BondState;
+            if (state == Bond.Bonded)
+            {
+                ReportDeviceOperation("Nawiązywanie połączenia…");
+                return;
+            }
+            if (state == Bond.None)
+                ReportDeviceOperation("Włącz tryb parowania na donglu");
+            var sawBonding = state == Bond.Bonding;
+            if (state == Bond.None)
+            {
+                ReportDeviceOperation("Oczekiwanie na potwierdzenie Androida…");
+                var started = device.CreateBond();
+                global::Android.Util.Log.Info("PassMgr.Pairing",
+                    $"{DateTimeOffset.UtcNow:O} createBond returned {started}; state={device.BondState}.");
+                if (!started && device.BondState == Bond.None)
+                {
+                    var startDeadline = DateTimeOffset.UtcNow.AddSeconds(3);
+                    while (DateTimeOffset.UtcNow < startDeadline && device.BondState == Bond.None)
+                        await receiver.WaitForChangeAsync(TimeSpan.FromMilliseconds(250), token);
+                    if (device.BondState == Bond.None)
+                        throw new InvalidOperationException("Android nie rozpoczął procesu parowania.");
+                }
+            }
+
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(90);
+            Bond? lastReported = state == Bond.Bonding ? Bond.Bonding : null;
+            if (lastReported == Bond.Bonding)
+                ReportDeviceOperation("Parowanie w toku…");
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                token.ThrowIfCancellationRequested();
+                state = device.BondState;
+                sawBonding |= receiver.HasSeenBonding;
+                if (state == Bond.Bonded)
+                {
+                    ReportDeviceOperation("Nawiązywanie połączenia…");
+                    return;
+                }
+                if (state == Bond.Bonding)
+                {
+                    sawBonding = true;
+                    if (lastReported != state)
+                    {
+                        ReportDeviceOperation("Parowanie w toku…");
+                        lastReported = state;
+                    }
+                }
+                else if (state == Bond.None && sawBonding)
+                {
+                    throw new System.OperationCanceledException("Parowanie anulowane lub odrzucone przez Androida.");
+                }
+                await receiver.WaitForChangeAsync(TimeSpan.FromMilliseconds(400), token);
+            }
+            throw new TimeoutException("Przekroczono czas oczekiwania na parowanie Bluetooth.");
+        }
+        finally
+        {
+            if (registered)
+            {
+                try { _context.UnregisterReceiver(receiver); }
+                catch (Java.Lang.IllegalArgumentException) { }
+            }
+            receiver.DisposeSignal();
+            receiver.Dispose();
+        }
+    }
+
+    private void ReportDeviceOperation(string status)
+    {
+        global::Android.Util.Log.Info("PassMgr.Pairing", $"{DateTimeOffset.UtcNow:O} {status}");
+        DeviceOperationChanged?.Invoke(status);
+    }
+
+    public void RenameDevice(string deviceId, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 40)
+            throw new ArgumentException("Nazwa musi zawierać od 1 do 40 znaków.", nameof(name));
+        lock (_sync)
+        {
+            _deviceSettings = _deviceSettings.Rename(deviceId, name);
+            SaveSettingsLocked();
+        }
+        StateChanged?.Invoke(Status, IsConnected);
+        DevicesChanged?.Invoke();
+    }
+
+    public void RemoveDevice(string deviceId)
+    {
+        lock (_sync)
+        {
+            var removed = _deviceSettings.Devices.FirstOrDefault(item =>
+                string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
+            _deviceSettings = _deviceSettings.Remove(deviceId);
+            _signals.RemoveAll(signal => string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            SaveSettingsLocked();
+            var activeDeviceRemoved = string.Equals(_activeDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+            var requestedDeviceRemoved = string.Equals(_requestedBluetoothAddress, removed.BluetoothAddress,
+                StringComparison.OrdinalIgnoreCase);
+            if (requestedDeviceRemoved) _requestedBluetoothAddress = null;
+            if (activeDeviceRemoved)
+                RequestConnectionChangeLocked();
+            else if (requestedDeviceRemoved && _ready)
+                _switchRequested = false;
+            else if (requestedDeviceRemoved)
+            {
+                RequestConnectionChangeLocked();
+            }
+        }
+        StateChanged?.Invoke(Status, IsConnected);
+        DevicesChanged?.Invoke();
+    }
+
+    public Task SelectDeviceAsync(string deviceId)
+    {
+        lock (_sync)
+        {
+            var device = _deviceSettings.Devices.FirstOrDefault(item =>
+                string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
+            _deviceSettings = _deviceSettings.SelectManually(device.DeviceId);
+            SaveSettingsLocked();
+            if (!string.Equals(_activeDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                _requestedBluetoothAddress = device.BluetoothAddress;
+                RequestConnectionChangeLocked();
+            }
+        }
+        StateChanged?.Invoke(Status, IsConnected);
+        DevicesChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+
+    public void SetAutomaticSelection(bool enabled)
+    {
+        lock (_sync)
+        {
+            if (_deviceSettings.AutomaticSelection == enabled) return;
+            _deviceSettings = _deviceSettings.SetAutomatic(enabled,
+                string.IsNullOrEmpty(_activeDeviceId) ? null : _activeDeviceId);
+            SaveSettingsLocked();
+            if (enabled)
+            {
+                _requestedBluetoothAddress = null;
+                if (_ready && _deviceSettings.Devices.Any(device =>
+                        string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase)))
+                    _switchRequested = false;
+            }
+            else if (!string.IsNullOrEmpty(_deviceSettings.ManualDeviceId) &&
+                !string.Equals(_deviceSettings.ManualDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                _requestedBluetoothAddress = _deviceSettings.Devices.First(device =>
+                    string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                    .BluetoothAddress;
+                RequestConnectionChangeLocked();
+            }
+            else if (_ready)
+            {
+                _requestedBluetoothAddress = null;
+                _switchRequested = false;
+            }
+        }
+        StateChanged?.Invoke(Status, IsConnected);
+        DevicesChanged?.Invoke();
+    }
+
+    public void OpenBluetoothSettings()
+    {
+        var intent = new Intent(Settings.ActionBluetoothSettings);
+        intent.AddFlags(ActivityFlags.NewTask);
+        _context.StartActivity(intent);
     }
 
     public void Start()
@@ -76,6 +532,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         {
             _run?.Cancel();
             _run = null;
+            _pendingAdd?.TrySetException(new System.OperationCanceledException("Dodawanie urządzenia przerwano."));
+            _pendingAdd = null;
             CloseConnection();
         }
         SetStatus("Połączenie zatrzymane — wróć do aplikacji.");
@@ -85,6 +543,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         _reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
         _command = null;
+        _ready = false;
+        IsConnected = false;
         _callbacks?.Disconnected.TrySetResult(true);
         _callbacks = null;
         _gatt?.Disconnect();
@@ -98,89 +558,427 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         {
             try
             {
-                var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
-                var adapter = manager?.Adapter;
-                if (adapter is null || !adapter.IsEnabled)
-                    throw new InvalidOperationException("Włącz Bluetooth w telefonie.");
-                var scanner = adapter.BluetoothLeScanner ?? throw new InvalidOperationException("Skaner BLE jest niedostępny.");
-                SetStatus("Wyszukiwanie urządzenia PassMgr...");
-                var found = new ScanCallbacks();
-                var filters = new List<ScanFilter> { new ScanFilter.Builder()!.SetServiceUuid(new ParcelUuid(ServiceId))!.Build()! };
-                scanner.StartScan(filters, new ScanSettings.Builder()!.SetScanMode(global::Android.Bluetooth.LE.ScanMode.LowLatency)!.Build(), found);
-                BluetoothDevice device;
-                try { device = await found.Found.Task.WaitAsync(TimeSpan.FromSeconds(15), token); }
-                finally { scanner.StopScan(found); }
-
-                if (device.BondState != Bond.Bonded)
+                await _connectionCycle.WaitAsync(token);
+                try
                 {
-                    SetStatus("Parowanie BLE: wpisz w telefonie kod z wyświetlacza dongla.");
-                    if (device.BondState != Bond.Bonding && !device.CreateBond())
-                        throw new InvalidOperationException("Nie udało się rozpocząć parowania BLE.");
-                    var deadline = DateTime.UtcNow.AddSeconds(90);
-                    while (device.BondState != Bond.Bonded && DateTime.UtcNow < deadline)
+                    bool adding;
+                    lock (_sync) adding = _addingDevice;
+                    if (adding)
                     {
-                        await Task.Delay(500, token);
-                        if (device.BondState == Bond.None)
-                            throw new InvalidOperationException("Parowanie BLE zostało odrzucone lub przerwane.");
+                        await Task.Delay(TimeSpan.FromMilliseconds(250), token);
+                        continue;
                     }
-                    if (device.BondState != Bond.Bonded) throw new TimeoutException("Przekroczono czas parowania BLE.");
+                    await RunConnectionCycleAsync(token);
                 }
+                finally { _connectionCycle.Release(); }
+            }
+            catch (System.OperationCanceledException) when (token.IsCancellationRequested) { break; }
+        }
+    }
 
-                SetStatus("Łączenie z donglem...");
-                var callbacks = new GattCallbacks(this);
-                _callbacks = callbacks;
-                var gatt = device.ConnectGatt(_context, false, callbacks, BluetoothTransports.Le)
-                    ?? throw new InvalidOperationException("Nie udało się utworzyć połączenia GATT.");
-                lock (_sync)
+    private async Task RunConnectionCycleAsync(CancellationToken token)
+    {
+        string? attemptAddress = null;
+        try
+        {
+            var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
+            var adapter = manager?.Adapter;
+            if (adapter is null || !adapter.IsEnabled)
+                throw new InvalidOperationException("Włącz Bluetooth w telefonie.");
+            bool pendingAddBeforeScan;
+            lock (_sync) pendingAddBeforeScan = _pendingAdd is not null;
+            if (!pendingAddBeforeScan)
+                await ScanForDevicesInternalAsync(TimeSpan.FromSeconds(2), token);
+            lock (_sync)
+                if (_addingDevice) return;
+            var address = ResolveTargetAddress(adapter);
+            if (address is null)
+            {
+                SetStatus(_deviceSettings.Devices.Count == 0
+                    ? "Wyszukaj lub dodaj urządzenie"
+                    : "Skanowanie zapamiętanych dongli w zasięgu...");
+                await Task.Delay(TimeSpan.FromSeconds(1), token);
+                return;
+            }
+
+            attemptAddress = address;
+            var device = adapter.GetRemoteDevice(address)
+                ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia Bluetooth.");
+            if (device.BondState != Bond.Bonded)
+                throw new InvalidOperationException("Wybrany dongiel nie jest sparowany z Androidem. Dodaj go ponownie z menedżera urządzeń.");
+            var addingThisDevice = IsPendingAddAddress(address);
+            if (addingThisDevice) ReportDeviceOperation("Nawiązywanie połączenia…");
+            else SetStatus("Łączenie i uwierzytelnianie dongla...");
+            var callbacks = new GattCallbacks(this);
+            lock (_sync) _callbacks = callbacks;
+            var gatt = device.ConnectGatt(_context, false, callbacks, BluetoothTransports.Le)
+                ?? throw new InvalidOperationException("Nie udało się utworzyć połączenia GATT.");
+            lock (_sync)
+            {
+                if (token.IsCancellationRequested) { gatt.Close(); token.ThrowIfCancellationRequested(); }
+                _gatt = gatt;
+            }
+            await callbacks.Connected.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+            if (addingThisDevice) ReportDeviceOperation("Weryfikacja urządzenia…");
+            if (!gatt.DiscoverServices()) throw new InvalidOperationException("Nie udało się wykryć usług GATT.");
+            await callbacks.Services.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+            var service = gatt.GetService(ServiceId) ?? throw new InvalidOperationException("Brak usługi PassMgr.");
+            var command = service.GetCharacteristic(CommandId) ?? throw new InvalidOperationException("Brak charakterystyki poleceń.");
+            var events = service.GetCharacteristic(EventsId) ?? throw new InvalidOperationException("Brak charakterystyki zdarzeń.");
+
+            _mtu = 23;
+            if (gatt.RequestMtu(517))
+                _mtu = await callbacks.Mtu.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+            if (_mtu < 483)
+                throw new InvalidOperationException($"Dongiel uzgodnił zbyt małe MTU ({_mtu}; wymagane 483).");
+            if (!gatt.SetCharacteristicNotification(events, true))
+                throw new InvalidOperationException("Nie udało się włączyć powiadomień BLE.");
+            var descriptor = events.GetDescriptor(CccdId) ?? throw new InvalidOperationException("Brak deskryptora powiadomień.");
+            var enable = BluetoothGattDescriptor.EnableNotificationValue!.ToArray();
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            {
+                if (gatt.WriteDescriptor(descriptor, enable) != (int)CurrentBluetoothStatusCodes.Success)
+                    throw new InvalidOperationException("Nie udało się zapisać subskrypcji BLE.");
+            }
+            else
+            {
+                descriptor.SetValue(enable);
+                if (!gatt.WriteDescriptor(descriptor)) throw new InvalidOperationException("Nie udało się zapisać subskrypcji BLE.");
+            }
+            await callbacks.Descriptor.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+            lock (_sync) { token.ThrowIfCancellationRequested(); _command = command; }
+            if (addingThisDevice) ReportDeviceOperation("Weryfikacja urządzenia…");
+            var deviceId = await ReadInfoAsync(gatt, command, callbacks, token);
+            lock (_sync)
+                if (_switchRequested && !_sending &&
+                    !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Wybór urządzenia zmienił się podczas uwierzytelniania.");
+            var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter);
+            lock (_sync) _lastFailedAddress = null;
+            if (addingThisDevice) ReportDeviceOperation("Urządzenie dodane pomyślnie");
+            bool anotherSelectionRequested;
+            lock (_sync) anotherSelectionRequested = _switchRequested && !_sending;
+            if (anotherSelectionRequested)
+            {
+                SetStatus("Przełączanie aktywnego dongla...");
+                await MonitorConnectionAsync(gatt, callbacks, token);
+                throw new InvalidOperationException("Połączenie z donglem zakończone.");
+            }
+            SetStatus($"Połączono z {activeName}. Skieruj fokus na właściwe okno komputera.", true);
+            await MonitorConnectionAsync(gatt, callbacks, token);
+            throw new InvalidOperationException("Połączenie z donglem zakończone.");
+        }
+        catch (System.OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            bool deliberateSwitch;
+            bool addingDevice;
+            bool pendingAdd;
+            bool retryPendingAdd;
+            TaskCompletionSource<bool>? failedAdd = null;
+            lock (_sync)
+            {
+                if (token.IsCancellationRequested) return;
+                deliberateSwitch = _switchRequested && !_sending;
+                addingDevice = _addingDevice;
+                pendingAdd = _pendingAdd is not null && !_pendingAdd.Task.IsCompleted &&
+                    attemptAddress is not null &&
+                    string.Equals(_requestedBluetoothAddress, attemptAddress, StringComparison.OrdinalIgnoreCase);
+                retryPendingAdd = pendingAdd && IsTransientPairingConnectionFailure(ex);
+                if (!deliberateSwitch && !addingDevice && !pendingAdd && !string.IsNullOrEmpty(_activeDeviceId))
+                    _signals.RemoveAll(signal => string.Equals(signal.DeviceId, _activeDeviceId,
+                        StringComparison.OrdinalIgnoreCase));
+                if (deliberateSwitch) _switchRequested = false;
+                if (!deliberateSwitch && !addingDevice && !pendingAdd)
                 {
-                    if (token.IsCancellationRequested) { gatt.Close(); token.ThrowIfCancellationRequested(); }
-                    _gatt = gatt;
+                    _requestedBluetoothAddress = null;
+                    if (attemptAddress is not null)
+                    {
+                        _lastFailedAddress = attemptAddress;
+                        _retryAddressAfter = DateTimeOffset.UtcNow.AddSeconds(10);
+                    }
                 }
-                await callbacks.Connected.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
-                if (!gatt.DiscoverServices()) throw new InvalidOperationException("Nie udało się wykryć usług GATT.");
-                await callbacks.Services.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
-                var service = gatt.GetService(ServiceId) ?? throw new InvalidOperationException("Brak usługi PassMgr.");
-                var command = service.GetCharacteristic(CommandId) ?? throw new InvalidOperationException("Brak charakterystyki poleceń.");
-                var events = service.GetCharacteristic(EventsId) ?? throw new InvalidOperationException("Brak charakterystyki zdarzeń.");
-
-                _mtu = 23;
-                if (gatt.RequestMtu(517))
-                    _mtu = await callbacks.Mtu.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
-                if (_mtu < 483)
-                    throw new InvalidOperationException($"Dongiel uzgodnił zbyt małe MTU ({_mtu}; wymagane 483).");
-                if (!gatt.SetCharacteristicNotification(events, true))
-                    throw new InvalidOperationException("Nie udało się włączyć powiadomień BLE.");
-                var descriptor = events.GetDescriptor(CccdId) ?? throw new InvalidOperationException("Brak deskryptora powiadomień.");
-                var enable = BluetoothGattDescriptor.EnableNotificationValue!.ToArray();
-                if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                if (pendingAdd && !retryPendingAdd)
                 {
-                    if (gatt.WriteDescriptor(descriptor, enable) != (int)CurrentBluetoothStatusCodes.Success)
-                        throw new InvalidOperationException("Nie udało się zapisać subskrypcji BLE.");
+                    failedAdd = _pendingAdd;
+                    _pendingAdd = null;
+                    _requestedBluetoothAddress = null;
+                }
+                CloseConnection();
+            }
+            failedAdd?.TrySetException(ex);
+            var logMessage =
+                $"{DateTimeOffset.UtcNow:O} GATT attempt {ex.GetType().Name}; retryable add={retryPendingAdd}.";
+            if (addingDevice || deliberateSwitch)
+                global::Android.Util.Log.Info("PassMgr.BLE", logMessage);
+            else
+                global::Android.Util.Log.Warn("PassMgr.BLE", logMessage);
+            if (addingDevice || deliberateSwitch)
+                await Task.Delay(TimeSpan.FromMilliseconds(250), token);
+            else if (retryPendingAdd)
+            {
+                ReportDeviceOperation("Nawiązywanie połączenia…");
+                await Task.Delay(TimeSpan.FromSeconds(1), token);
+            }
+            else
+            {
+                SetStatus($"{ex.Message} Ponowienie po krótkiej przerwie.");
+                await Task.Delay(TimeSpan.FromSeconds(5), token);
+            }
+        }
+    }
+
+    private static bool IsTransientPairingConnectionFailure(Exception exception) =>
+        exception is TimeoutException ||
+        exception.Message.StartsWith("Błąd GATT:", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Połączenie BLE przerwane:", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Nie udało się utworzyć połączenia GATT", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Nie udało się wykryć usług GATT", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Nie udało się uzgodnić MTU:", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Nie udało się włączyć powiadomień BLE", StringComparison.Ordinal) ||
+        exception.Message.StartsWith("Nie udało się zapisać subskrypcji BLE", StringComparison.Ordinal);
+
+    private bool IsPendingAddAddress(string address)
+    {
+        lock (_sync) return _pendingAdd is not null &&
+            string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task ScanForDevicesInternalAsync(TimeSpan duration, CancellationToken token)
+    {
+        var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
+        var scanner = manager?.Adapter?.BluetoothLeScanner
+            ?? throw new InvalidOperationException("Skaner BLE jest niedostępny.");
+        await _scanLock.WaitAsync(token);
+        try
+        {
+            var callback = new ScanCallbacks(this);
+            var filters = new List<ScanFilter>
+            {
+                new ScanFilter.Builder()!.SetServiceUuid(new ParcelUuid(ServiceId))!.Build()!
+            };
+            scanner.StartScan(filters, new ScanSettings.Builder()!
+                .SetScanMode(global::Android.Bluetooth.LE.ScanMode.LowLatency)!.Build(), callback);
+            try
+            {
+                await Task.Delay(duration, token);
+                if (callback.Error is not null) throw callback.Error;
+            }
+            finally { scanner.StopScan(callback); }
+        }
+        finally { _scanLock.Release(); }
+    }
+
+    private string? ResolveTargetAddress(BluetoothAdapter adapter)
+    {
+        lock (_sync)
+        {
+            if (_requestedBluetoothAddress is not null) return _requestedBluetoothAddress;
+            if (!_deviceSettings.AutomaticSelection)
+            {
+                var manualAddress = _deviceSettings.Devices.FirstOrDefault(device =>
+                    string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                    ?.BluetoothAddress;
+                return IsConnectionRetryDelayed(manualAddress) ? null : manualAddress;
+            }
+            if (_deviceSettings.Devices.Count == 0)
+            {
+                var bonded = _discoveredDevices.Where(candidate =>
+                {
+                    try { return adapter.GetRemoteDevice(candidate.BluetoothAddress)?.BondState == Bond.Bonded; }
+                    catch (ArgumentException) { return false; }
+                }).Select(candidate => candidate.BluetoothAddress)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var legacyAddress = bonded.Length == 1 ? bonded[0] : null;
+                return IsConnectionRetryDelayed(legacyAddress) ? null : legacyAddress;
+            }
+            var activeId = _ready ? _activeDeviceId : null;
+            var now = DateTimeOffset.UtcNow;
+            var failedDeviceId = _deviceSettings.Devices.FirstOrDefault(device =>
+                string.Equals(device.BluetoothAddress, _lastFailedAddress, StringComparison.OrdinalIgnoreCase) &&
+                now < _retryAddressAfter)?.DeviceId;
+            IReadOnlyList<HidDeviceSignal> selectableSignals = failedDeviceId is null ? _signals : _signals.Where(signal =>
+                !string.Equals(signal.DeviceId, failedDeviceId, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var targetId = _selector.Choose(activeId, selectableSignals, now);
+            var automaticAddress = _deviceSettings.Devices.FirstOrDefault(device =>
+                string.Equals(device.DeviceId, targetId, StringComparison.OrdinalIgnoreCase))
+                ?.BluetoothAddress;
+            return IsConnectionRetryDelayed(automaticAddress) ? null : automaticAddress;
+        }
+    }
+
+    private bool IsConnectionRetryDelayed(string? address) =>
+        address is not null && string.Equals(address, _lastFailedAddress, StringComparison.OrdinalIgnoreCase) &&
+        DateTimeOffset.UtcNow < _retryAddressAfter;
+
+    private string RegisterAuthenticatedConnection(string deviceId, string address, BluetoothAdapter adapter)
+    {
+        lock (_sync)
+        {
+            var saved = _deviceSettings.Devices.FirstOrDefault(device =>
+                string.Equals(device.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase));
+            if (saved is not null &&
+                !string.Equals(saved.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Identyfikator protokołu nie pasuje do zapamiętanego urządzenia.");
+
+            var explicitlyAdded = string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase) &&
+                _pendingAdd is not null;
+            if (saved is null)
+            {
+                if (!explicitlyAdded)
+                {
+                    var bondedCompatible = _discoveredDevices.Where(candidate =>
+                    {
+                        try { return adapter.GetRemoteDevice(candidate.BluetoothAddress)?.BondState == Bond.Bonded; }
+                        catch (ArgumentException) { return false; }
+                    }).Select(candidate => candidate.BluetoothAddress)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (bondedCompatible.Length != 1 || !string.Equals(bondedCompatible[0], address,
+                            StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("To urządzenie nie zostało dodane ani uwierzytelnione w aplikacji.");
+
+                    _deviceSettings = RssiDeviceSelector.MigrateSingleBondedDevice(
+                        _deviceSettings, deviceId, address, true);
                 }
                 else
                 {
-                    descriptor.SetValue(enable);
-                    if (!gatt.WriteDescriptor(descriptor)) throw new InvalidOperationException("Nie udało się zapisać subskrypcji BLE.");
+                    var defaultName = $"Dongiel PassMgr {deviceId}";
+                    _deviceSettings = _deviceSettings.AddAuthenticatedDevice(deviceId, address, defaultName);
                 }
-                await callbacks.Descriptor.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
-                lock (_sync) { token.ThrowIfCancellationRequested(); _command = command; }
-                SetStatus("Połączono BLE, oczekiwanie na odpowiedź dongla...");
-                var deviceId = await ReadInfoAsync(gatt, command, callbacks, token);
-                SetStatus($"Połączono z donglem {deviceId}. Skieruj fokus na właściwe okno komputera.", true);
-                await callbacks.Disconnected.Task.WaitAsync(token);
-                throw new InvalidOperationException("Dongiel rozłączony.");
+                SaveSettingsLocked();
+                saved = _deviceSettings.Devices.First(item =>
+                    string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
             }
-            catch (System.OperationCanceledException) when (token.IsCancellationRequested) { break; }
-            catch (Exception ex)
+
+            var manualTarget = explicitlyAdded && !_deviceSettings.AutomaticSelection
+                ? _deviceSettings.Devices.FirstOrDefault(item =>
+                    string.Equals(item.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            _discoveredDevices = _discoveredDevices.Where(candidate =>
+                !string.Equals(candidate.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase)).ToArray();
+            _activeDeviceId = deviceId;
+            _activeRssi = _signals.Where(signal =>
+                    string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(signal => signal.ObservedAt).Select(signal => (int?)signal.Rssi).FirstOrDefault();
+            if (_pendingAdd is not null && string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
             {
-                lock (_sync)
+                _pendingAdd.TrySetResult(true);
+                _pendingAdd = null;
+            }
+            _requestedBluetoothAddress = manualTarget?.BluetoothAddress;
+            _switchRequested = manualTarget is not null &&
+                !string.Equals(manualTarget.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+            global::Android.Util.Log.Info("PassMgr.Pairing",
+                $"{DateTimeOffset.UtcNow:O} Authenticated device {deviceId}; explicit add={explicitlyAdded}.");
+            return saved.Name;
+        }
+    }
+
+    private async Task MonitorConnectionAsync(BluetoothGatt gatt, GattCallbacks callbacks, CancellationToken token)
+    {
+        var nextRssiAt = DateTimeOffset.UtcNow;
+        while (!token.IsCancellationRequested && !callbacks.Disconnected.Task.IsCompleted)
+        {
+            var wait = nextRssiAt - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, token);
+            var switchNow = false;
+            lock (_sync)
+            {
+                if (_switchRequested && !_sending)
                 {
-                    if (token.IsCancellationRequested) break;
-                    CloseConnection();
+                    RequestConnectionChangeLocked();
+                    switchNow = true;
                 }
-                SetStatus($"{ex.Message} Ponawianie...");
-                try { await Task.Delay(3000, token); }
-                catch (System.OperationCanceledException) { break; }
+                if (_sending)
+                {
+                    nextRssiAt = DateTimeOffset.UtcNow.AddMilliseconds(
+                        RssiDeviceSelector.ActiveRssiIntervalMilliseconds);
+                    continue;
+                }
+            }
+            if (switchNow)
+            {
+                StateChanged?.Invoke(Status, false);
+                DevicesChanged?.Invoke();
+                return;
+            }
+
+            callbacks.Rssi = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rssiTask = gatt.ReadRemoteRssi() ? callbacks.Rssi.Task : null;
+            if (rssiTask is null)
+            {
+                lock (_sync) _activeRssi = null;
+                DevicesChanged?.Invoke();
+            }
+            nextRssiAt = DateTimeOffset.UtcNow.AddMilliseconds(RssiDeviceSelector.ActiveRssiIntervalMilliseconds);
+            await ScanForDevicesInternalAsync(TimeSpan.FromMilliseconds(400), token);
+            if (rssiTask is not null)
+            {
+                try
+                {
+                    var remaining = nextRssiAt - DateTimeOffset.UtcNow;
+                    var timeout = remaining > TimeSpan.Zero
+                        ? remaining : TimeSpan.FromMilliseconds(RssiDeviceSelector.ActiveRssiIntervalMilliseconds);
+                    var rssi = await rssiTask.WaitAsync(timeout, token);
+                    var now = DateTimeOffset.UtcNow;
+                    lock (_sync)
+                    {
+                        _activeRssi = rssi;
+                        _signals.Add(new HidDeviceSignal(_activeDeviceId, rssi, now));
+                        _signals.RemoveAll(signal => now - signal.ObservedAt > TimeSpan.FromSeconds(10));
+                    }
+                    DevicesChanged?.Invoke();
+                }
+                catch (TimeoutException)
+                {
+                    lock (_sync) _activeRssi = null;
+                    global::Android.Util.Log.Warn("PassMgr.BLE", "Timed out reading active dongle RSSI.");
+                    DevicesChanged?.Invoke();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    lock (_sync) _activeRssi = null;
+                    global::Android.Util.Log.Warn("PassMgr.BLE", ex.Message);
+                    DevicesChanged?.Invoke();
+                }
+            }
+
+            switchNow = false;
+            lock (_sync)
+            {
+                if (_deviceSettings.AutomaticSelection && _ready)
+                {
+                    var nextId = _selector.Choose(_activeDeviceId, _signals, DateTimeOffset.UtcNow);
+                    if (!string.Equals(nextId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var nextAddress = _deviceSettings.Devices.FirstOrDefault(device =>
+                            string.Equals(device.DeviceId, nextId, StringComparison.OrdinalIgnoreCase))
+                            ?.BluetoothAddress;
+                        if (nextAddress is not null)
+                        {
+                            _requestedBluetoothAddress = nextAddress;
+                            _switchRequested = true;
+                        }
+                    }
+                }
+                else if (!_deviceSettings.Devices.Any(device =>
+                             string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _requestedBluetoothAddress = null;
+                    _switchRequested = true;
+                }
+
+                if (_switchRequested && !_sending)
+                {
+                    RequestConnectionChangeLocked();
+                    switchNow = true;
+                }
+            }
+            if (switchNow)
+            {
+                StateChanged?.Invoke(Status, false);
+                DevicesChanged?.Invoke();
+                return;
             }
         }
     }
@@ -390,7 +1188,14 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
-    public async Task<string> TypeAsync(string username, string password, bool passwordOnly = false)
+    public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) =>
+        TypeAsyncCore(username, password, passwordOnly, null);
+
+    public Task<string> TypeForDeviceAsync(string username, string password, bool passwordOnly, string expectedDeviceId) =>
+        TypeAsyncCore(username, password, passwordOnly, expectedDeviceId);
+
+    private async Task<string> TypeAsyncCore(
+        string username, string password, bool passwordOnly, string? expectedDeviceId)
     {
         BluetoothGatt gatt;
         BluetoothGattCharacteristic command;
@@ -398,7 +1203,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         byte[] payload;
         lock (_sync)
         {
-            if (_sending || _gatt is null || _command is null || !IsConnected)
+            if (_sending || _gatt is null || _command is null || !_ready ||
+                expectedDeviceId is not null &&
+                !string.Equals(expectedDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Brak gotowego połączenia BLE albo trwa wysyłanie.");
             gatt = _gatt;
             command = _command;
@@ -429,7 +1236,14 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
-    public async Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps)
+    public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) =>
+        TypeQuickActionCoreAsync(steps, null);
+
+    public Task<string> TypeQuickActionForDeviceAsync(IReadOnlyList<QuickActionStep> steps, string expectedDeviceId) =>
+        TypeQuickActionCoreAsync(steps, expectedDeviceId);
+
+    private async Task<string> TypeQuickActionCoreAsync(
+        IReadOnlyList<QuickActionStep> steps, string? expectedDeviceId)
     {
         var incompatibility = QuickActionCompatibilityError(steps);
         if (incompatibility is not null) throw new InvalidOperationException(incompatibility);
@@ -442,7 +1256,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         var extension = _protocolExtensionMinor;
         lock (_sync)
         {
-            if (_sending || _gatt is null || _command is null || !IsConnected)
+            if (_sending || _gatt is null || _command is null || !_ready ||
+                expectedDeviceId is not null &&
+                !string.Equals(expectedDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Dongiel jest niedostępny albo trwa inna sekwencja.");
             gatt = _gatt;
             command = _command;
@@ -584,14 +1400,65 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
+    private sealed class BondStateReceiver : BroadcastReceiver
+    {
+        private readonly string _bluetoothAddress;
+        private readonly SemaphoreSlim _changed = new(0, 100);
+        private readonly object _stateSync = new();
+        private bool _sawBonding;
+
+        public BondStateReceiver(string bluetoothAddress) => _bluetoothAddress = bluetoothAddress;
+
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            if (intent?.Action != BluetoothDevice.ActionBondStateChanged)
+                return;
+            var device = OperatingSystem.IsAndroidVersionAtLeast(33)
+                ? intent.GetParcelableExtra(BluetoothDevice.ExtraDevice,
+                    Java.Lang.Class.FromType(typeof(BluetoothDevice))) as BluetoothDevice
+                : intent.GetParcelableExtra(BluetoothDevice.ExtraDevice) as BluetoothDevice;
+            if (device is null ||
+                !string.Equals(device.Address, _bluetoothAddress, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var rawState = intent.GetIntExtra(BluetoothDevice.ExtraBondState, -1);
+            if (rawState < 0) return;
+            var state = (Bond)rawState;
+            var previous = intent.GetIntExtra(BluetoothDevice.ExtraPreviousBondState, -1);
+            lock (_stateSync)
+                if (state == Bond.Bonding || previous == (int)Bond.Bonding)
+                    _sawBonding = true;
+            global::Android.Util.Log.Info("PassMgr.Pairing",
+                $"{DateTimeOffset.UtcNow:O} Android bond state changed to {state}.");
+            try { _changed.Release(); }
+            catch (SemaphoreFullException) { }
+        }
+
+        public async Task WaitForChangeAsync(TimeSpan timeout, CancellationToken token)
+        {
+            try { await _changed.WaitAsync(timeout, token); }
+            catch (TimeoutException) { }
+        }
+
+        public bool HasSeenBonding
+        {
+            get { lock (_stateSync) return _sawBonding; }
+        }
+
+        public void DisposeSignal() => _changed.Dispose();
+    }
+
     private sealed class ScanCallbacks : ScanCallback
     {
-        public TaskCompletionSource<BluetoothDevice> Found { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly BleService _owner;
+        public Exception? Error { get; private set; }
+        public ScanCallbacks(BleService owner) => _owner = owner;
         public override void OnScanResult(ScanCallbackType callbackType, ScanResult? result)
         {
-            if (result?.Device is { } device) Found.TrySetResult(device);
+            _owner.RecordScanResult(result);
         }
-        public override void OnScanFailed(ScanFailure errorCode) => Found.TrySetException(new InvalidOperationException($"Błąd skanowania BLE: {errorCode}."));
+        public override void OnScanFailed(ScanFailure errorCode) =>
+            Error = new InvalidOperationException($"Błąd skanowania BLE: {errorCode}.");
     }
 
     private sealed class GattCallbacks : BluetoothGattCallback
@@ -601,6 +1468,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         public TaskCompletionSource<bool> Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Services { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<int> Mtu { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<int> Rssi { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Descriptor { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Write { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public GattCallbacks(BleService owner) => _owner = owner;
@@ -610,6 +1478,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
         public override void OnConnectionStateChange(BluetoothGatt? gatt, GattStatus status, ProfileState newState)
         {
+            global::Android.Util.Log.Info("PassMgr.BLE",
+                $"{DateTimeOffset.UtcNow:O} GATT connection state={newState}, status={status}.");
             if (status == GattStatus.Success && newState == ProfileState.Connected) Connected.TrySetResult(true);
             else if (newState == ProfileState.Disconnected || status != GattStatus.Success)
             {
@@ -619,17 +1489,37 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 Mtu.TrySetException(error);
                 Descriptor.TrySetException(error);
                 Write.TrySetException(error);
+                Rssi.TrySetException(error);
                 Disconnected.TrySetResult(true);
+                bool pairingInProgress;
                 lock (_owner._sync)
-                    if (ReferenceEquals(_owner._callbacks, this))
-                        _owner._reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
+                {
+                    if (!ReferenceEquals(_owner._callbacks, this)) return;
+                    _owner._ready = false;
+                    _owner.IsConnected = false;
+                    _owner.Status = error.Message;
+                    pairingInProgress = _owner._addingDevice;
+                    _owner._reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
+                }
+                if (!pairingInProgress) _owner.StateChanged?.Invoke(error.Message, false);
+                _owner.DevicesChanged?.Invoke();
             }
         }
-        public override void OnServicesDiscovered(BluetoothGatt? gatt, GattStatus status) => Complete(Services, status);
+        public override void OnServicesDiscovered(BluetoothGatt? gatt, GattStatus status)
+        {
+            global::Android.Util.Log.Info("PassMgr.BLE",
+                $"{DateTimeOffset.UtcNow:O} GATT service discovery status={status}.");
+            Complete(Services, status);
+        }
         public override void OnMtuChanged(BluetoothGatt? gatt, int mtu, GattStatus status)
         {
             if (status == GattStatus.Success) Mtu.TrySetResult(mtu);
             else Mtu.TrySetException(new InvalidOperationException($"Nie udało się uzgodnić MTU: {status}."));
+        }
+        public override void OnReadRemoteRssi(BluetoothGatt? gatt, int rssi, GattStatus status)
+        {
+            if (status == GattStatus.Success) Rssi.TrySetResult(rssi);
+            else Rssi.TrySetException(new InvalidOperationException($"Nie udało się odczytać RSSI: {status}."));
         }
         public override void OnDescriptorWrite(BluetoothGatt? gatt, BluetoothGattDescriptor? descriptor, GattStatus status) => Complete(Descriptor, status);
         public override void OnCharacteristicWrite(BluetoothGatt? gatt, BluetoothGattCharacteristic? characteristic, GattStatus status) => Complete(Write, status);

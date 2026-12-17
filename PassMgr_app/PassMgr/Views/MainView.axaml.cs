@@ -66,6 +66,34 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm) vm.BeginAddQuickAction();
     }
 
+    private async void AddHidDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: HidDeviceCandidate candidate } &&
+            DataContext is MainViewModel vm)
+            await vm.AddHidDeviceAsync(candidate);
+    }
+
+    private async void SelectHidDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: HidDeviceStatus device } &&
+            DataContext is MainViewModel vm)
+            await vm.SelectHidDeviceAsync(device);
+    }
+
+    private void RenameHidDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: HidDeviceStatus device } &&
+            DataContext is MainViewModel vm)
+            vm.BeginRenameHidDevice(device);
+    }
+
+    private void DeleteHidDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: HidDeviceStatus device } &&
+            DataContext is MainViewModel vm)
+            vm.PrepareHidDeviceDelete(device);
+    }
+
     private async void QuickActionPressed(object? sender, PointerPressedEventArgs e)
     {
         if (sender is not Border border || border.DataContext is not QuickActionViewModel action ||

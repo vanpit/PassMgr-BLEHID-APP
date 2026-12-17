@@ -29,8 +29,24 @@ public partial class MainViewModel : ViewModelBase
     private byte[]? _restoreData;
     private double _screenWidth = 360;
     private long _resultVersion;
+    private string? _confirmedDeviceId;
+    private string? _deviceToDeleteId;
+    private string _lastActiveDeviceId = "";
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
+    [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
+    [ObservableProperty] public partial string ActiveRssiText { get; private set; } = "RSSI: —";
+    [ObservableProperty] public partial int ActiveSignalStrength { get; private set; }
+    [ObservableProperty] public partial string DeviceRangeText { get; private set; } = "W zasięgu: 0 / 0";
+    [ObservableProperty] public partial string SelectionModeText { get; private set; } = "Tryb: automatyczny";
+    [ObservableProperty] public partial bool DeviceManagerOpen { get; set; }
+    [ObservableProperty] public partial bool DeviceScanRunning { get; private set; }
+    [ObservableProperty] public partial bool DeviceSearchCompleted { get; private set; }
+    [ObservableProperty] public partial bool EditingDeviceName { get; private set; }
+    [ObservableProperty] public partial bool ConfirmingDeviceDelete { get; private set; }
+    [ObservableProperty] public partial string DeviceNameEdit { get; set; } = "";
+    [ObservableProperty] public partial string DeviceDeleteConfirmationText { get; private set; } = "";
+    [ObservableProperty] public partial bool AutomaticSelection { get; set; } = true;
     [ObservableProperty] public partial string Result { get; private set; } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ResultIsSuccess), nameof(ResultIsWarning), nameof(ResultIsError))]
@@ -70,11 +86,19 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<EntryViewModel> Entries { get; } = new();
     public ObservableCollection<QuickActionViewModel> QuickActions { get; } = new();
     public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
+    public ObservableCollection<HidDeviceStatus> HidDevices { get; } = new();
+    public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
     public bool Locked => !Unlocked;
     public bool CanInteract => !Busy;
     public bool OtherBusy => Busy && !Unlocking;
-    public bool CanType => Connected && !Busy;
+    public bool CanType => Connected && _ble?.IsReady == true && !Busy;
     public bool QuickActionsDisconnected => !Connected;
+    public bool HasBleDeviceManager => _ble is not null;
+    public bool CanScanForDevices => !DeviceScanRunning;
+    public bool CanChangeSelectionMode => !DeviceScanRunning;
+    public bool HasNoDiscoveredHidDevices => DiscoveredHidDevices.Count == 0;
+    public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
+    public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
     public bool CanAddQuickAction => QuickActions.Count < QuickActionRules.MaximumActions;
     public int QuickActionCount => QuickActions.Count;
@@ -108,8 +132,23 @@ public partial class MainViewModel : ViewModelBase
         {
             Status = message;
             Connected = connected;
-            if (!connected) Confirming = false;
+            if (!connected && Confirming)
+                InvalidateTypingConfirmation();
+            UpdateDeviceSummary();
         });
+        _ble.DevicesChanged += () => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshDeviceManager();
+            if (Confirming && !string.Equals(_confirmedDeviceId, _ble.ActiveDeviceId, StringComparison.Ordinal))
+                InvalidateTypingConfirmation();
+        });
+        _ble.DeviceOperationChanged += message => Dispatcher.UIThread.Post(() =>
+        {
+            if (DeviceScanRunning) SetResult(message, OperationMessageKind.Information);
+        });
+        AutomaticSelection = _ble.AutomaticSelection;
+        RefreshDeviceManager();
+        UpdateDeviceSummary();
     }
 
     partial void OnCreatingChanged(bool value)
@@ -154,6 +193,20 @@ public partial class MainViewModel : ViewModelBase
     partial void OnQuickActionLabelChanged(string value) => OnPropertyChanged(nameof(CanSaveQuickAction));
     partial void OnRestoreMasterPasswordChanged(string value) => OnPropertyChanged(nameof(CanRestore));
     partial void OnEditingQuickActionChanged(bool value) => OnPropertyChanged(nameof(CanSaveQuickAction));
+    partial void OnAutomaticSelectionChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DeviceManagerModeText));
+        if (_ble is not null && _ble.AutomaticSelection != value) _ble.SetAutomaticSelection(value);
+        UpdateDeviceSummary();
+    }
+    partial void OnDeviceScanRunningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanScanForDevices));
+        OnPropertyChanged(nameof(CanChangeSelectionMode));
+        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
+    }
+    partial void OnDeviceSearchCompletedChanged(bool value) =>
+        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
 
     public async Task StartBiometricUnlockAsync()
     {
@@ -339,15 +392,16 @@ public partial class MainViewModel : ViewModelBase
 
     public void PrepareTyping(VaultEntry entry, TypingMode mode)
     {
-        if (!CanType || !Unlocked) return;
+        if (!CanType || !Unlocked || _ble is null) return;
         _selected = entry;
         _typingMode = mode;
+        _confirmedDeviceId = _ble.ActiveDeviceId;
         ConfirmationText = mode switch
         {
             TypingMode.PreviousPassword => $"Wysłać stare hasło dla „{entry.Title}”, bez TAB i ENTER?",
             TypingMode.Password => $"Wysłać tylko hasło dla „{entry.Title}”, bez TAB i ENTER?",
             _ => $"Wysłać login, TAB, hasło i ENTER dla „{entry.Title}”?"
-        };
+        } + $"  Docelowy dongiel: {_ble.ActiveDeviceName}.";
         SetResult("");
         Confirming = true;
     }
@@ -368,18 +422,209 @@ public partial class MainViewModel : ViewModelBase
     private async Task ConfirmTypingAsync()
     {
         var entry = _selected;
+        var targetDeviceId = _confirmedDeviceId;
         Confirming = false;
         _selected = null;
-        if (entry is null || _ble is null || !CanType || !Unlocked) return;
+        if (entry is null || _ble is null || !Unlocked) return;
+        if (!CanType || string.IsNullOrEmpty(targetDeviceId) ||
+            !string.Equals(targetDeviceId, _ble.ActiveDeviceId, StringComparison.Ordinal))
+        {
+            _confirmedDeviceId = null;
+            SetResult("Połączenie z docelowym donglem uległo zmianie. Potwierdzenie unieważniono; wybierz wpis ponownie.",
+                OperationMessageKind.Warning);
+            return;
+        }
+        _confirmedDeviceId = null;
         Busy = true;
         try
         {
             var password = _typingMode == TypingMode.PreviousPassword
                 ? _vault.PreviousPassword(entry.Id) : _vault.Password(entry.Id);
-            SetTypingResult(await _ble.TypeAsync(entry.Username, password, _typingMode != TypingMode.LoginAndPassword));
+            SetTypingResult(await _ble.TypeForDeviceAsync(entry.Username, password,
+                _typingMode != TypingMode.LoginAndPassword, targetDeviceId));
         }
         catch (Exception ex) { SetResult(ex.Message); }
         finally { Busy = false; }
+    }
+
+    [RelayCommand]
+    private void OpenDeviceManager()
+    {
+        if (_ble is null) return;
+        RefreshDeviceManager();
+        DeviceManagerOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseDeviceManager()
+    {
+        DeviceManagerOpen = false;
+        EditingDeviceName = ConfirmingDeviceDelete = false;
+        _deviceToDeleteId = null;
+    }
+
+    [RelayCommand]
+    private async Task ScanForHidDevicesAsync()
+    {
+        if (_ble is null || DeviceScanRunning) return;
+        DeviceScanRunning = true;
+        DeviceSearchCompleted = false;
+        DiscoveredHidDevices.Clear();
+        OnPropertyChanged(nameof(HasNoDiscoveredHidDevices));
+        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
+        try
+        {
+            SetResult("Wyszukiwanie urządzeń…", OperationMessageKind.Information);
+            await _ble.ScanForDevicesAsync();
+            RefreshDeviceManager();
+            DeviceSearchCompleted = true;
+            SetResult("Wyszukiwanie zakończone.", OperationMessageKind.Information);
+        }
+        catch (Exception ex) { SetResult("Nie udało się wyszukać dongli: " + ex.Message); }
+        finally { DeviceScanRunning = false; }
+    }
+
+    public async Task AddHidDeviceAsync(HidDeviceCandidate candidate)
+    {
+        if (_ble is null || DeviceScanRunning) return;
+        DeviceScanRunning = true;
+        try
+        {
+            SetResult("Przygotowywanie dodawania urządzenia…", OperationMessageKind.Information);
+            await _ble.AddDeviceAsync(candidate.BluetoothAddress);
+            RefreshDeviceManager();
+            SetResult("Urządzenie dodane pomyślnie", OperationMessageKind.Success);
+        }
+        catch (OperationCanceledException) { SetResult("Parowanie anulowane.", OperationMessageKind.Warning); }
+        catch (Exception ex) { SetResult("Nie udało się dodać dongla: " + ex.Message); }
+        finally { DeviceScanRunning = false; }
+    }
+
+    public void BeginRenameHidDevice(HidDeviceStatus device)
+    {
+        if (_ble is null) return;
+        EditingDeviceName = true;
+        DeviceNameEdit = device.Name;
+        _deviceToDeleteId = device.DeviceId;
+    }
+
+    [RelayCommand]
+    private void SaveHidDeviceName()
+    {
+        if (_ble is null || _deviceToDeleteId is null) return;
+        var name = DeviceNameEdit.Trim();
+        if (name.Length is < 1 or > 40)
+        {
+            SetResult("Nazwa urządzenia musi zawierać od 1 do 40 znaków.", OperationMessageKind.Warning);
+            return;
+        }
+        try
+        {
+            _ble.RenameDevice(_deviceToDeleteId, name);
+            EditingDeviceName = false;
+            _deviceToDeleteId = null;
+            RefreshDeviceManager();
+        }
+        catch (Exception ex) { SetResult("Nie udało się zmienić nazwy dongla: " + ex.Message); }
+    }
+
+    [RelayCommand]
+    private void CancelHidDeviceName()
+    {
+        EditingDeviceName = false;
+        _deviceToDeleteId = null;
+    }
+
+    public async Task SelectHidDeviceAsync(HidDeviceStatus device)
+    {
+        if (_ble is null) return;
+        try
+        {
+            await _ble.SelectDeviceAsync(device.DeviceId);
+            AutomaticSelection = false;
+            UpdateDeviceSummary();
+        }
+        catch (Exception ex) { SetResult("Nie udało się wybrać dongla: " + ex.Message); }
+    }
+
+    public void PrepareHidDeviceDelete(HidDeviceStatus device)
+    {
+        _deviceToDeleteId = device.DeviceId;
+        DeviceDeleteConfirmationText = $"Usunąć „{device.Name}” ({device.DeviceId}) z zapamiętanych urządzeń?";
+        ConfirmingDeviceDelete = true;
+    }
+
+    [RelayCommand]
+    private void CancelHidDeviceDelete()
+    {
+        ConfirmingDeviceDelete = false;
+        _deviceToDeleteId = null;
+    }
+
+    [RelayCommand]
+    private void ConfirmHidDeviceDelete()
+    {
+        if (_ble is null || _deviceToDeleteId is null) return;
+        try
+        {
+            _ble.RemoveDevice(_deviceToDeleteId);
+            ConfirmingDeviceDelete = false;
+            _deviceToDeleteId = null;
+            RefreshDeviceManager();
+            SetResult("Urządzenie usunięto z aplikacji. Jeśli pozostaje sparowane z Androidem, usuń je w ustawieniach Bluetooth.",
+                OperationMessageKind.Information);
+        }
+        catch (Exception ex) { SetResult("Nie udało się usunąć dongla: " + ex.Message); }
+    }
+
+    [RelayCommand]
+    private void OpenBluetoothSettings()
+    {
+        try { _ble?.OpenBluetoothSettings(); }
+        catch (Exception ex) { SetResult("Nie udało się otworzyć ustawień Bluetooth: " + ex.Message); }
+    }
+
+    private void RefreshDeviceManager()
+    {
+        if (_ble is null) return;
+        HidDevices.Clear();
+        foreach (var device in _ble.Devices) HidDevices.Add(device);
+        DiscoveredHidDevices.Clear();
+        foreach (var candidate in _ble.DiscoveredDevices) DiscoveredHidDevices.Add(candidate);
+        OnPropertyChanged(nameof(HasNoDiscoveredHidDevices));
+        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
+        AutomaticSelection = _ble.AutomaticSelection;
+        UpdateDeviceSummary();
+    }
+
+    private void UpdateDeviceSummary()
+    {
+        if (_ble is null) return;
+        var activeDeviceId = _ble.ActiveDeviceId;
+        ActiveDeviceName = string.IsNullOrEmpty(activeDeviceId) ? "Brak aktywnego dongla" : _ble.ActiveDeviceName;
+        ActiveRssiText = _ble.ActiveRssi is int rssi ? $"RSSI: {rssi} dBm" : "RSSI: —";
+        ActiveSignalStrength = _ble.ActiveRssi is int signal ? Math.Clamp(signal + 100, 0, 70) * 100 / 70 : 0;
+        DeviceRangeText = $"W zasięgu: {_ble.InRangeDeviceCount} / {_ble.Devices.Count}";
+        SelectionModeText = AutomaticSelection ? "Tryb: automatyczny" : "Tryb: ręczny";
+        if (!string.IsNullOrEmpty(activeDeviceId) &&
+            !string.Equals(activeDeviceId, _lastActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastActiveDeviceId = activeDeviceId;
+            SetResult($"Aktywny dongiel HID: {ActiveDeviceName}.", OperationMessageKind.Information);
+        }
+        OnPropertyChanged(nameof(DeviceManagerModeText));
+        OnPropertyChanged(nameof(CanType));
+        foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var action in QuickActions) action.RefreshButtonState();
+    }
+
+    private void InvalidateTypingConfirmation()
+    {
+        Confirming = false;
+        _selected = null;
+        _confirmedDeviceId = null;
+        SetResult("Połączenie lub wybór dongla uległ zmianie. Potwierdzenie wysłania unieważniono.",
+            OperationMessageKind.Warning);
     }
 
     [RelayCommand]
@@ -451,8 +696,11 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!Unlocked) { SetResult("Odblokuj sejf, aby wykonać szybką akcję.", OperationMessageKind.Warning); return; }
         if (Busy) { SetResult("Trwa inna operacja. Szybka akcja nie została uruchomiona.", OperationMessageKind.Warning); return; }
-        if (!Connected || _ble is null)
+        if (!Connected || _ble is null || !_ble.IsReady)
         { SetResult("Połącz dongiel, aby wykonać szybką akcję.", OperationMessageKind.Warning); return; }
+        var targetDeviceId = _ble.ActiveDeviceId;
+        if (string.IsNullOrEmpty(targetDeviceId))
+        { SetResult("Brak uwierzytelnionego aktywnego dongla.", OperationMessageKind.Warning); return; }
         Busy = true;
         QuickActionExecuting = true;
         SetResult("Wykonywanie szybkiej akcji...", OperationMessageKind.Information);
@@ -461,7 +709,7 @@ public partial class MainViewModel : ViewModelBase
             QuickActionRules.Validate(action.Action);
             var error = _ble.QuickActionCompatibilityError(action.Action.Steps);
             if (error is not null) { SetResult(error); return; }
-            SetTypingResult(await _ble.TypeQuickActionAsync(action.Action.Steps));
+            SetTypingResult(await _ble.TypeQuickActionForDeviceAsync(action.Action.Steps, targetDeviceId));
         }
         catch (Exception ex) { SetResult("Nie udało się wykonać szybkiej akcji: " + ex.Message); }
         finally { QuickActionExecuting = false; Busy = false; }

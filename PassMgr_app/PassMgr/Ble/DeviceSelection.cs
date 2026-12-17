@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+
+namespace PassMgr.Ble;
+
+public sealed record SavedHidDevice(string DeviceId, string BluetoothAddress, string Name);
+
+public sealed record HidDeviceSignal(string DeviceId, int Rssi, DateTimeOffset ObservedAt);
+
+public sealed record HidDeviceStatus(
+    string DeviceId,
+    string Name,
+    int? Rssi,
+    bool Available,
+    bool Active)
+{
+    public int SignalStrength => Rssi is null ? 0 : Math.Clamp(Rssi.Value + 100, 0, 70) * 100 / 70;
+    public string RssiDisplay => Rssi is int rssi ? $"{rssi} dBm" : Available ? "RSSI: —" : "Poza zasięgiem";
+    public bool CanSelect => Available && !Active;
+}
+
+public sealed record HidDeviceCandidate(string BluetoothAddress, string Name, int Rssi, DateTimeOffset LastSeen);
+
+public sealed record DeviceManagerSettings(
+    IReadOnlyList<SavedHidDevice> Devices,
+    bool AutomaticSelection,
+    string? ManualDeviceId)
+{
+    public static DeviceManagerSettings Empty { get; } =
+        new(Array.Empty<SavedHidDevice>(), true, null);
+
+    public static DeviceManagerSettings Parse(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Empty;
+        var settings = JsonSerializer.Deserialize<DeviceManagerSettings>(json)
+            ?? throw new InvalidOperationException("Nieprawidłowa konfiguracja urządzeń HID.");
+        if (settings.Devices is null || settings.ManualDeviceId is not null &&
+            !settings.Devices.Any(device =>
+                string.Equals(device.DeviceId, settings.ManualDeviceId, StringComparison.OrdinalIgnoreCase)) ||
+            settings.Devices.Any(device =>
+                device is null ||
+                device.DeviceId.Length != 12 || !device.DeviceId.All(Uri.IsHexDigit) ||
+                string.IsNullOrWhiteSpace(device.BluetoothAddress) ||
+                string.IsNullOrWhiteSpace(device.Name) || device.Name.Length > 40) ||
+            settings.Devices.Select(device => device.DeviceId).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                != settings.Devices.Count ||
+            settings.Devices.Select(device => device.BluetoothAddress)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != settings.Devices.Count)
+            throw new InvalidOperationException("Konfiguracja zawiera nieprawidłowe lub powtórzone urządzenie HID.");
+        return settings;
+    }
+
+    public string Serialize() => JsonSerializer.Serialize(this);
+
+    public DeviceManagerSettings AddAuthenticatedDevice(string deviceId, string bluetoothAddress, string name)
+    {
+        if (deviceId.Length != 12 || !deviceId.All(Uri.IsHexDigit))
+            throw new ArgumentException("Nieprawidłowy identyfikator dongla.", nameof(deviceId));
+        if (string.IsNullOrWhiteSpace(bluetoothAddress) || string.IsNullOrWhiteSpace(name) || name.Trim().Length > 40)
+            throw new ArgumentException("Brak prawidłowych danych zapamiętanego urządzenia.");
+        if (Devices.Any(device =>
+                string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(device.BluetoothAddress, bluetoothAddress, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("To urządzenie jest już zapamiętane.");
+        return this with { Devices = Devices.Append(new SavedHidDevice(deviceId, bluetoothAddress, name.Trim())).ToArray() };
+    }
+
+    public DeviceManagerSettings Rename(string deviceId, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 40)
+            throw new ArgumentException("Nazwa musi zawierać od 1 do 40 znaków.", nameof(name));
+        if (!Devices.Any(device => string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
+        return this with
+        {
+            Devices = Devices.Select(device =>
+                string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)
+                    ? device with { Name = name.Trim() } : device).ToArray()
+        };
+    }
+
+    public DeviceManagerSettings Remove(string deviceId)
+    {
+        if (!Devices.Any(device => string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
+        var remaining = Devices.Where(device =>
+            !string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var removedManualSelection = string.Equals(ManualDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+        return this with
+        {
+            Devices = remaining,
+            AutomaticSelection = remaining.Length == 0 || removedManualSelection ? true : AutomaticSelection,
+            ManualDeviceId = remaining.Length == 0 || removedManualSelection ? null : ManualDeviceId
+        };
+    }
+
+    public DeviceManagerSettings SelectManually(string deviceId)
+    {
+        if (!Devices.Any(device => string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
+        return this with { AutomaticSelection = false, ManualDeviceId = deviceId };
+    }
+
+    public DeviceManagerSettings SetAutomatic(bool enabled, string? activeDeviceId)
+    {
+        var manualId = enabled ? null : activeDeviceId ?? ManualDeviceId;
+        if (manualId is not null && !Devices.Any(device =>
+                string.Equals(device.DeviceId, manualId, StringComparison.OrdinalIgnoreCase)))
+            manualId = null;
+        return this with { AutomaticSelection = enabled, ManualDeviceId = manualId };
+    }
+}
+
+public sealed class RssiDeviceSelector
+{
+    public const int ActiveRssiIntervalMilliseconds = 1_000;
+    public const int AverageWindowSeconds = 3;
+    public const int SwitchAdvantageDbm = 10;
+    public const int MinimumAdvantageSeconds = 3;
+    public const int UnavailableAfterSeconds = 10;
+
+    private readonly Dictionary<string, DateTimeOffset> _advantageSince = new(StringComparer.OrdinalIgnoreCase);
+    private string? _challenger;
+
+    public string? Choose(
+        string? activeDeviceId,
+        IReadOnlyList<HidDeviceSignal> signals,
+        DateTimeOffset now)
+    {
+        var recent = signals
+            .Where(signal => now - signal.ObservedAt <= TimeSpan.FromSeconds(UnavailableAfterSeconds))
+            .GroupBy(signal => signal.DeviceId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => Average(group, now), StringComparer.OrdinalIgnoreCase);
+
+        if (activeDeviceId is null || !recent.TryGetValue(activeDeviceId, out var activeRssi))
+        {
+            _challenger = null;
+            _advantageSince.Clear();
+            return recent.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
+        }
+
+        var best = recent.OrderByDescending(pair => pair.Value).FirstOrDefault();
+        if (best.Key is null || string.Equals(best.Key, activeDeviceId, StringComparison.OrdinalIgnoreCase) ||
+            best.Value < activeRssi + SwitchAdvantageDbm)
+        {
+            _challenger = null;
+            _advantageSince.Clear();
+            return activeDeviceId;
+        }
+
+        if (!string.Equals(_challenger, best.Key, StringComparison.OrdinalIgnoreCase))
+        {
+            _challenger = best.Key;
+            _advantageSince.Clear();
+            _advantageSince[best.Key] = now;
+            return activeDeviceId;
+        }
+
+        if (now - _advantageSince[best.Key] < TimeSpan.FromSeconds(MinimumAdvantageSeconds))
+            return activeDeviceId;
+
+        _challenger = null;
+        _advantageSince.Clear();
+        return best.Key;
+    }
+
+    public int? AverageRssi(string deviceId, IReadOnlyList<HidDeviceSignal> signals, DateTimeOffset now)
+    {
+        var matching = signals.Where(signal =>
+            string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase) &&
+            now - signal.ObservedAt <= TimeSpan.FromSeconds(AverageWindowSeconds)).ToArray();
+        return matching.Length == 0 ? null : (int)Math.Round(matching.Average(signal => signal.Rssi));
+    }
+
+    public static DeviceManagerSettings MigrateSingleBondedDevice(
+        DeviceManagerSettings settings,
+        string deviceId,
+        string bluetoothAddress,
+        bool bonded)
+    {
+        if (!bonded || settings.Devices.Count != 0) return settings;
+        return settings.AddAuthenticatedDevice(deviceId, bluetoothAddress, "Dongiel PassMgr");
+    }
+
+    private static int Average(IEnumerable<HidDeviceSignal> signals, DateTimeOffset now) =>
+        (int)Math.Round(AverageRecent(signals, now));
+
+    private static double AverageRecent(IEnumerable<HidDeviceSignal> signals, DateTimeOffset now)
+    {
+        var samples = signals.ToArray();
+        var window = samples.Where(signal =>
+            now - signal.ObservedAt <= TimeSpan.FromSeconds(AverageWindowSeconds)).ToArray();
+        return window.Length > 0
+            ? window.Average(signal => signal.Rssi)
+            : samples.OrderByDescending(signal => signal.ObservedAt).First().Rssi;
+    }
+}

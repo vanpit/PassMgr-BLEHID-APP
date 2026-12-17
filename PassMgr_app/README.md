@@ -1,12 +1,30 @@
 # PassMgr — aplikacja startowa
 
 Prototyp Android / Avalonia dla protokołu BLE v1 z `..\PassMgr_BLE_iface\docs\protocol.md`.
-Aplikacja skanuje wyłącznie w czasie pracy na pierwszym planie, paruje dongiel
-przez systemowy dialog Bluetooth i ponawia połączenie po rozłączeniu. Android 12+
+Aplikacja skanuje wyłącznie na pierwszym planie, utrzymuje jedno aktywne
+połączenie GATT i ponawia połączenie z zapamiętanym donglem po rozłączeniu.
+Pozostałe zapamiętane dongle monitoruje przez reklamy BLE z UUID usługi PassMgr;
+automatyczny wybór korzysta z uśrednionego RSSI i histerezy. Android 12+
 wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje
 również uprawnienia lokalizacji (oraz włączonej lokalizacji). Bluetooth musi być
-włączony. Wybierany jest pierwszy wykryty dongiel z usługą PassMgr; nie używaj
-tego prototypu w otoczeniu z wieloma niezweryfikowanymi urządzeniami.
+włączony. Koło zębate w karcie dongla otwiera menedżer: skanowanie, jawne
+dodawanie/parowanie, nazwy, wybór ręczny i usuwanie. Nowe urządzenie jest
+parowane dopiero po jego wybraniu; wymagany jest fizyczny tryb parowania dongla
+i potwierdzenie systemowego dialogu Androida. Kompatybilność potwierdza
+identyfikator `deviceId` z protokołu, a nie nazwa reklamowa. Po aktualizacji
+pojedyncze, wcześniej sparowane urządzenie jest migrowane automatycznie, jeśli
+jest jedynym wykrytym kompatybilnym urządzeniem systemowym.
+Menedżer pokazuje etapy dodawania; systemowe sparowanie Bluetooth jest
+oddzielone od uwierzytelnienia i negocjacji GATT. Urządzenie już sparowane nie
+jest parowane ponownie. Podczas ręcznego dodawania automatyczne przełączanie
+zostaje wstrzymane; przejściowe błędy transportu GATT ponawiają połączenie bez
+kończenia operacji jako błąd, natomiast niezgodny `deviceId` kończy ją od razu.
+
+Lista i tryb wyboru są przechowywane lokalnie w preferencjach aplikacji;
+klucze parowania pozostają w Androidzie, a ustawienie `allowBackup=false`
+wyklucza je z backupów aplikacji. Usunięcie dongla w aplikacji nie usuwa
+systemowego powiązania Bluetooth — w razie potrzeby usuń je ręcznie w
+ustawieniach Bluetooth Androida.
 
 Górny pasek udostępnia eksport bazy (strzałka w górę), przywracanie backupu
 (strzałka w dół) i blokowanie sejfu (kłódka) jako przyciski ikonowe.
@@ -43,8 +61,9 @@ pozostaje wtedy równe `1.0`. Wyniki operacji są wyświetlane we wspólnym
 obszarze pod listą loginów: sukcesy na turkusowo, informacje na niebiesko,
 ostrzeżenia na bursztynowo, błędy na czerwono. Sukces znika po 3 sekundach;
 błąd pozostaje do następnej operacji. Nowy komunikat zastępuje poprzedni.
-Diagnostyka BLE zawiera tylko metadane żądań
-i kody odpowiedzi, bez treści tekstów, haseł ani pełnych poleceń.
+Diagnostyka BLE zawiera timestampy, stany bondingu, kody/statusy GATT oraz
+metadane żądań i odpowiedzi. Nie zapisuje adresów Bluetooth, kodów PIN,
+kluczy parowania, treści tekstów, haseł ani pełnych poleceń.
 Teksty szybkich akcji są przechowywane jako chronione pola w tej
 samej bazie KeePass. Protokół 1.2 obsługuje wiele niezależnych kroków TEXT;
 rozszerzenie 1.1 może wykonać najwyżej jeden tekst jako `customtext`, a
