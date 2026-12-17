@@ -40,6 +40,50 @@ firmware i instalowania aplikacji po polsku i angielsku. APK wymaga Androida
 produkcyjnym: aktualizacja wymaga tego samego klucza. Zmiana podpisu może
 wymagać odinstalowania aplikacji i wcześniejszego eksportu sejfu.
 
+#### Instalacja firmware na T-Dongle-S3 (Windows)
+
+Instrukcja dotyczy wyłącznie **LilyGo T-Dongle-S3 z pamięcią Flash 16 MB**.
+Pełny obraz nadpisuje obszary pamięci urządzenia i może usunąć wcześniejsze
+dane i parowania. Jeśli PassMgr jest już zainstalowany, użyj aktualizacji
+opisanej poniżej zamiast ponownego wgrywania pełnego obrazu.
+
+1. Pobierz `PassMgr-0.1-alpha.zip` z [wydania 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
+   i rozpakuj archiwum. Zawiera ono plik `firmware-full.bin`.
+2. Zainstaluj [Python 3 dla Windows](https://www.python.org/downloads/windows/).
+   Otwórz PowerShell i zainstaluj narzędzie do wgrywania:
+
+   ```powershell
+   py -m pip install esptool==4.9.0
+   ```
+
+3. Podłącz dongiel do USB. Otwórz **Menedżer urządzeń** Windows i w sekcji
+   **Porty (COM i LPT)** znajdź jego numer, np. `COM3`. Jeśli port się nie
+   pojawia albo wgrywanie nie może się połączyć, odłącz dongiel i podłącz go
+   ponownie z wciśniętym przyciskiem **BOOT**, po czym zwolnij przycisk.
+   Ponownie sprawdź numer portu.
+4. Otwórz folder z rozpakowanym plikiem `firmware-full.bin`. W pasku adresu
+   Eksploratora wpisz `powershell` i naciśnij Enter. Wpisz poniższe polecenie,
+   zastępując `COM3` znalezionym numerem portu:
+
+   ```powershell
+   py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x0 firmware-full.bin
+   ```
+
+5. Po komunikacie o powodzeniu odłącz dongiel i podłącz go ponownie bez
+   wciskania BOOT. Powinien uruchomić się ekran; numer portu może się zmienić.
+
+**Aktualizacja istniejącej instalacji:** pobierz i rozpakuj
+`PassMgr-0.1.2-alpha.zip` z [wydania 0.1.2-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1.2-alpha).
+Wykonaj kroki 2–5 powyżej, ale otwórz folder zawierający `firmware.bin`
+i w kroku 4 użyj poniższego polecenia z właściwym numerem portu:
+
+```powershell
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 firmware.bin
+```
+
+Aktualizacja nie nadpisuje NVS, gdzie zapisane są parowania BLE. Nie używaj
+`erase_flash` ani nie nadpisuj NVS; pełny obraz nie służy do aktualizacji.
+
 #### Instalacja APK przez USB (Windows)
 
 1. Pobierz i rozpakuj [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools),
@@ -113,6 +157,49 @@ and app installation instructions in Polish and English. The APK requires
 Android 7.0+ and **arm64-v8a**. It is signed with a debug key, not a production
 key: updates require the same key. Changing signatures may require
 uninstalling the app, so export the vault first.
+
+#### Install firmware on the T-Dongle-S3 (Windows)
+
+These instructions are only for the **LilyGo T-Dongle-S3 with 16 MB flash**.
+The full image overwrites areas of device memory and may remove existing data
+and pairings. If PassMgr is already installed, use the update procedure below
+instead of flashing the full image again.
+
+1. Download `PassMgr-0.1-alpha.zip` from [release 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
+   and extract it. It contains `firmware-full.bin`.
+2. Install [Python 3 for Windows](https://www.python.org/downloads/windows/).
+   Open PowerShell and install the flashing tool:
+
+   ```powershell
+   py -m pip install esptool==4.9.0
+   ```
+
+3. Plug the dongle into USB. Open Windows **Device Manager** and find its
+   port under **Ports (COM & LPT)**, for example `COM3`. If no port appears
+   or flashing cannot connect, unplug the dongle, hold **BOOT** while
+   reconnecting it, then release the button. Check the port number again.
+4. Open the folder containing the extracted `firmware-full.bin`. Type
+   `powershell` in the Explorer address bar and press Enter. Run the command
+   below, replacing `COM3` with the port number you found:
+
+   ```powershell
+   py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x0 firmware-full.bin
+   ```
+
+5. After the success message, unplug and reconnect the dongle without holding
+   BOOT. Its display should start; the port number may change.
+
+**Updating an existing installation:** download and extract
+`PassMgr-0.1.2-alpha.zip` from [release 0.1.2-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1.2-alpha).
+Follow steps 2–5 above, but open the folder containing `firmware.bin` and
+use the following command in step 4 with the correct port number:
+
+```powershell
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 firmware.bin
+```
+
+The update does not overwrite NVS, where BLE pairings are stored. Do not use
+`erase_flash` or overwrite NVS; the full image is not for updates.
 
 #### Install the APK over USB (Windows)
 
