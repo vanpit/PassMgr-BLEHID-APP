@@ -1,10 +1,11 @@
 # PassMgr BLE / USB HID protocol
 
-Protocol version **1.0** for the LilyGo T-Dongle-S3 firmware. The phone is the
-BLE central and sends commands; the dongle is the BLE peripheral and acts as a
-USB HID keyboard connected to the computer. BLE is used only for control and
-delivery of a user-approved credential entry. The firmware does not save
-credentials to flash or print them to the display or serial log.
+Protocol base version **1.0**, with the additive **1.1 extension**, for the
+LilyGo T-Dongle-S3 firmware. The phone is the BLE central and sends commands;
+the dongle is the BLE peripheral and acts as a USB HID keyboard connected to
+the computer. BLE is used only for control and delivery of a user-approved
+credential entry. The firmware does not save credentials to flash or print
+them to the display or serial log.
 
 ## Device discovery and connection
 
@@ -29,10 +30,12 @@ credentials to flash or print them to the display or serial log.
   attempt instead of deleting the stored bond. The configured bond-store limit
   remains unchanged; a full store rejects additional keys rather than evicting
   an existing bond.
-- Subscribe to `Events` after connecting. Android applications should request
-  an MTU of at least 483 (preferably 517) before sending a maximum-size command.
-  A command must fit in one GATT Write Request; long writes are rejected rather
-  than interpreted as partial commands.
+- Subscribe to `Events` after connecting. A single command write must fit in
+  both the negotiated ATT MTU minus 3 bytes and `maxCommandBytes` (480 bytes).
+  For legacy, unfragmented commands, request an MTU of at least 483 (preferably
+  517). Fragmented requests can use smaller MTUs down to the reported
+  `minFragmentMtu`; each operation's encoded size must be calculated against the
+  actual negotiated MTU.
 - `Events` notifications are sent to the connected subscriber as individual
   messages. Subscribe before sending requests if their replies are required.
 
@@ -50,11 +53,11 @@ start a stopped application.
 | Events | `31d584b3-6409-42fb-8a37-c08bbc5dc9f4` | Notify | Replies, completion, and lifecycle events |
 | Status | `31d584b4-6409-42fb-8a37-c08bbc5dc9f4` | Read, Notify | Current non-secret device state |
 
-JSON is UTF-8 on the wire, but credential text in v1 is restricted to printable
-ASCII (`0x20`–`0x7e`). The target computer must use a keyboard layout compatible
-with the USB HID US layout. A command is limited to 480 bytes; the negotiated
-ATT MTU must therefore be at least 483. Do not send secrets using Write Without
-Response.
+JSON is UTF-8 on the wire, but credential text in v1 and 1.1 is restricted to
+printable ASCII (`0x20`–`0x7e`). The target computer must use a keyboard layout
+compatible with the USB HID US layout. `maxCommandBytes` limits each GATT write
+value, not the size of a reassembled 1.1 request. Do not send secrets using
+Write Without Response.
 
 ## Request and reply envelope
 
@@ -78,7 +81,8 @@ Replies are notifications on `Events`:
 `ok` is false for rejected requests. Common error codes include
 `authentication_required`, `invalid_length`, `invalid_json`,
 `invalid_envelope`, `busy`, `invalid_sequence`, `invalid_username`,
-`invalid_password`, `unsupported_key`, and `unsupported_operation`.
+`invalid_password`, `invalid_customtext`, `invalid_delay`, `unsupported_key`,
+`unsupported_operation`, and the transfer errors described below.
 
 ## Operations
 
@@ -90,7 +94,38 @@ Replies are notifications on `Events`:
 
 Returns `code:"info"`, `deviceId`, `deviceName`, `protocolVersion`,
 `keyIntervalMs`, `maxCommandBytes`, `maxUsernameBytes`, `maxPasswordBytes`,
-and the supported `operations` list.
+and the supported `operations` list, as before. The 1.1 firmware keeps
+`protocolVersion:"1.0"` as the base-version field and adds:
+
+- `protocolExtensionVersion:"1.1"`
+- `maxSequenceActions:32`
+- `maxCustomTextBytes:256`
+- `maxDelayMs:5000`
+- `supportsFragmentation:true`
+- `maxAssembledCommandBytes:8192`
+- `minFragmentMtu:81`
+
+The legacy `maxCommandBytes:480` remains the maximum size of one GATT write
+value, including a fragment operation's JSON wrapper.
+`minFragmentMtu` is the minimum ATT MTU for a one-byte chunk and its largest
+`chunk_received` reply to fit; 483 or greater is still recommended.
+
+### `capabilities`
+
+Use this additive operation to read the full special-key list and transfer
+details while keeping `info` small enough for BLE notifications:
+
+```json
+{"v":1,"id":2,"op":"capabilities"}
+```
+
+The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.1"`,
+`typeTransferTimeoutMs:30000`, and `minFragmentMtu:81`.
+`supportedKeys` contains `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
+`PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
+`ARROW_RIGHT`, and `WIN`. `WIN` sends the left GUI key.
+`fragmentationOperations` lists `typeBegin`, `typeChunk`, and `typeCommit`.
+The numeric feature limits are reported by `info`.
 
 ### `ping` and `status`
 
@@ -138,10 +173,16 @@ notification with `code:"completed"` or an error/cancellation code.
 }
 ```
 
-`sequence` is an ordered array of 1–8 actions. A `field` action is either
-`username` or `password`; each field may occur at most once. A field included
+`sequence` is an ordered array of 1–32 actions. A `field` action is `username`,
+`password`, or `customtext`; each field may occur at most once. A field included
 in `sequence` must have a matching string property in the request. Credential
-properties not referenced by the sequence are rejected. This supports:
+properties not referenced by the sequence are rejected. The new field has the
+same printable-ASCII validation, transient RAM storage, and clearing behavior
+as `password`, with a maximum length of 256 bytes. It is never written to flash,
+logs, or the display. Any of the three fields may be used on its own or
+together with the others.
+
+The following continue to be valid 1.0 requests:
 
 ```json
 {"v":1,"id":4,"op":"type","username":"alice","sequence":[{"field":"username"}]}
@@ -151,9 +192,29 @@ properties not referenced by the sequence are rejected. This supports:
 {"v":1,"id":5,"op":"type","password":"example-secret","sequence":[{"field":"password"}]}
 ```
 
-The supported `key` names are `TAB`, `ENTER`, `ESC`, and `BACKSPACE`. Other
-keys are rejected. The username limit is 96 bytes and password limit is 256
-bytes; NUL, control characters, CR/LF, and non-ASCII text are rejected.
+The supported keys are `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
+`PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
+`ARROW_RIGHT`, and `WIN`. Unknown keys are rejected with `unsupported_key`.
+`WIN` maps to the standard USB HID left GUI key. Keys are sent using the
+existing individual press/release behavior; combinations and held modifiers
+are not supported.
+
+An additional delay is an action of its own:
+
+```json
+{"delay":1000}
+```
+
+The value must be an integer from 1 through 5000 milliseconds inclusive;
+otherwise the request is rejected with `invalid_delay`. Delay actions generate
+no HID report, do not change `keyIntervalMs`, and may be repeated. Waiting is
+non-blocking: BLE commands, cancellation, and disconnection continue to be
+serviced. The delay is additional to the configured interval: if a prior HID
+action still has key-interval time remaining, that interval elapses first,
+then the requested delay elapses.
+
+The username limit remains 96 bytes and password limit remains 256 bytes.
+NUL, control characters, CR/LF, and non-ASCII text are rejected for all fields.
 
 Each character and special key is sent as a separate USB HID action. The
 configured interval is observed between actions. Typing is scheduled without
@@ -166,6 +227,71 @@ re-sending the most recently accepted ID returns `duplicate_ignored` and does
 not type the credentials again. A new ID is required for a new intentional
 entry.
 
+### Fragmented `type` transfer
+
+Short requests continue to use one `type` GATT Write Request exactly as in
+version 1.0. If the serialized `type` JSON exceeds the per-write limit, 1.1
+clients may transfer it in parts. Only one transfer may be active. All parts
+are application-level operations written to the existing authenticated,
+encrypted `Command` characteristic using Write Request; GATT UUIDs and
+security requirements do not change.
+
+1. Serialize the complete ordinary `type` request as UTF-8 JSON, including
+   `v:1` and its non-zero `id`. Let `totalBytes` be its UTF-8 byte length.
+   `totalBytes` must be 1–8192.
+2. Begin the upload with the same request ID:
+
+   ```json
+   {"v":1,"id":42,"op":"typeBegin","totalBytes":1800}
+   ```
+
+   The reply is `upload_started`. An exact retry while this upload is active
+   returns `chunk_received` and the current `receivedBytes`; this does not
+   restart or erase the upload.
+3. Send contiguous byte ranges, starting at offset zero:
+
+   ```json
+   {"v":1,"id":42,"op":"typeChunk","offset":0,"data":"{\"v\":1,\"id\":42,..."}
+   ```
+
+   `data` is a JSON string containing the original serialized JSON bytes for
+   this range. The outer command must be serialized normally, so quotes,
+   backslashes, and other characters in `data` must be JSON-escaped. `offset`
+   and `receivedBytes` count bytes in the original UTF-8 JSON, not bytes in the
+   outer wrapper. Every `typeChunk` write must contain at least one byte and
+   use the exact next offset. Wait for the `chunk_received` event and confirm
+   its `receivedBytes` before sending the next chunk. The server rejects gaps,
+   overlaps, duplicate chunks, or ranges beyond `totalBytes` with
+   `invalid_chunk` and clears the transfer.
+4. Commit after exactly `totalBytes` have been acknowledged:
+
+   ```json
+   {"v":1,"id":42,"op":"typeCommit"}
+   ```
+
+   The firmware then parses and validates the complete ordinary `type` request.
+   It must contain `op:"type"` and the same `id` as the transfer. Only a
+   successfully validated and queued request returns `accepted`; typing starts
+   afterward. Repeating a commit for the accepted ID returns
+   `duplicate_ignored`, never a second execution.
+
+Each serialized `typeBegin`, `typeChunk`, and `typeCommit` envelope must fit in
+a single GATT Write Request: its encoded byte length must not exceed the
+smaller of 480 and the negotiated ATT MTU minus 3. Because the JSON wrapper
+escapes `data`, calculate each chunk size from the actual serialized envelope
+and negotiated MTU; do not assume that `MTU-3` bytes of original JSON fit in a
+chunk. Split at UTF-8 character boundaries. A normal GATT Write Request (not
+Write Without Response or a long write) is required for every operation.
+
+An incomplete upload expires 30000 ms after the last accepted begin/chunk and
+returns `transfer_timeout`. `cancel` aborts an upload and reports `cancelled`
+for its request ID; disconnect, malformed transfer data, invalid offset/length,
+and failed final JSON/type validation clear the assembly buffer. `typeCommit`
+before all bytes arrive returns `incomplete_transfer` and clears the upload.
+Other transfer errors include `transfer_in_progress`, `transfer_not_found`,
+and `invalid_length`. No HID action is generated until the entire request has
+passed the same validation as an unfragmented `type`.
+
 ### `cancel`
 
 ```json
@@ -174,21 +300,26 @@ entry.
 
 Requests cancellation of the active or queued typing job. The immediate reply
 uses `cancel_requested`; the original `type` request receives `cancelled` when
-active typing is stopped or a queued job is discarded.
+active typing is stopped, a queued job is discarded, or an incomplete transfer
+is aborted.
 
 ## Compatibility and extension
 
-Version 1 uses the `v` and `op` envelope so future operations can be added
-without changing the GATT UUIDs. New operations must use new `op` names and
-explicitly documented request/reply fields. Changes to existing field meaning
-or action semantics require a new protocol major version. Clients should ignore
-unknown response fields and reject unsupported major versions.
+The 1.1 extension is additive: existing operations, UUIDs, request formats,
+`v:1`, and the meaning of existing actions remain unchanged. A 1.0 client can
+continue sending the same short `type` requests without modification. New
+clients should use the existing one-write format whenever it fits and use the
+three transfer operations only for larger requests. Existing clients should
+ignore unknown response fields and continue to reject unsupported major
+versions. Changes to existing field meaning or action semantics require a new
+protocol major version.
 
 ## Security and operational notes
 
 - Do not log request payloads, credential strings, or HID text.
 - Credentials exist briefly in RAM while queued/typed and are erased from the
-  firmware's job buffers on completion, cancellation, or disconnect.
+  firmware's job and transfer buffers on completion, cancellation, timeout,
+  error, or disconnect.
 - BLE pairing must be completed from the intended Android application/device.
   Remove unknown bonds using the phone's Bluetooth settings; v1 intentionally
   has no unauthenticated remote unpair command.

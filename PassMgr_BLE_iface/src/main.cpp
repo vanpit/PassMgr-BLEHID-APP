@@ -22,7 +22,12 @@ constexpr uint8_t kBootButtonPin = 0;
 constexpr size_t kMaxCommandBytes = 480;
 constexpr size_t kMaxUsernameBytes = 96;
 constexpr size_t kMaxPasswordBytes = 256;
-constexpr size_t kMaxActions = 8;
+constexpr size_t kMaxCustomTextBytes = 256;
+constexpr size_t kMaxActions = 32;
+constexpr size_t kMaxAssembledCommandBytes = 8192;
+constexpr uint16_t kMinFragmentMtu = 81;
+constexpr uint16_t kMaxDelayMs = 5000;
+constexpr uint32_t kTypeTransferTimeoutMs = 30000;
 constexpr uint16_t kDefaultKeyIntervalMs = 50;
 constexpr uint16_t kMinKeyIntervalMs = 10;
 constexpr uint16_t kMaxKeyIntervalMs = 500;
@@ -43,12 +48,15 @@ constexpr uint32_t kLcdSleepOutSettleMs = 120;
 enum class ActionKind : uint8_t {
   Username,
   Password,
-  Key
+  CustomText,
+  Key,
+  Delay
 };
 
 struct TypeAction {
   ActionKind kind;
   uint8_t key;
+  uint16_t delayMs;
 };
 
 struct TypeJob {
@@ -57,6 +65,7 @@ struct TypeJob {
   TypeAction actions[kMaxActions];
   char username[kMaxUsernameBytes + 1];
   char password[kMaxPasswordBytes + 1];
+  char customText[kMaxCustomTextBytes + 1];
 };
 
 TFT_eSPI display;
@@ -90,6 +99,8 @@ uint8_t activeActionIndex = 0;
 size_t activeTextIndex = 0;
 uint32_t lastKeyAt = 0;
 bool hasTypedKey = false;
+bool delayActive = false;
+uint32_t delayStartedAt = 0;
 uint32_t lastTypeRequestId = 0;
 char deviceId[13]{};
 char deviceName[24]{};
@@ -100,6 +111,14 @@ int16_t lastPairingProgressWidth = -1;
 
 StaticSemaphore_t cpuMutexStorage;
 SemaphoreHandle_t cpuMutex = nullptr;
+StaticSemaphore_t typeTransferMutexStorage;
+SemaphoreHandle_t typeTransferMutex = nullptr;
+char typeTransferBuffer[kMaxAssembledCommandBytes + 1]{};
+bool typeTransferActive = false;
+uint32_t typeTransferId = 0;
+size_t typeTransferExpectedBytes = 0;
+size_t typeTransferReceivedBytes = 0;
+uint32_t typeTransferLastActivityMs = 0;
 std::atomic<bool> cpuCommandRequest{false};
 std::atomic<bool> cpuCommandInProgress{false};
 bool cpuIdleDisabled = false;
@@ -202,6 +221,18 @@ void clearPayload(std::string& payload) {
   for (size_t i = 0; i < payload.size(); ++i) {
     bytes[i] = 0;
   }
+}
+
+void clearTypeTransferLocked() {
+  volatile char* bytes = typeTransferBuffer;
+  for (size_t i = 0; i <= typeTransferReceivedBytes; ++i) {
+    bytes[i] = 0;
+  }
+  typeTransferActive = false;
+  typeTransferId = 0;
+  typeTransferExpectedBytes = 0;
+  typeTransferReceivedBytes = 0;
+  typeTransferLastActivityMs = 0;
 }
 
 bool queueTypeJob(const TypeJob& job) {
@@ -579,8 +610,9 @@ bool copyAsciiText(JsonVariantConst value, char* destination, size_t capacity) {
   if (!value.is<const char*>()) {
     return false;
   }
-  const char* source = value.as<const char*>();
-  const size_t length = strlen(source);
+  const JsonString text = value.as<JsonString>();
+  const char* source = text.c_str();
+  const size_t length = text.size();
   if (length >= capacity) {
     return false;
   }
@@ -603,6 +635,26 @@ bool parseKey(const char* name, uint8_t& key) {
     key = KEY_ESC;
   } else if (strcmp(name, "BACKSPACE") == 0) {
     key = KEY_BACKSPACE;
+  } else if (strcmp(name, "SPACE") == 0) {
+    key = ' ';
+  } else if (strcmp(name, "PAGE_UP") == 0) {
+    key = KEY_PAGE_UP;
+  } else if (strcmp(name, "PAGE_DOWN") == 0) {
+    key = KEY_PAGE_DOWN;
+  } else if (strcmp(name, "HOME") == 0) {
+    key = KEY_HOME;
+  } else if (strcmp(name, "END") == 0) {
+    key = KEY_END;
+  } else if (strcmp(name, "ARROW_UP") == 0) {
+    key = KEY_UP_ARROW;
+  } else if (strcmp(name, "ARROW_DOWN") == 0) {
+    key = KEY_DOWN_ARROW;
+  } else if (strcmp(name, "ARROW_LEFT") == 0) {
+    key = KEY_LEFT_ARROW;
+  } else if (strcmp(name, "ARROW_RIGHT") == 0) {
+    key = KEY_RIGHT_ARROW;
+  } else if (strcmp(name, "WIN") == 0) {
+    key = KEY_LEFT_GUI;
   } else {
     return false;
   }
@@ -620,6 +672,7 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
 
   bool needsUsername = false;
   bool needsPassword = false;
+  bool needsCustomText = false;
   for (JsonVariantConst item : sequence) {
     if (!item.is<JsonObjectConst>() || item.as<JsonObjectConst>().size() != 1 ||
         job.actionCount >= kMaxActions) {
@@ -632,10 +685,13 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
       const char* field = object["field"].as<const char*>();
       if (strcmp(field, "username") == 0 && !needsUsername) {
         needsUsername = true;
-        job.actions[job.actionCount++] = {ActionKind::Username, 0};
+        job.actions[job.actionCount++] = {ActionKind::Username, 0, 0};
       } else if (strcmp(field, "password") == 0 && !needsPassword) {
         needsPassword = true;
-        job.actions[job.actionCount++] = {ActionKind::Password, 0};
+        job.actions[job.actionCount++] = {ActionKind::Password, 0, 0};
+      } else if (strcmp(field, "customtext") == 0 && !needsCustomText) {
+        needsCustomText = true;
+        job.actions[job.actionCount++] = {ActionKind::CustomText, 0, 0};
       } else {
         errorCode = "invalid_field";
         return false;
@@ -646,7 +702,19 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
         errorCode = "unsupported_key";
         return false;
       }
-      job.actions[job.actionCount++] = {ActionKind::Key, key};
+      job.actions[job.actionCount++] = {ActionKind::Key, key, 0};
+    } else if (!object["delay"].isUnbound()) {
+      JsonVariantConst delayValue = object["delay"];
+      if (!delayValue.is<uint16_t>()) {
+        errorCode = "invalid_delay";
+        return false;
+      }
+      const uint16_t delayMs = delayValue.as<uint16_t>();
+      if (delayMs == 0 || delayMs > kMaxDelayMs) {
+        errorCode = "invalid_delay";
+        return false;
+      }
+      job.actions[job.actionCount++] = {ActionKind::Delay, 0, delayMs};
     } else {
       errorCode = "invalid_sequence";
       return false;
@@ -661,8 +729,14 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
     errorCode = "invalid_password";
     return false;
   }
+  if (needsCustomText &&
+      !copyAsciiText(request["customtext"], job.customText, sizeof(job.customText))) {
+    errorCode = "invalid_customtext";
+    return false;
+  }
   if ((!needsUsername && !request["username"].isUnbound()) ||
-      (!needsPassword && !request["password"].isUnbound())) {
+      (!needsPassword && !request["password"].isUnbound()) ||
+      (!needsCustomText && !request["customtext"].isUnbound())) {
     errorCode = "unused_credential";
     return false;
   }
@@ -678,10 +752,17 @@ void sendInfo(uint32_t requestId) {
   response["deviceId"] = deviceId;
   response["deviceName"] = deviceName;
   response["protocolVersion"] = "1.0";
+  response["protocolExtensionVersion"] = "1.1";
   response["keyIntervalMs"] = keyIntervalMs.load();
   response["maxCommandBytes"] = kMaxCommandBytes;
   response["maxUsernameBytes"] = kMaxUsernameBytes;
   response["maxPasswordBytes"] = kMaxPasswordBytes;
+  response["maxSequenceActions"] = kMaxActions;
+  response["maxCustomTextBytes"] = kMaxCustomTextBytes;
+  response["maxDelayMs"] = kMaxDelayMs;
+  response["supportsFragmentation"] = true;
+  response["maxAssembledCommandBytes"] = kMaxAssembledCommandBytes;
+  response["minFragmentMtu"] = kMinFragmentMtu;
   JsonArray operations = response["operations"].to<JsonArray>();
   operations.add("info");
   operations.add("ping");
@@ -689,7 +770,261 @@ void sendInfo(uint32_t requestId) {
   operations.add("setConfig");
   operations.add("type");
   operations.add("cancel");
+  operations.add("capabilities");
   sendJson(response);
+}
+
+void sendCapabilities(uint32_t requestId) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "capabilities";
+  response["protocolExtensionVersion"] = "1.1";
+  response["typeTransferTimeoutMs"] = kTypeTransferTimeoutMs;
+  response["minFragmentMtu"] = kMinFragmentMtu;
+  JsonArray transferOperations = response["fragmentationOperations"].to<JsonArray>();
+  transferOperations.add("typeBegin");
+  transferOperations.add("typeChunk");
+  transferOperations.add("typeCommit");
+  JsonArray keys = response["supportedKeys"].to<JsonArray>();
+  keys.add("TAB");
+  keys.add("ENTER");
+  keys.add("ESC");
+  keys.add("BACKSPACE");
+  keys.add("SPACE");
+  keys.add("PAGE_UP");
+  keys.add("PAGE_DOWN");
+  keys.add("HOME");
+  keys.add("END");
+  keys.add("ARROW_UP");
+  keys.add("ARROW_DOWN");
+  keys.add("ARROW_LEFT");
+  keys.add("ARROW_RIGHT");
+  keys.add("WIN");
+  sendJson(response);
+}
+
+bool typeTransferInProgress() {
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  const bool inProgress = typeTransferActive;
+  xSemaphoreGive(typeTransferMutex);
+  return inProgress;
+}
+
+void handleTypeRequest(JsonDocument& request, uint32_t requestId) {
+  if (requestId == lastTypeRequestId) {
+    sendResponse(requestId, true, "duplicate_ignored");
+    return;
+  }
+  if (abortTyping.load() || typing.load() || hasPendingTypeJob() || typeTransferInProgress()) {
+    sendResponse(requestId, false, "busy");
+    return;
+  }
+
+  TypeJob job{};
+  const char* errorCode = "invalid_type_request";
+  if (!parseTypeJob(request, requestId, job, errorCode)) {
+    sendResponse(requestId, false, errorCode);
+  } else if (!queueTypeJob(job)) {
+    sendResponse(requestId, false, "busy");
+  } else {
+    lastTypeRequestId = requestId;
+    sendResponse(requestId, true, "accepted");
+  }
+  clearJob(job);
+}
+
+void sendChunkAccepted(uint32_t requestId, size_t receivedBytes) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "chunk_received";
+  response["receivedBytes"] = receivedBytes;
+  sendJson(response);
+}
+
+void beginTypeTransfer(uint32_t requestId, JsonVariantConst totalBytesValue) {
+  if (requestId == lastTypeRequestId) {
+    sendResponse(requestId, true, "duplicate_ignored");
+    return;
+  }
+  if (!totalBytesValue.is<uint32_t>()) {
+    sendResponse(requestId, false, "invalid_length");
+    return;
+  }
+  const uint32_t totalBytes = totalBytesValue.as<uint32_t>();
+  if (totalBytes == 0 || totalBytes > kMaxAssembledCommandBytes) {
+    sendResponse(requestId, false, "invalid_length");
+    return;
+  }
+  if (abortTyping.load() || typing.load() || hasPendingTypeJob()) {
+    sendResponse(requestId, false, "busy");
+    return;
+  }
+
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  if (typeTransferActive) {
+    if (typeTransferId == requestId && typeTransferExpectedBytes == totalBytes) {
+      const size_t receivedBytes = typeTransferReceivedBytes;
+      typeTransferLastActivityMs = millis();
+      xSemaphoreGive(typeTransferMutex);
+      sendChunkAccepted(requestId, receivedBytes);
+    } else {
+      xSemaphoreGive(typeTransferMutex);
+      sendResponse(requestId, false, "transfer_in_progress");
+    }
+    return;
+  }
+
+  typeTransferActive = true;
+  typeTransferId = requestId;
+  typeTransferExpectedBytes = totalBytes;
+  typeTransferReceivedBytes = 0;
+  typeTransferLastActivityMs = millis();
+  typeTransferBuffer[0] = '\0';
+  xSemaphoreGive(typeTransferMutex);
+  sendResponse(requestId, true, "upload_started");
+}
+
+void appendTypeTransferChunk(uint32_t requestId, JsonVariantConst offsetValue,
+                             JsonVariantConst dataValue) {
+  JsonString chunk = dataValue.as<JsonString>();
+  if (!offsetValue.is<uint32_t>() || chunk.isNull() || chunk.size() == 0) {
+    xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+    if (typeTransferActive && typeTransferId == requestId) {
+      clearTypeTransferLocked();
+    }
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "invalid_chunk");
+    return;
+  }
+
+  const uint32_t offset = offsetValue.as<uint32_t>();
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  if (!typeTransferActive || typeTransferId != requestId) {
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "transfer_not_found");
+    return;
+  }
+  if (offset != typeTransferReceivedBytes ||
+      chunk.size() > typeTransferExpectedBytes - typeTransferReceivedBytes) {
+    clearTypeTransferLocked();
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "invalid_chunk");
+    return;
+  }
+  if (memchr(chunk.c_str(), '\0', chunk.size()) != nullptr) {
+    clearTypeTransferLocked();
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "invalid_chunk");
+    return;
+  }
+
+  memcpy(typeTransferBuffer + typeTransferReceivedBytes, chunk.c_str(), chunk.size());
+  typeTransferReceivedBytes += chunk.size();
+  typeTransferBuffer[typeTransferReceivedBytes] = '\0';
+  typeTransferLastActivityMs = millis();
+  const size_t receivedBytes = typeTransferReceivedBytes;
+  xSemaphoreGive(typeTransferMutex);
+  sendChunkAccepted(requestId, receivedBytes);
+}
+
+void commitTypeTransfer(uint32_t requestId) {
+  if (requestId == lastTypeRequestId) {
+    sendResponse(requestId, true, "duplicate_ignored");
+    return;
+  }
+
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  if (!typeTransferActive || typeTransferId != requestId) {
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "transfer_not_found");
+    return;
+  }
+  if (typeTransferReceivedBytes != typeTransferExpectedBytes) {
+    clearTypeTransferLocked();
+    xSemaphoreGive(typeTransferMutex);
+    sendResponse(requestId, false, "incomplete_transfer");
+    return;
+  }
+
+  JsonDocument request;
+  const DeserializationError parseError =
+      deserializeJson(request, typeTransferBuffer, typeTransferReceivedBytes);
+  const char* errorCode = nullptr;
+  TypeJob job{};
+  bool accepted = false;
+  if (parseError) {
+    errorCode = "invalid_json";
+  } else {
+    JsonVariantConst version = request["v"];
+    JsonVariantConst idValue = request["id"];
+    JsonVariantConst operationValue = request["op"];
+    if (!version.is<uint8_t>() || version.as<uint8_t>() != 1 ||
+        !idValue.is<uint32_t>() || idValue.as<uint32_t>() != requestId ||
+        !operationValue.is<const char*>() ||
+        strcmp(operationValue.as<const char*>(), "type") != 0) {
+      errorCode = "invalid_envelope";
+    } else if (abortTyping.load() || typing.load() || hasPendingTypeJob()) {
+      errorCode = "busy";
+    } else {
+      errorCode = "invalid_type_request";
+      if (parseTypeJob(request, requestId, job, errorCode)) {
+        if (queueTypeJob(job)) {
+          lastTypeRequestId = requestId;
+          accepted = true;
+        } else {
+          errorCode = "busy";
+        }
+      }
+    }
+  }
+  clearJob(job);
+  clearTypeTransferLocked();
+  xSemaphoreGive(typeTransferMutex);
+
+  if (accepted) {
+    sendResponse(requestId, true, "accepted");
+  } else {
+    sendResponse(requestId, false, errorCode);
+  }
+}
+
+void cancelTypeTransfer() {
+  uint32_t cancelledRequestId = 0;
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  if (typeTransferActive) {
+    cancelledRequestId = typeTransferId;
+    clearTypeTransferLocked();
+  }
+  xSemaphoreGive(typeTransferMutex);
+  if (cancelledRequestId != 0) {
+    sendResponse(cancelledRequestId, false, "cancelled");
+  }
+}
+
+void clearTypeTransferOnDisconnect() {
+  xSemaphoreTake(typeTransferMutex, portMAX_DELAY);
+  clearTypeTransferLocked();
+  xSemaphoreGive(typeTransferMutex);
+}
+
+void serviceTypeTransferTimeout() {
+  if (xSemaphoreTake(typeTransferMutex, 0) != pdTRUE) {
+    return;
+  }
+  uint32_t expiredRequestId = 0;
+  if (typeTransferActive &&
+      millis() - typeTransferLastActivityMs >= kTypeTransferTimeoutMs) {
+    expiredRequestId = typeTransferId;
+    clearTypeTransferLocked();
+  }
+  xSemaphoreGive(typeTransferMutex);
+  if (expiredRequestId != 0 && connected.load() && authenticated.load()) {
+    sendResponse(expiredRequestId, false, "transfer_timeout");
+  }
 }
 
 class ServerCallbacks final : public NimBLEServerCallbacks {
@@ -724,6 +1059,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     connectionHandle.store(UINT16_MAX);
     abortTyping.store(true);
     cancelRequested.store(false);
+    clearTypeTransferOnDisconnect();
     lastTypeRequestId = 0;
     sendStatusEvent();
     NimBLEDevice::startAdvertising();
@@ -767,7 +1103,11 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
     }
 
     std::string payload = characteristic->getValue();
-    if (payload.empty() || payload.size() > kMaxCommandBytes) {
+    const uint16_t mtu = info.getMTU();
+    const size_t maxWriteBytes = mtu > 3 ? mtu - 3 : 0;
+    if (payload.empty() || payload.size() > kMaxCommandBytes ||
+        payload.size() > maxWriteBytes) {
+      cancelTypeTransfer();
       sendResponse(0, false, "invalid_length");
       clearPayload(payload);
       return;
@@ -776,6 +1116,7 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
     JsonDocument request;
     const DeserializationError parseError = deserializeJson(request, &payload[0], payload.size());
     if (parseError) {
+      cancelTypeTransfer();
       sendResponse(0, false, "invalid_json");
       clearPayload(payload);
       return;
@@ -787,6 +1128,7 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
     if (!version.is<uint8_t>() || version.as<uint8_t>() != 1 ||
         !idValue.is<uint32_t>() || idValue.as<uint32_t>() == 0 ||
         !operationValue.is<const char*>()) {
+      cancelTypeTransfer();
       sendResponse(0, false, "invalid_envelope");
       clearPayload(payload);
       return;
@@ -797,6 +1139,8 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
 
     if (strcmp(operation, "info") == 0) {
       sendInfo(requestId);
+    } else if (strcmp(operation, "capabilities") == 0) {
+      sendCapabilities(requestId);
     } else if (strcmp(operation, "ping") == 0) {
       sendResponse(requestId, true, "pong");
     } else if (strcmp(operation, "status") == 0) {
@@ -816,27 +1160,17 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
         }
       }
     } else if (strcmp(operation, "cancel") == 0) {
+      cancelTypeTransfer();
       cancelRequested.store(true);
       sendResponse(requestId, true, "cancel_requested");
     } else if (strcmp(operation, "type") == 0) {
-      if (requestId == lastTypeRequestId) {
-        sendResponse(requestId, true, "duplicate_ignored");
-      } else if (abortTyping.load() || typing.load() || hasPendingTypeJob()) {
-        sendResponse(requestId, false, "busy");
-      } else {
-        TypeJob job{};
-        const char* errorCode = "invalid_type_request";
-        if (!parseTypeJob(request, requestId, job, errorCode)) {
-          sendResponse(requestId, false, errorCode);
-        } else if (!queueTypeJob(job)) {
-          clearJob(job);
-          sendResponse(requestId, false, "busy");
-        } else {
-          lastTypeRequestId = requestId;
-          sendResponse(requestId, true, "accepted");
-        }
-        clearJob(job);
-      }
+      handleTypeRequest(request, requestId);
+    } else if (strcmp(operation, "typeBegin") == 0) {
+      beginTypeTransfer(requestId, request["totalBytes"]);
+    } else if (strcmp(operation, "typeChunk") == 0) {
+      appendTypeTransferChunk(requestId, request["offset"], request["data"]);
+    } else if (strcmp(operation, "typeCommit") == 0) {
+      commitTypeTransfer(requestId);
     } else {
       sendResponse(requestId, false, "unsupported_operation");
     }
@@ -862,6 +1196,7 @@ void finishTyping(bool success, const char* resultCode) {
   activeActionIndex = 0;
   activeTextIndex = 0;
   hasTypedKey = false;
+  delayActive = false;
   typing.store(false);
   cancelRequested.store(false);
 
@@ -885,6 +1220,7 @@ void startNextJob() {
     activeActionIndex = 0;
     activeTextIndex = 0;
     hasTypedKey = false;
+    delayActive = false;
     typing.store(true);
   }
   portEXIT_CRITICAL(&jobMux);
@@ -928,6 +1264,23 @@ void processTyping() {
 
   while (activeActionIndex < activeJob.actionCount) {
     const TypeAction action = activeJob.actions[activeActionIndex];
+    if (action.kind == ActionKind::Delay) {
+      if (!delayActive) {
+        if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
+          return;
+        }
+        delayActive = true;
+        delayStartedAt = millis();
+        return;
+      }
+      if (millis() - delayStartedAt < action.delayMs) {
+        return;
+      }
+      delayActive = false;
+      ++activeActionIndex;
+      continue;
+    }
+
     if (action.kind == ActionKind::Key) {
       if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
         return;
@@ -939,7 +1292,10 @@ void processTyping() {
       continue;
     }
 
-    const char* text = action.kind == ActionKind::Username ? activeJob.username : activeJob.password;
+    const char* text = action.kind == ActionKind::Username
+                           ? activeJob.username
+                           : action.kind == ActionKind::Password ? activeJob.password
+                                                                 : activeJob.customText;
     const size_t textLength = strlen(text);
     if (activeTextIndex >= textLength) {
       activeTextIndex = 0;
@@ -1098,6 +1454,11 @@ void setup() {
     Serial.println("PassMgr CPU: mutex initialization failed");
     abort();
   }
+  typeTransferMutex = xSemaphoreCreateMutexStatic(&typeTransferMutexStorage);
+  if (typeTransferMutex == nullptr) {
+    Serial.println("PassMgr transfer: mutex initialization failed");
+    abort();
+  }
   if (!ensureActiveCpu()) {
     Serial.println("PassMgr CPU: startup at full frequency failed");
   }
@@ -1122,6 +1483,7 @@ void setup() {
 
 void loop() {
   serviceCpuCommandRequest();
+  serviceTypeTransferTimeout();
   if (connected.load() && !cpuActiveFailed &&
       getCpuFrequencyMhz() != kCpuActiveMhz) {
     ensureActiveCpu();
