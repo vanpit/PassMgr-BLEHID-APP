@@ -40,6 +40,28 @@ firmware i instalowania aplikacji po polsku i angielsku. APK wymaga Androida
 produkcyjnym: aktualizacja wymaga tego samego klucza. Zmiana podpisu może
 wymagać odinstalowania aplikacji i wcześniejszego eksportu sejfu.
 
+#### Instalacja APK przez USB (Windows)
+
+1. Pobierz i rozpakuj [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools),
+   np. do `C:\platform-tools`. Rozpakuj także archiwum wydania.
+2. Na telefonie otwórz **Ustawienia > Informacje o telefonie** i naciśnij
+   siedem razy **Numer kompilacji**, podając kod blokady, jeśli jest wymagany.
+   Nazwy i położenie opcji mogą się różnić zależnie od producenta.
+3. W ustawieniach otwórz **Opcje programisty** i włącz **Debugowanie USB**.
+   Podłącz odblokowany telefon przez USB i zaakceptuj autoryzację debugowania.
+4. W PowerShell, w katalogu rozpakowanego wydania, sprawdź połączenie
+   i zainstaluj podpisany APK, dostosowując ścieżkę i nazwę pliku:
+
+   ```powershell
+   & "C:\platform-tools\adb.exe" devices
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.1-alpha-arm64.apk
+   ```
+
+   Telefon musi mieć status `device`, a nie `unauthorized` lub `offline`.
+   Przy kilku urządzeniach dodaj `-s NUMER` przed `install`, używając numeru
+   z `adb devices`. Po instalacji można wyłączyć debugowanie USB. Jeśli podpis
+   nie pasuje, nie odinstalowuj aplikacji bez wcześniejszego eksportu sejfu.
+
 ### Struktura i budowanie
 
 - [PassMgr_app](./PassMgr_app/) — aplikacja Avalonia/Android, współdzielony
@@ -91,6 +113,28 @@ and app installation instructions in Polish and English. The APK requires
 Android 7.0+ and **arm64-v8a**. It is signed with a debug key, not a production
 key: updates require the same key. Changing signatures may require
 uninstalling the app, so export the vault first.
+
+#### Install the APK over USB (Windows)
+
+1. Download and extract [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools),
+   for example to `C:\platform-tools`. Extract the release archive as well.
+2. On the phone, open **Settings > About phone** and tap **Build number**
+   seven times, entering the screen lock if requested. Menu names and
+   locations vary by manufacturer.
+3. Open **Developer options** in Settings and enable **USB debugging**.
+   Connect the unlocked phone by USB and accept the debugging authorization.
+4. In PowerShell, from the extracted release directory, check the connection
+   and install the signed APK, adjusting the path and filename:
+
+   ```powershell
+   & "C:\platform-tools\adb.exe" devices
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.1-alpha-arm64.apk
+   ```
+
+   The phone must appear as `device`, not `unauthorized` or `offline`. If
+   several devices are listed, add `-s SERIAL` before `install`, using the
+   serial from `adb devices`. USB debugging can be disabled afterwards. If
+   the signature does not match, export the vault before uninstalling.
 
 ### Structure and building
 
