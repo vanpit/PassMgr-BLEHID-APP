@@ -1,0 +1,55 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = (ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
+JSON_INCLUDE = ROOT / ".pio" / "libdeps" / "t-dongle-s3" / "ArduinoJson" / "src"
+
+
+def section(start, end):
+    return SOURCE[SOURCE.index(start) : SOURCE.index(end)]
+
+
+def main():
+    if not JSON_INCLUDE.is_dir():
+        raise SystemExit("ArduinoJson dependency is missing; build the firmware first.")
+    generated = "\n".join(
+        [
+            section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
+            section("enum class ActionKind", "TFT_eSPI display;"),
+            '#include "test_stubs.h"',
+            section("void wipeMemory(", "void clearPayload("),
+            section("void clearTypeTransferLocked(", "bool queueTypeJob("),
+            section("bool queueTypeJob(", "void sendJson("),
+            section("bool copyAsciiText(", "void sendInfo("),
+            section("void sendInfo(", "bool typeTransferInProgress("),
+            section("bool typeTransferInProgress(", "class ServerCallbacks"),
+            section("void finishTyping(", "void initializeDisplay("),
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="passmgr-host-tests-") as directory:
+        temp = Path(directory)
+        (temp / "firmware_extracted.h").write_text(generated, encoding="utf-8")
+        command = [
+            "cl",
+            "/nologo",
+            "/EHsc",
+            "/std:c++17",
+            "/W4",
+            "/D_CRT_SECURE_NO_WARNINGS",
+            f"/I{JSON_INCLUDE}",
+            f"/I{temp}",
+            f"/I{Path(__file__).parent}",
+            str(Path(__file__).with_name("test_protocol.cpp")),
+            f"/Fe:{temp / 'test_protocol.exe'}",
+            f"/Fo:{temp / 'test_protocol.obj'}",
+        ]
+        subprocess.run(command, cwd=temp, check=True)
+        subprocess.run([str(temp / "test_protocol.exe")], cwd=temp, check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -7,6 +7,8 @@
 #include <esp_random.h>
 
 #include <atomic>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -23,6 +25,7 @@ constexpr size_t kMaxCommandBytes = 480;
 constexpr size_t kMaxUsernameBytes = 96;
 constexpr size_t kMaxPasswordBytes = 256;
 constexpr size_t kMaxCustomTextBytes = 256;
+constexpr size_t kMaxInlineTextBytes = 256;
 constexpr size_t kMaxActions = 32;
 constexpr size_t kMaxAssembledCommandBytes = 8192;
 constexpr uint16_t kMinFragmentMtu = 81;
@@ -50,13 +53,17 @@ enum class ActionKind : uint8_t {
   Password,
   CustomText,
   Key,
-  Delay
+  Delay,
+  Shortcut,
+  Text
 };
 
 struct TypeAction {
   ActionKind kind;
   uint8_t key;
   uint16_t delayMs;
+  uint16_t textOffset;
+  uint8_t modifiers;
 };
 
 struct TypeJob {
@@ -66,10 +73,13 @@ struct TypeJob {
   char username[kMaxUsernameBytes + 1];
   char password[kMaxPasswordBytes + 1];
   char customText[kMaxCustomTextBytes + 1];
+  char* inlineText;
+  size_t inlineTextBytes;
 };
 
 TFT_eSPI display;
 USBHIDKeyboard keyboard;
+USBHID shortcutHid;
 NimBLEServer* bleServer = nullptr;
 NimBLECharacteristic* commandCharacteristic = nullptr;
 NimBLECharacteristic* eventCharacteristic = nullptr;
@@ -209,12 +219,70 @@ class CommandCpuGuard {
   bool locked_ = false;
 };
 
-void clearJob(TypeJob& job) {
-  volatile uint8_t* bytes = reinterpret_cast<volatile uint8_t*>(&job);
-  for (size_t i = 0; i < sizeof(job); ++i) {
+void wipeMemory(void* data, size_t length) {
+  volatile uint8_t* bytes = static_cast<volatile uint8_t*>(data);
+  for (size_t i = 0; i < length; ++i) {
     bytes[i] = 0;
   }
 }
+
+void clearInlineText(char* text, size_t length) {
+  if (text != nullptr) {
+    wipeMemory(text, length);
+    free(text);
+  }
+}
+
+void clearJob(TypeJob& job) {
+  clearInlineText(job.inlineText, job.inlineTextBytes);
+  wipeMemory(&job, sizeof(job));
+}
+
+class SecureJsonAllocator final : public ArduinoJson::Allocator {
+  struct alignas(max_align_t) Block {
+    size_t size;
+  };
+
+ public:
+  void* allocate(size_t size) override {
+    if (size > SIZE_MAX - sizeof(Block)) {
+      return nullptr;
+    }
+    Block* block = static_cast<Block*>(malloc(sizeof(Block) + size));
+    if (block == nullptr) {
+      return nullptr;
+    }
+    block->size = size;
+    return block + 1;
+  }
+
+  void deallocate(void* pointer) override {
+    if (pointer == nullptr) {
+      return;
+    }
+    Block* block = static_cast<Block*>(pointer) - 1;
+    wipeMemory(pointer, block->size);
+    free(block);
+  }
+
+  void* reallocate(void* pointer, size_t size) override {
+    if (pointer == nullptr) {
+      return allocate(size);
+    }
+    if (size == 0) {
+      deallocate(pointer);
+      return nullptr;
+    }
+    Block* oldBlock = static_cast<Block*>(pointer) - 1;
+    void* replacement = allocate(size);
+    if (replacement == nullptr) {
+      return nullptr;
+    }
+    memcpy(replacement, pointer, size < oldBlock->size ? size : oldBlock->size);
+    deallocate(pointer);
+    return replacement;
+  }
+};
 
 void clearPayload(std::string& payload) {
   volatile char* bytes = payload.empty() ? nullptr : &payload[0];
@@ -235,11 +303,13 @@ void clearTypeTransferLocked() {
   typeTransferLastActivityMs = 0;
 }
 
-bool queueTypeJob(const TypeJob& job) {
+bool queueTypeJob(TypeJob& job) {
   bool queued = false;
   portENTER_CRITICAL(&jobMux);
   if (!hasPendingJob && !typing.load()) {
     memcpy(&pendingJob, &job, sizeof(pendingJob));
+    job.inlineText = nullptr;
+    job.inlineTextBytes = 0;
     hasPendingJob = true;
     queued = true;
   }
@@ -248,21 +318,31 @@ bool queueTypeJob(const TypeJob& job) {
 }
 
 void clearPendingJob() {
+  char* text = nullptr;
+  size_t textBytes = 0;
   portENTER_CRITICAL(&jobMux);
-  clearJob(pendingJob);
+  text = pendingJob.inlineText;
+  textBytes = pendingJob.inlineTextBytes;
+  wipeMemory(&pendingJob, sizeof(pendingJob));
   hasPendingJob = false;
   portEXIT_CRITICAL(&jobMux);
+  clearInlineText(text, textBytes);
 }
 
 uint32_t cancelPendingJob() {
   uint32_t requestId = 0;
+  char* text = nullptr;
+  size_t textBytes = 0;
   portENTER_CRITICAL(&jobMux);
   if (hasPendingJob) {
     requestId = pendingJob.requestId;
-    clearJob(pendingJob);
+    text = pendingJob.inlineText;
+    textBytes = pendingJob.inlineTextBytes;
+    wipeMemory(&pendingJob, sizeof(pendingJob));
     hasPendingJob = false;
   }
   portEXIT_CRITICAL(&jobMux);
+  clearInlineText(text, textBytes);
   return requestId;
 }
 
@@ -627,7 +707,17 @@ bool copyAsciiText(JsonVariantConst value, char* destination, size_t capacity) {
 }
 
 bool parseKey(const char* name, uint8_t& key) {
-  if (strcmp(name, "TAB") == 0) {
+  if (name[0] >= 'A' && name[0] <= 'Z' && name[1] == '\0') {
+    key = name[0] - 'A' + 'a';
+  } else if (name[0] >= '0' && name[0] <= '9' && name[1] == '\0') {
+    key = name[0];
+  } else if (name[0] == 'F' && name[1] >= '1' && name[1] <= '9' &&
+             name[2] == '\0') {
+    key = KEY_F1 + (name[1] - '1');
+  } else if (name[0] == 'F' && name[1] == '1' &&
+             name[2] >= '0' && name[2] <= '2' && name[3] == '\0') {
+    key = KEY_F10 + (name[2] - '0');
+  } else if (strcmp(name, "TAB") == 0) {
     key = KEY_TAB;
   } else if (strcmp(name, "ENTER") == 0) {
     key = KEY_RETURN;
@@ -655,9 +745,55 @@ bool parseKey(const char* name, uint8_t& key) {
     key = KEY_RIGHT_ARROW;
   } else if (strcmp(name, "WIN") == 0) {
     key = KEY_LEFT_GUI;
+  } else if (strcmp(name, "DELETE") == 0) {
+    key = KEY_DELETE;
+  } else if (strcmp(name, "INSERT") == 0) {
+    key = KEY_INSERT;
   } else {
     return false;
   }
+  return true;
+}
+
+bool parseShortcut(JsonVariantConst value, TypeAction& action, const char*& errorCode) {
+  JsonObjectConst shortcut = value.as<JsonObjectConst>();
+  JsonArrayConst modifiers = shortcut["modifiers"].as<JsonArrayConst>();
+  if (shortcut.isNull() || shortcut.size() != 2 || modifiers.isNull() ||
+      modifiers.size() == 0 || modifiers.size() > 4 ||
+      !shortcut["key"].is<const char*>()) {
+    errorCode = "invalid_shortcut";
+    return false;
+  }
+  const JsonString keyName = shortcut["key"].as<JsonString>();
+  if (strlen(keyName.c_str()) != keyName.size() || !parseKey(keyName.c_str(), action.key)) {
+    errorCode = "unsupported_key";
+    return false;
+  }
+  uint8_t mask = 0;
+  for (JsonVariantConst modifier : modifiers) {
+    if (!modifier.is<const char*>()) {
+      errorCode = "invalid_shortcut";
+      return false;
+    }
+    const JsonString name = modifier.as<JsonString>();
+    uint8_t bit = 0;
+    if (name == JsonString("CTRL")) {
+      bit = 0x01;
+    } else if (name == JsonString("SHIFT")) {
+      bit = 0x02;
+    } else if (name == JsonString("ALT")) {
+      bit = 0x04;
+    } else if (name == JsonString("WIN")) {
+      bit = 0x08;
+    }
+    if (bit == 0 || (mask & bit) != 0) {
+      errorCode = "invalid_shortcut";
+      return false;
+    }
+    mask |= bit;
+  }
+  action.kind = ActionKind::Shortcut;
+  action.modifiers = mask;
   return true;
 }
 
@@ -673,6 +809,7 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
   bool needsUsername = false;
   bool needsPassword = false;
   bool needsCustomText = false;
+  size_t inlineTextBytes = 0;
   for (JsonVariantConst item : sequence) {
     if (!item.is<JsonObjectConst>() || item.as<JsonObjectConst>().size() != 1 ||
         job.actionCount >= kMaxActions) {
@@ -698,11 +835,40 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
       }
     } else if (object["key"].is<const char*>()) {
       uint8_t key = 0;
-      if (!parseKey(object["key"].as<const char*>(), key)) {
+      const JsonString name = object["key"].as<JsonString>();
+      if (strlen(name.c_str()) != name.size() || !parseKey(name.c_str(), key)) {
         errorCode = "unsupported_key";
         return false;
       }
       job.actions[job.actionCount++] = {ActionKind::Key, key, 0};
+    } else if (!object["shortcut"].isUnbound()) {
+      TypeAction action{};
+      if (!parseShortcut(object["shortcut"], action, errorCode)) {
+        return false;
+      }
+      job.actions[job.actionCount++] = action;
+    } else if (!object["text"].isUnbound()) {
+      const JsonString text = object["text"].as<JsonString>();
+      if (text.isNull() || text.size() > kMaxInlineTextBytes) {
+        errorCode = "invalid_text";
+        return false;
+      }
+      for (size_t i = 0; i < text.size(); ++i) {
+        const uint8_t character = static_cast<uint8_t>(text.c_str()[i]);
+        if (character < 0x20 || character > 0x7e) {
+          errorCode = "invalid_text";
+          return false;
+        }
+      }
+      if (inlineTextBytes + text.size() + 1 > kMaxAssembledCommandBytes) {
+        errorCode = "invalid_length";
+        return false;
+      }
+      TypeAction action{};
+      action.kind = ActionKind::Text;
+      action.textOffset = static_cast<uint16_t>(inlineTextBytes);
+      job.actions[job.actionCount++] = action;
+      inlineTextBytes += text.size() + 1;
     } else if (!object["delay"].isUnbound()) {
       JsonVariantConst delayValue = object["delay"];
       if (!delayValue.is<uint16_t>()) {
@@ -740,6 +906,25 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
     errorCode = "unused_credential";
     return false;
   }
+
+  if (inlineTextBytes != 0) {
+    job.inlineText = static_cast<char*>(malloc(inlineTextBytes));
+    if (job.inlineText == nullptr) {
+      errorCode = "insufficient_memory";
+      return false;
+    }
+    job.inlineTextBytes = inlineTextBytes;
+    size_t index = 0;
+    for (JsonVariantConst item : sequence) {
+      if (job.actions[index].kind == ActionKind::Text) {
+        const JsonString text = item["text"].as<JsonString>();
+        char* destination = job.inlineText + job.actions[index].textOffset;
+        memcpy(destination, text.c_str(), text.size());
+        destination[text.size()] = '\0';
+      }
+      ++index;
+    }
+  }
   return true;
 }
 
@@ -752,7 +937,7 @@ void sendInfo(uint32_t requestId) {
   response["deviceId"] = deviceId;
   response["deviceName"] = deviceName;
   response["protocolVersion"] = "1.0";
-  response["protocolExtensionVersion"] = "1.1";
+  response["protocolExtensionVersion"] = "1.2";
   response["keyIntervalMs"] = keyIntervalMs.load();
   response["maxCommandBytes"] = kMaxCommandBytes;
   response["maxUsernameBytes"] = kMaxUsernameBytes;
@@ -780,9 +965,12 @@ void sendCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "capabilities";
-  response["protocolExtensionVersion"] = "1.1";
+  response["protocolExtensionVersion"] = "1.2";
   response["typeTransferTimeoutMs"] = kTypeTransferTimeoutMs;
   response["minFragmentMtu"] = kMinFragmentMtu;
+  response["supportsShortcuts"] = true;
+  response["supportsInlineText"] = true;
+  response["maxInlineTextBytes"] = kMaxInlineTextBytes;
   JsonArray transferOperations = response["fragmentationOperations"].to<JsonArray>();
   transferOperations.add("typeBegin");
   transferOperations.add("typeChunk");
@@ -802,6 +990,27 @@ void sendCapabilities(uint32_t requestId) {
   keys.add("ARROW_LEFT");
   keys.add("ARROW_RIGHT");
   keys.add("WIN");
+  keys.add("DELETE");
+  keys.add("INSERT");
+  sendJson(response);
+}
+
+void sendMacroCapabilities(uint32_t requestId) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "macroCapabilities";
+  response["protocolExtensionVersion"] = "1.2";
+  JsonArray modifiers = response["supportedModifiers"].to<JsonArray>();
+  modifiers.add("CTRL");
+  modifiers.add("ALT");
+  modifiers.add("SHIFT");
+  modifiers.add("WIN");
+  JsonArray ranges = response["supportedKeyRanges"].to<JsonArray>();
+  ranges.add("A-Z");
+  ranges.add("0-9");
+  ranges.add("F1-F12");
   sendJson(response);
 }
 
@@ -950,14 +1159,17 @@ void commitTypeTransfer(uint32_t requestId) {
     return;
   }
 
-  JsonDocument request;
+  SecureJsonAllocator allocator;
+  JsonDocument request(&allocator);
   const DeserializationError parseError =
       deserializeJson(request, typeTransferBuffer, typeTransferReceivedBytes);
   const char* errorCode = nullptr;
   TypeJob job{};
   bool accepted = false;
   if (parseError) {
-    errorCode = "invalid_json";
+    errorCode = parseError == DeserializationError::NoMemory
+                    ? "insufficient_memory"
+                    : "invalid_json";
   } else {
     JsonVariantConst version = request["v"];
     JsonVariantConst idValue = request["id"];
@@ -1113,11 +1325,14 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       return;
     }
 
-    JsonDocument request;
+    SecureJsonAllocator allocator;
+    JsonDocument request(&allocator);
     const DeserializationError parseError = deserializeJson(request, &payload[0], payload.size());
     if (parseError) {
       cancelTypeTransfer();
-      sendResponse(0, false, "invalid_json");
+      sendResponse(0, false, parseError == DeserializationError::NoMemory
+                                  ? "insufficient_memory"
+                                  : "invalid_json");
       clearPayload(payload);
       return;
     }
@@ -1141,6 +1356,8 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       sendInfo(requestId);
     } else if (strcmp(operation, "capabilities") == 0) {
       sendCapabilities(requestId);
+    } else if (strcmp(operation, "macroCapabilities") == 0) {
+      sendMacroCapabilities(requestId);
     } else if (strcmp(operation, "ping") == 0) {
       sendResponse(requestId, true, "pong");
     } else if (strcmp(operation, "status") == 0) {
@@ -1214,7 +1431,7 @@ void startNextJob() {
   portENTER_CRITICAL(&jobMux);
   if (hasPendingJob) {
     memcpy(&activeJob, &pendingJob, sizeof(activeJob));
-    clearJob(pendingJob);
+    wipeMemory(&pendingJob, sizeof(pendingJob));
     hasPendingJob = false;
     hasActiveJob = true;
     activeActionIndex = 0;
@@ -1281,7 +1498,7 @@ void processTyping() {
       continue;
     }
 
-    if (action.kind == ActionKind::Key) {
+    if (action.kind == ActionKind::Key && action.key != KEY_LEFT_GUI) {
       if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
         return;
       }
@@ -1292,10 +1509,39 @@ void processTyping() {
       continue;
     }
 
-    const char* text = action.kind == ActionKind::Username
-                           ? activeJob.username
-                           : action.kind == ActionKind::Password ? activeJob.password
-                                                                 : activeJob.customText;
+    if (action.kind == ActionKind::Shortcut || action.kind == ActionKind::Key) {
+      if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
+        return;
+      }
+      KeyReport report{};
+      report.modifiers = action.modifiers;
+      if (action.key == KEY_LEFT_GUI) {
+        report.modifiers |= 0x08;
+      } else if (action.key >= 0x88) {
+        report.keys[0] = action.key - 0x88;
+      } else if (action.key >= 'a' && action.key <= 'z') {
+        report.keys[0] = action.key - 'a' + 0x04;
+      } else if (action.key >= '1' && action.key <= '9') {
+        report.keys[0] = action.key - '1' + 0x1e;
+      } else {
+        report.keys[0] = action.key == '0' ? 0x27 : 0x2c;
+      }
+      const bool sent = shortcutHid.SendReport(HID_REPORT_ID_KEYBOARD, &report, sizeof(report));
+      keyboard.releaseAll();
+      if (!sent) {
+        finishTyping(false, "keyboard_write_failed");
+        return;
+      }
+      lastKeyAt = millis();
+      hasTypedKey = true;
+      ++activeActionIndex;
+      continue;
+    }
+
+    const char* text = action.kind == ActionKind::Username ? activeJob.username
+                       : action.kind == ActionKind::Password ? activeJob.password
+                       : action.kind == ActionKind::CustomText ? activeJob.customText
+                       : activeJob.inlineText + action.textOffset;
     const size_t textLength = strlen(text);
     if (activeTextIndex >= textLength) {
       activeTextIndex = 0;

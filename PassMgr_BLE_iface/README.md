@@ -76,3 +76,15 @@ replace testing BLE and USB timing and stability on the actual device.
 Discovery, BLE security, GATT UUIDs, request/response JSON, command limits,
 and keyboard actions are specified in [docs/protocol.md](docs/protocol.md).
 
+## Host protocol tests
+
+On Windows, after building the firmware to obtain ArduinoJson, run from a
+Visual Studio C++ developer command prompt:
+
+```powershell
+python test\host\run_tests.py
+```
+
+The tests execute the firmware's parser, transfer, and typing code with mocked
+BLE and USB HID; they do not replace testing on the physical device.
+

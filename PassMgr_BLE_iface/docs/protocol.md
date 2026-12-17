@@ -1,6 +1,6 @@
 # PassMgr BLE / USB HID protocol
 
-Protocol base version **1.0**, with the additive **1.1 extension**, for the
+Protocol base version **1.0**, with the additive **1.2 extension**, for the
 LilyGo T-Dongle-S3 firmware. The phone is the BLE central and sends commands;
 the dongle is the BLE peripheral and acts as a USB HID keyboard connected to
 the computer. BLE is used only for control and delivery of a user-approved
@@ -13,9 +13,10 @@ them to the display or serial log.
 - Filter scan results by the 128-bit service UUID below rather than by name.
 - The device starts advertising immediately at boot. Advertising interval is
   20–30 ms; after connection it requests a 7.5–15 ms connection interval.
-- The app should request explicit user confirmation before sending `type`;
-  the firmware verifies the bonded BLE peer but does not show a second
-  per-entry confirmation dialog.
+- The app should request explicit user confirmation before sending ordinary
+  password entries. A previously defined quick action may instead be launched
+  by an intentional user action. The firmware verifies the bonded BLE peer but
+  does not show a second per-entry confirmation dialog.
 - Read the `Status` characteristic or subscribe to it for current state. Send
   `info` to obtain the stable 12-hex-digit `deviceId` and capabilities.
 - The dongle advertises at boot and accepts previously bonded devices using
@@ -53,7 +54,7 @@ start a stopped application.
 | Events | `31d584b3-6409-42fb-8a37-c08bbc5dc9f4` | Notify | Replies, completion, and lifecycle events |
 | Status | `31d584b4-6409-42fb-8a37-c08bbc5dc9f4` | Read, Notify | Current non-secret device state |
 
-JSON is UTF-8 on the wire, but credential text in v1 and 1.1 is restricted to
+JSON is UTF-8 on the wire, but all typed text in v1 is restricted to
 printable ASCII (`0x20`–`0x7e`). The target computer must use a keyboard layout
 compatible with the USB HID US layout. `maxCommandBytes` limits each GATT write
 value, not the size of a reassembled 1.1 request. Do not send secrets using
@@ -81,8 +82,11 @@ Replies are notifications on `Events`:
 `ok` is false for rejected requests. Common error codes include
 `authentication_required`, `invalid_length`, `invalid_json`,
 `invalid_envelope`, `busy`, `invalid_sequence`, `invalid_username`,
-`invalid_password`, `invalid_customtext`, `invalid_delay`, `unsupported_key`,
-`unsupported_operation`, and the transfer errors described below.
+`invalid_password`, `invalid_customtext`, `invalid_delay`, `invalid_text`,
+`invalid_shortcut`, `unsupported_key`, `insufficient_memory`,
+`keyboard_write_failed`, `unsupported_operation`, and the transfer errors
+described below. `keyboard_write_failed` reports a failed USB HID write; the
+firmware attempts to release all keys and stops the sequence.
 
 ## Operations
 
@@ -94,10 +98,10 @@ Replies are notifications on `Events`:
 
 Returns `code:"info"`, `deviceId`, `deviceName`, `protocolVersion`,
 `keyIntervalMs`, `maxCommandBytes`, `maxUsernameBytes`, `maxPasswordBytes`,
-and the supported `operations` list, as before. The 1.1 firmware keeps
-`protocolVersion:"1.0"` as the base-version field and adds:
+and the supported `operations` list, as before. The 1.2 firmware keeps
+`protocolVersion:"1.0"` as the base-version field and reports:
 
-- `protocolExtensionVersion:"1.1"`
+- `protocolExtensionVersion:"1.2"`
 - `maxSequenceActions:32`
 - `maxCustomTextBytes:256`
 - `maxDelayMs:5000`
@@ -119,13 +123,29 @@ details while keeping `info` small enough for BLE notifications:
 {"v":1,"id":2,"op":"capabilities"}
 ```
 
-The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.1"`,
+The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.2"`,
 `typeTransferTimeoutMs:30000`, and `minFragmentMtu:81`.
 `supportedKeys` contains `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
 `PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
-`ARROW_RIGHT`, and `WIN`. `WIN` sends the left GUI key.
+`ARROW_RIGHT`, `WIN`, `DELETE`, and `INSERT`. `WIN` sends the left GUI key.
 `fragmentationOperations` lists `typeBegin`, `typeChunk`, and `typeCommit`.
-The numeric feature limits are reported by `info`.
+The reply also includes `supportsShortcuts:true`, `supportsInlineText:true`,
+and `maxInlineTextBytes:256`. Other numeric limits are reported by `info`.
+
+### `macroCapabilities`
+
+```json
+{"v":1,"id":3,"op":"macroCapabilities"}
+```
+
+The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.2"`,
+`supportedModifiers:["CTRL","ALT","SHIFT","WIN"]`, and
+`supportedKeyRanges:["A-Z","0-9","F1-F12"]`. These ranges denote the individual
+case-sensitive key names `A` through `Z`, `0` through `9`, and `F1` through
+`F12`; they are additional to the named keys in `capabilities`. This separate
+operation keeps the existing responses within the GATT notification limit.
+Request an MTU of at least 483 before reading `info` or `capabilities`; all
+responses are sent as individual notifications, not fragmented responses.
 
 ### `ping` and `status`
 
@@ -194,10 +214,59 @@ The following continue to be valid 1.0 requests:
 
 The supported keys are `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
 `PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
-`ARROW_RIGHT`, and `WIN`. Unknown keys are rejected with `unsupported_key`.
-`WIN` maps to the standard USB HID left GUI key. Keys are sent using the
-existing individual press/release behavior; combinations and held modifiers
-are not supported.
+`ARROW_RIGHT`, `WIN`, `DELETE`, `INSERT`, `A`–`Z`, `0`–`9`, and `F1`–`F12`.
+Unknown keys are rejected with `unsupported_key`. Letters name physical US
+keyboard keys and do not implicitly press SHIFT. `WIN` maps to the standard
+USB HID left GUI key. Ordinary `key` actions use the existing individual
+press/release behavior.
+
+The 1.2 `shortcut` action combines one or more distinct modifiers with a main
+key in one sequence step:
+
+```json
+{"shortcut":{"modifiers":["CTRL","SHIFT"],"key":"ESC"}}
+```
+
+`modifiers` must be a nonempty array containing only distinct `CTRL`, `ALT`,
+`SHIFT`, and `WIN` strings, in any order. All map to the corresponding left
+USB HID modifier. `key` accepts the same names as an ordinary `key` action,
+including `WIN`. The shortcut object must contain exactly `modifiers` and `key`;
+malformed structures or unknown/duplicate modifiers return `invalid_shortcut`,
+and unknown main keys return `unsupported_key`. The firmware sends all
+modifiers and the key in one HID report, releases all keys immediately
+afterward, and respects `keyIntervalMs`. There are no independent keyDown/keyUp
+actions or modifiers held between steps.
+
+The 1.2 `text` action types its own independent string:
+
+```json
+{"text":"Example text"}
+```
+
+Each `text` value must be a string of 0–256 printable ASCII bytes. Multiple
+`text` actions may occur in any order among fields, keys, shortcuts, and
+delays. Invalid or overlong values return `invalid_text`. `text` contents are
+confidential, use the same keyboard timing and memory-clearing policy as
+passwords, and are not written to flash, logs, or the display. Each action
+counts toward the 32-action limit.
+
+For example:
+
+```json
+{"v":1,"id":42,"op":"type","sequence":[
+  {"shortcut":{"modifiers":["WIN"],"key":"R"}},
+  {"delay":500},
+  {"text":"cmd"},
+  {"key":"ENTER"},
+  {"delay":1000},
+  {"text":"ssh example.org"},
+  {"key":"ENTER"}
+]}
+```
+
+Every action object must contain exactly one action property. All actions and
+fields are validated before the first HID report. If RAM allocation fails, the
+whole request is rejected with `insufficient_memory`.
 
 An additional delay is an action of its own:
 
@@ -216,7 +285,7 @@ then the requested delay elapses.
 The username limit remains 96 bytes and password limit remains 256 bytes.
 NUL, control characters, CR/LF, and non-ASCII text are rejected for all fields.
 
-Each character and special key is sent as a separate USB HID action. The
+Each character, special key, and shortcut is sent as a separate USB HID action. The
 configured interval is observed between actions. Typing is scheduled without
 blocking BLE processing. Do not change focus on the computer until the
 completion notification arrives. If the BLE connection is lost during typing,
@@ -305,12 +374,14 @@ is aborted.
 
 ## Compatibility and extension
 
-The 1.1 extension is additive: existing operations, UUIDs, request formats,
-`v:1`, and the meaning of existing actions remain unchanged. A 1.0 client can
-continue sending the same short `type` requests without modification. New
-clients should use the existing one-write format whenever it fits and use the
-three transfer operations only for larger requests. Existing clients should
-ignore unknown response fields and continue to reject unsupported major
+The 1.2 extension is additive: existing operations, UUIDs, request formats,
+`v:1`, and the meaning of existing actions remain unchanged. A 1.0 or 1.1 client
+can continue sending the same requests without modification. New clients should
+use the existing one-write format whenever it fits and use the existing three
+transfer operations only for larger requests. `maxCommandBytes` (480),
+`maxAssembledCommandBytes` (8192), `maxSequenceActions` (32), and `maxDelayMs`
+(5000) remain simultaneous limits, regardless of the number of text actions.
+Clients should ignore unknown response fields and reject unsupported major
 versions. Changes to existing field meaning or action semantics require a new
 protocol major version.
 
