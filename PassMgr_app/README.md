@@ -8,6 +8,16 @@ również uprawnienia lokalizacji (oraz włączonej lokalizacji). Bluetooth musi
 włączony. Wybierany jest pierwszy wykryty dongiel z usługą PassMgr; nie używaj
 tego prototypu w otoczeniu z wieloma niezweryfikowanymi urządzeniami.
 
+Górny pasek udostępnia eksport bazy (strzałka w górę), przywracanie backupu
+(strzałka w dół) i blokowanie sejfu (kłódka) jako przyciski ikonowe.
+Przyciski mają opisy dostępności i podpowiedzi.
+
+Aplikacja używa ciemnego motywu **Midnight Blue & Electric Teal**:
+granatowe powierzchnie, turkusowe akcje główne i zaznaczenia, niebieskie
+akcje dodatkowe oraz różowe błędy i usuwanie. Paleta jest zdefiniowana
+centralnie w `PassMgr/Themes/Midnight.axaml`, a mapowanie stanów kontrolek
+Fluent2 w `PassMgr/Themes/Fluent2MidnightResources.axaml`.
+
 Przy pierwszym uruchomieniu utwórz sejf, podając i powtarzając hasło główne
 (minimum 8 znaków; zalecane jest długie, unikalne hasło). Nie ma mechanizmu
 odzyskiwania hasła głównego. Dodaj wpis przez **+**: nazwę, login i hasło
@@ -22,9 +32,20 @@ hasła nie zmienia tego zapisanego pola: przycisk **Stare hasło** wysyła hasł
 sprzed ostatniej zapisanej zmiany przez generator, bez TAB ani ENTER.
 Pod panelem dongla dostępnych jest do pięciu szybkich akcji. Naciśnij **+**,
 aby utworzyć sekwencję kroków KEY, SHORTCUT, DELAY lub TEXT. Przytrzymaj
-przycisk akcji, aby ją edytować albo usunąć. Wykonanie wymaga połączenia z
+przycisk akcji, aby ją edytować albo usunąć. Edytor zmniejsza dostępną
+wysokość zgodnie z obszarem klawiatury ekranowej Androida; stopka pozostaje
+nad klawiaturą, a lista kroków jest niezależnie przewijalna.
+Wykonanie wymaga połączenia z
 donglem; aplikacja sprawdza jego zgłoszone możliwości przed wysłaniem całej
-sekwencji. Teksty szybkich akcji są przechowywane jako chronione pola w tej
+sekwencji. Dla rozszerzenia 1.2 pobiera również `macroCapabilities`, nawet
+jeżeli operacja nie figuruje w `info.operations`; bazowe `protocolVersion`
+pozostaje wtedy równe `1.0`. Wyniki operacji są wyświetlane we wspólnym
+obszarze pod listą loginów: sukcesy na turkusowo, informacje na niebiesko,
+ostrzeżenia na bursztynowo, błędy na czerwono. Sukces znika po 3 sekundach;
+błąd pozostaje do następnej operacji. Nowy komunikat zastępuje poprzedni.
+Diagnostyka BLE zawiera tylko metadane żądań
+i kody odpowiedzi, bez treści tekstów, haseł ani pełnych poleceń.
+Teksty szybkich akcji są przechowywane jako chronione pola w tej
 samej bazie KeePass. Protokół 1.2 obsługuje wiele niezależnych kroków TEXT;
 rozszerzenie 1.1 może wykonać najwyżej jeden tekst jako `customtext`, a
 urządzenie bez rozszerzenia 1.1 nie obsługuje tekstu ani opóźnień w makrze.

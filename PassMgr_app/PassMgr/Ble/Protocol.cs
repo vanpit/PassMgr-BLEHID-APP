@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using System.Threading.Tasks;
 
 namespace PassMgr.Ble;
 
@@ -13,6 +14,46 @@ public static class Protocol
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
+
+    public static int ReadExtensionMinor(JsonElement info)
+    {
+        if (!info.TryGetProperty("protocolExtensionVersion", out var value) ||
+            value.ValueKind != JsonValueKind.String ||
+            value.GetString() is not { } version || !version.StartsWith("1.", StringComparison.Ordinal) ||
+            !int.TryParse(version.AsSpan(2), out var minor)) return 0;
+        return minor;
+    }
+
+    public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers)> ReadMacroCapabilitiesAsync(
+        int protocolExtensionMinor, Func<string, Task<string>> sendOperation)
+    {
+        if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>());
+
+        // Firmware 1.2 does not include macroCapabilities in info.operations.
+        var response = await sendOperation("macroCapabilities");
+        using var document = JsonDocument.Parse(response);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+            !root.TryGetProperty("code", out var code) || code.GetString() != "macroCapabilities")
+            throw new InvalidOperationException("Dongiel odrzucił macroCapabilities: " +
+                (root.TryGetProperty("code", out var error) && error.ValueKind == JsonValueKind.String
+                    ? error.GetString() : "nieprawidłowa odpowiedź") + ".");
+
+        var keys = new List<string>();
+        foreach (var range in root.GetProperty("supportedKeyRanges").EnumerateArray())
+        {
+            switch (range.GetString())
+            {
+                case "A-Z": keys.AddRange("ABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => c.ToString())); break;
+                case "0-9": keys.AddRange("0123456789".Select(c => c.ToString())); break;
+                case "F1-F12": keys.AddRange(Enumerable.Range(1, 12).Select(i => "F" + i)); break;
+            }
+        }
+        var modifiers = root.GetProperty("supportedModifiers").EnumerateArray()
+            .Select(m => m.GetString() ?? throw new InvalidOperationException("Nieprawidłowy modyfikator dongla."))
+            .ToArray();
+        return (keys, modifiers);
+    }
 
     public static byte[] TypeCommand(uint id, string username, string password, int mtu, bool passwordOnly = false)
     {

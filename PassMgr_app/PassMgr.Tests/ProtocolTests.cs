@@ -5,6 +5,127 @@ namespace PassMgr.Tests;
 
 public class ProtocolTests
 {
+    public static IEnumerable<object[]> ExecutionSequences()
+    {
+        var key = new QuickActionStep(QuickActionStepType.Key, "A");
+        var shortcut = new QuickActionStep(QuickActionStepType.Shortcut, "ESC", new[] { "CTRL", "SHIFT" });
+        var text = new QuickActionStep(QuickActionStepType.Text, Text: " sample \"text\"\\ ");
+        var delay = new QuickActionStep(QuickActionStepType.Delay, DelayMs: 1000);
+        yield return new object[] { new[] { key } };
+        yield return new object[] { new[] { shortcut } };
+        yield return new object[] { new[] { text } };
+        yield return new object[] { new[] { key, delay, key } };
+        yield return new object[] { new[] { key, shortcut, delay, text } };
+    }
+
+    [Theory]
+    [MemberData(nameof(ExecutionSequences))]
+    public void MacroTypeNeedsNoCredentialFields(QuickActionStep[] steps)
+    {
+        using var json = JsonDocument.Parse(Protocol.QuickActionCommand(42, steps));
+        var root = json.RootElement;
+        Assert.Equal(1, root.GetProperty("v").GetInt32());
+        Assert.Equal(42u, root.GetProperty("id").GetUInt32());
+        Assert.Equal("type", root.GetProperty("op").GetString());
+        Assert.Equal(new[] { "v", "id", "op", "sequence" }, root.EnumerateObject().Select(p => p.Name));
+        var sequence = root.GetProperty("sequence");
+        Assert.Equal(steps.Length, sequence.GetArrayLength());
+        for (var i = 0; i < steps.Length; i++)
+        {
+            Assert.Single(sequence[i].EnumerateObject());
+            switch (steps[i].Type)
+            {
+                case QuickActionStepType.Key:
+                    Assert.Equal(steps[i].Key, sequence[i].GetProperty("key").GetString());
+                    break;
+                case QuickActionStepType.Shortcut:
+                    Assert.Equal(steps[i].Key, sequence[i].GetProperty("shortcut").GetProperty("key").GetString());
+                    Assert.Equal(steps[i].Modifiers, sequence[i].GetProperty("shortcut").GetProperty("modifiers")
+                        .EnumerateArray().Select(m => m.GetString()));
+                    break;
+                case QuickActionStepType.Delay:
+                    Assert.Equal(steps[i].DelayMs, sequence[i].GetProperty("delay").GetInt32());
+                    break;
+                case QuickActionStepType.Text:
+                    Assert.Equal(steps[i].Text, sequence[i].GetProperty("text").GetString());
+                    break;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Extension12ReadsMacroCapabilitiesEvenWhenNotListedInInfoOperations()
+    {
+        using var info = JsonDocument.Parse("""
+            {"protocolVersion":"1.0","protocolExtensionVersion":"1.2",
+             "operations":["info","ping","status","setConfig","type","cancel","capabilities"]}
+            """);
+        var operations = new List<string>();
+        var caps = await Protocol.ReadMacroCapabilitiesAsync(Protocol.ReadExtensionMinor(info.RootElement), op =>
+        {
+            operations.Add(op);
+            return Task.FromResult("""
+                {"v":1,"id":3,"ok":true,"code":"macroCapabilities","protocolExtensionVersion":"1.2",
+                 "supportedModifiers":["CTRL","ALT","SHIFT","WIN"],"supportedKeyRanges":["A-Z","0-9","F1-F12"]}
+                """);
+        });
+        Assert.Equal(new[] { "macroCapabilities" }, operations);
+        Assert.Equal(48, caps.Keys.Count);
+        Assert.Contains("A", caps.Keys);
+        Assert.Contains("Z", caps.Keys);
+        Assert.Contains("0", caps.Keys);
+        Assert.Contains("9", caps.Keys);
+        Assert.Contains("F1", caps.Keys);
+        Assert.Contains("F12", caps.Keys);
+        Assert.Equal(QuickActionRules.Modifiers, caps.Modifiers);
+    }
+
+    [Theory]
+    [InlineData("""{"protocolVersion":"1.0"}""", 0)]
+    [InlineData("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.1"}""", 1)]
+    public async Task LegacyDevicesAreNotSentMacroCapabilities(string infoJson, int expected)
+    {
+        using var info = JsonDocument.Parse(infoJson);
+        var minor = Protocol.ReadExtensionMinor(info.RootElement);
+        Assert.Equal(expected, minor);
+        var caps = await Protocol.ReadMacroCapabilitiesAsync(minor,
+            _ => throw new Exception("Legacy dongle must not receive macroCapabilities"));
+        Assert.Empty(caps.Keys);
+        Assert.Empty(caps.Modifiers);
+    }
+
+    [Fact]
+    public async Task RejectedMacroCapabilitiesIsNotSilentlyIgnored()
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Protocol.ReadMacroCapabilitiesAsync(2, _ =>
+                Task.FromResult("""{"ok":false,"code":"unsupported_operation"}""")));
+        Assert.Contains("unsupported_operation", error.Message);
+    }
+
+    [Fact]
+    public void FragmentedMacroReassemblesToExactlyOneOriginalTypeCommand()
+    {
+        var steps = Enumerable.Range(0, 4)
+            .Select(_ => new QuickActionStep(QuickActionStepType.Text, Text: new string('"', 256))).ToArray();
+        var bytes = Protocol.QuickActionCommand(uint.MaxValue, steps);
+        Assert.InRange(bytes.Length, 481, 8192);
+        var serialized = System.Text.Encoding.UTF8.GetString(bytes);
+        var assembled = new System.Text.StringBuilder();
+        while (assembled.Length < bytes.Length)
+        {
+            var offset = assembled.Length;
+            var count = Protocol.MaximumChunkLength(uint.MaxValue, offset, serialized, 480);
+            var chunk = Protocol.TransferEnvelope(uint.MaxValue, "typeChunk", offset: offset,
+                data: serialized.Substring(offset, count));
+            Assert.InRange(chunk.Length, 1, 480);
+            using var json = JsonDocument.Parse(chunk);
+            Assert.Equal(offset, json.RootElement.GetProperty("offset").GetInt32());
+            assembled.Append(json.RootElement.GetProperty("data").GetString());
+        }
+        Assert.Equal(bytes, System.Text.Encoding.UTF8.GetBytes(assembled.ToString()));
+    }
+
     [Fact]
     public void PasswordOnlyContainsNoUsernameOrKeys()
     {

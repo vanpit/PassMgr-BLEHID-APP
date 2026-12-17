@@ -12,6 +12,8 @@ using PassMgr.Vault;
 
 namespace PassMgr.ViewModels;
 
+public enum OperationMessageKind { Information, Success, Warning, Error }
+
 public partial class MainViewModel : ViewModelBase
 {
     private readonly IBleService? _ble;
@@ -26,9 +28,16 @@ public partial class MainViewModel : ViewModelBase
     private QuickAction? _editingQuickAction;
     private byte[]? _restoreData;
     private double _screenWidth = 360;
+    private long _resultVersion;
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
-    [ObservableProperty] public partial string Result { get; set; } = "";
+    [ObservableProperty] public partial string Result { get; private set; } = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ResultIsSuccess), nameof(ResultIsWarning), nameof(ResultIsError))]
+    public partial OperationMessageKind ResultKind { get; private set; }
+    public bool ResultIsSuccess => ResultKind == OperationMessageKind.Success;
+    public bool ResultIsWarning => ResultKind == OperationMessageKind.Warning;
+    public bool ResultIsError => ResultKind == OperationMessageKind.Error;
     [ObservableProperty] public partial bool Connected { get; set; }
     [ObservableProperty] public partial bool Busy { get; set; }
     [ObservableProperty] public partial bool Unlocking { get; set; }
@@ -118,6 +127,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnUnlockedChanged(bool value) => OnPropertyChanged(nameof(Locked));
     partial void OnBusyChanged(bool value)
     {
+        if (value) SetResult("");
         OnPropertyChanged(nameof(CanInteract));
         OnPropertyChanged(nameof(OtherBusy));
         OnPropertyChanged(nameof(CanType));
@@ -159,7 +169,7 @@ public partial class MainViewModel : ViewModelBase
         {
             // The activity was destroyed before it became ready.
         }
-        catch (Exception ex) { Result = "Nie udało się uruchomić biometrii: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się uruchomić biometrii: " + ex.Message); }
     }
 
     [RelayCommand]
@@ -168,11 +178,11 @@ public partial class MainViewModel : ViewModelBase
         if (Busy || Unlocked) return;
         if (Creating && (MasterPassword.Length < 8 || MasterPassword != MasterConfirmation))
         {
-            Result = "Hasło główne musi mieć co najmniej 8 znaków i zgadzać się z powtórzeniem.";
+            SetResult("Hasło główne musi mieć co najmniej 8 znaków i zgadzać się z powtórzeniem.");
             return;
         }
         Busy = true;
-        Result = "";
+        SetResult("");
         var password = MasterPassword;
         MasterPassword = MasterConfirmation = "";
         var enableBiometrics = EnableBiometrics;
@@ -191,16 +201,16 @@ public partial class MainViewModel : ViewModelBase
                 {
                     await _biometric.EnableAsync(password);
                     BiometricsEnabled = _biometric.IsEnabled;
-                    Result = "Odblokowanie biometryczne zostało włączone.";
+                    SetResult("Odblokowanie biometryczne zostało włączone.", OperationMessageKind.Success);
                 }
                 catch (Exception ex)
                 {
                     BiometricsEnabled = _biometric.IsEnabled;
-                    Result = "Sejf jest otwarty, ale nie udało się włączyć biometrii: " + ex.Message;
+                    SetResult("Sejf jest otwarty, ale nie udało się włączyć biometrii: " + ex.Message, OperationMessageKind.Warning);
                 }
             }
         }
-        catch (Exception ex) { Result = "Nie udało się otworzyć sejfu: " + ex.Message; Creating = !_vault.Exists; }
+        catch (Exception ex) { SetResult("Nie udało się otworzyć sejfu: " + ex.Message); Creating = !_vault.Exists; }
         finally { Unlocking = false; Busy = false; }
     }
 
@@ -209,7 +219,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (Busy || Unlocked || !CanUseBiometrics || _biometric is null) return;
         Busy = true;
-        Result = "";
+        SetResult("");
         try
         {
             var password = await _biometric.AuthenticateAsync();
@@ -220,8 +230,8 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
-            Result = "Nie udało się odblokować biometrycznie: " + ex.Message
-                + " Użyj hasła głównego; w razie potrzeby wyłącz i ponownie włącz biometrię.";
+            SetResult("Nie udało się odblokować biometrycznie: " + ex.Message
+                + " Użyj hasła głównego; w razie potrzeby wyłącz i ponownie włącz biometrię.");
         }
         finally { Unlocking = false; Busy = false; }
     }
@@ -234,12 +244,12 @@ public partial class MainViewModel : ViewModelBase
         {
             _biometric.Disable();
             BiometricsEnabled = _biometric.IsEnabled;
-            Result = "Odblokowanie biometryczne wyłączone. Użyj hasła głównego.";
+            SetResult("Odblokowanie biometryczne wyłączone. Użyj hasła głównego.", OperationMessageKind.Information);
         }
         catch (Exception ex)
         {
             BiometricsEnabled = _biometric.IsEnabled;
-            Result = "Nie udało się wyłączyć biometrii: " + ex.Message;
+            SetResult("Nie udało się wyłączyć biometrii: " + ex.Message);
         }
     }
 
@@ -258,7 +268,7 @@ public partial class MainViewModel : ViewModelBase
         ClearRestoreData();
         ClearForm();
         Unlocked = false;
-        Result = "";
+        SetResult("");
     }
 
     [RelayCommand]
@@ -267,7 +277,7 @@ public partial class MainViewModel : ViewModelBase
         if (!Unlocked || Busy) return;
         ClearForm();
         Editing = false;
-        Result = "";
+        SetResult("");
         Adding = true;
     }
 
@@ -280,7 +290,7 @@ public partial class MainViewModel : ViewModelBase
         NewTitle = entry.Title;
         NewUsername = entry.Username;
         NewPassword = _vault.Password(entry.Id);
-        Result = "";
+        SetResult("");
         Adding = true;
     }
 
@@ -294,7 +304,7 @@ public partial class MainViewModel : ViewModelBase
         if (Editing)
         {
             _generatedReplacement = true;
-            Result = "Nowe hasło zostanie zapisane po zatwierdzeniu. Zmień je również w serwisie.";
+            SetResult("Nowe hasło zostanie zapisane po zatwierdzeniu. Zmień je również w serwisie.", OperationMessageKind.Information);
         }
     }
 
@@ -321,9 +331,9 @@ public partial class MainViewModel : ViewModelBase
             Adding = false;
             ClearForm();
             Refresh();
-            Result = "Wpis zapisany.";
+            SetResult("Wpis zapisany.", OperationMessageKind.Success);
         }
-        catch (Exception ex) { Result = "Nie udało się zapisać wpisu: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się zapisać wpisu: " + ex.Message); }
         finally { Busy = false; }
     }
 
@@ -338,7 +348,7 @@ public partial class MainViewModel : ViewModelBase
             TypingMode.Password => $"Wysłać tylko hasło dla „{entry.Title}”, bez TAB i ENTER?",
             _ => $"Wysłać login, TAB, hasło i ENTER dla „{entry.Title}”?"
         };
-        Result = "";
+        SetResult("");
         Confirming = true;
     }
 
@@ -347,7 +357,7 @@ public partial class MainViewModel : ViewModelBase
         if (Busy || !Unlocked) return;
         _selected = entry;
         ConfirmationText = $"Usunąć wpis „{entry.Title}” bez możliwości cofnięcia?";
-        Result = "";
+        SetResult("");
         Deleting = true;
     }
 
@@ -366,9 +376,9 @@ public partial class MainViewModel : ViewModelBase
         {
             var password = _typingMode == TypingMode.PreviousPassword
                 ? _vault.PreviousPassword(entry.Id) : _vault.Password(entry.Id);
-            Result = await _ble.TypeAsync(entry.Username, password, _typingMode != TypingMode.LoginAndPassword);
+            SetTypingResult(await _ble.TypeAsync(entry.Username, password, _typingMode != TypingMode.LoginAndPassword));
         }
-        catch (Exception ex) { Result = ex.Message; }
+        catch (Exception ex) { SetResult(ex.Message); }
         finally { Busy = false; }
     }
 
@@ -384,9 +394,9 @@ public partial class MainViewModel : ViewModelBase
         {
             await Task.Run(() => _vault.Delete(entry.Id));
             Refresh();
-            Result = "Wpis usunięty.";
+            SetResult("Wpis usunięty.", OperationMessageKind.Success);
         }
-        catch (Exception ex) { Result = "Nie udało się usunąć wpisu: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się usunąć wpisu: " + ex.Message); }
         finally { Busy = false; }
     }
 
@@ -397,7 +407,32 @@ public partial class MainViewModel : ViewModelBase
         return buffer.ToArray();
     }
 
-    public void SetResult(string message) => Result = message;
+    public void SetResult(string message, OperationMessageKind kind = OperationMessageKind.Error)
+    {
+        var version = ++_resultVersion;
+        ResultKind = kind;
+        Result = message;
+        if (kind == OperationMessageKind.Success && message.Length > 0)
+            _ = ClearSuccessResultAsync(version);
+    }
+
+    private async Task ClearSuccessResultAsync(long version)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        if (_resultVersion == version) SetResult("");
+    }
+
+    private void SetTypingResult(string message)
+    {
+        // The existing BLE API returns display text, not a structured operation result.
+        var kind = message switch
+        {
+            "Pisanie zakończone." or "Szybka akcja zakończona." => OperationMessageKind.Success,
+            "Szybka akcja anulowana." => OperationMessageKind.Warning,
+            _ => OperationMessageKind.Error
+        };
+        SetResult(message, kind);
+    }
     public void SetScreenWidth(double width)
     {
         _screenWidth = width;
@@ -414,18 +449,21 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task RunQuickActionAsync(QuickActionViewModel action)
     {
-        if (!Unlocked || Busy || !Connected || _ble is null) return;
-        var error = _ble.QuickActionCompatibilityError(action.Action.Steps);
-        if (error is not null)
-        {
-            Result = error;
-            return;
-        }
+        if (!Unlocked) { SetResult("Odblokuj sejf, aby wykonać szybką akcję.", OperationMessageKind.Warning); return; }
+        if (Busy) { SetResult("Trwa inna operacja. Szybka akcja nie została uruchomiona.", OperationMessageKind.Warning); return; }
+        if (!Connected || _ble is null)
+        { SetResult("Połącz dongiel, aby wykonać szybką akcję.", OperationMessageKind.Warning); return; }
         Busy = true;
         QuickActionExecuting = true;
-        Result = "";
-        try { Result = await _ble.TypeQuickActionAsync(action.Action.Steps); }
-        catch (Exception ex) { Result = ex.Message; }
+        SetResult("Wykonywanie szybkiej akcji...", OperationMessageKind.Information);
+        try
+        {
+            QuickActionRules.Validate(action.Action);
+            var error = _ble.QuickActionCompatibilityError(action.Action.Steps);
+            if (error is not null) { SetResult(error); return; }
+            SetTypingResult(await _ble.TypeQuickActionAsync(action.Action.Steps));
+        }
+        catch (Exception ex) { SetResult("Nie udało się wykonać szybkiej akcji: " + ex.Message); }
         finally { QuickActionExecuting = false; Busy = false; }
     }
 
@@ -433,12 +471,13 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!Busy || _ble is null) return;
         try { await _ble.CancelTypingAsync(); }
-        catch (Exception ex) { Result = "Nie udało się anulować akcji: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się anulować akcji: " + ex.Message); }
     }
 
     public void BeginAddQuickAction()
     {
         if (!Unlocked || Busy || !CanAddQuickAction) return;
+        SetResult("");
         _editingQuickAction = null;
         QuickActionLabel = "";
         QuickActionSteps.Clear();
@@ -450,6 +489,7 @@ public partial class MainViewModel : ViewModelBase
     public void BeginEditQuickAction()
     {
         if (_contextQuickAction is null || Busy) return;
+        SetResult("");
         _editingQuickAction = _contextQuickAction;
         QuickActionLabel = _contextQuickAction.Label;
         QuickActionSteps.Clear();
@@ -521,9 +561,9 @@ public partial class MainViewModel : ViewModelBase
             QuickActionLabel = "";
             _editingQuickAction = null;
             RefreshQuickActions();
-            Result = "Szybka akcja zapisana.";
+            SetResult("Szybka akcja zapisana.", OperationMessageKind.Success);
         }
-        catch (Exception ex) { Result = "Nie udało się zapisać szybkiej akcji: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się zapisać szybkiej akcji: " + ex.Message); }
         finally { Busy = false; OnPropertyChanged(nameof(CanAddQuickActionStep)); }
     }
 
@@ -547,9 +587,9 @@ public partial class MainViewModel : ViewModelBase
                 .OrderBy(a => a.Order).Select((a, index) => a with { Order = index }).ToArray();
             await Task.Run(() => _vault.SaveQuickActions(actions));
             RefreshQuickActions();
-            Result = "Szybka akcja usunięta.";
+            SetResult("Szybka akcja usunięta.", OperationMessageKind.Success);
         }
-        catch (Exception ex) { Result = "Nie udało się usunąć szybkiej akcji: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się usunąć szybkiej akcji: " + ex.Message); }
         finally { Busy = false; _contextQuickAction = null; }
     }
 
@@ -562,6 +602,7 @@ public partial class MainViewModel : ViewModelBase
     public void PrepareRestore(byte[] data, string fileName)
     {
         if (!Unlocked || Busy || data.Length == 0) return;
+        SetResult("");
         ClearRestoreData();
         _restoreData = data;
         RestoreFileName = fileName;
@@ -591,14 +632,14 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 Refresh();
-                Result = "Backup przywrócono. Aktualna baza została wcześniej zachowana w kopii bezpieczeństwa.";
+                SetResult("Backup przywrócono. Aktualna baza została wcześniej zachowana w kopii bezpieczeństwa.", OperationMessageKind.Success);
             }
             catch (Exception ex)
             {
-                Result = "Backup przywrócono, ale nie udało się odświeżyć widoku: " + ex.Message;
+                SetResult("Backup przywrócono, ale nie udało się odświeżyć widoku: " + ex.Message, OperationMessageKind.Warning);
             }
         }
-        catch (Exception ex) { Result = "Nie udało się przywrócić backupu; bieżąca baza pozostała bez zmian: " + ex.Message; }
+        catch (Exception ex) { SetResult("Nie udało się przywrócić backupu; bieżąca baza pozostała bez zmian: " + ex.Message); }
         finally
         {
             RestoreMasterPassword = "";
@@ -648,7 +689,7 @@ public partial class MainViewModel : ViewModelBase
                 QuickActionStepType.Delay => "DELAY",
                 _ => "TEXT"
             },
-            DelayMs = step.DelayMs == 0 ? 100 : step.DelayMs,
+            DelayMs = step.DelayMs == 0 ? 1000 : Math.Clamp(step.DelayMs, 100, 5000),
             Text = step.Text
         };
         if (step.Modifiers is not null)

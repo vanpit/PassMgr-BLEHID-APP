@@ -199,7 +199,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             protocol.GetString()?.StartsWith("1.", StringComparison.Ordinal) != true)
             throw new InvalidOperationException("Błędna odpowiedź info od dongla.");
 
-        _protocolExtensionMinor = ReadMinor(root, "protocolExtensionVersion");
+        _protocolExtensionMinor = Protocol.ReadExtensionMinor(root);
         _maxCommandBytes = Math.Min(ReadInt(root, "maxCommandBytes", 480), 480);
         _maxAssembledCommandBytes = ReadInt(root, "maxAssembledCommandBytes",
             _protocolExtensionMinor >= 1 ? QuickActionRules.MaximumCommandBytes : _maxCommandBytes);
@@ -228,25 +228,15 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _maxInlineTextBytes = ReadInt(caps, "maxInlineTextBytes", QuickActionRules.MaximumTextBytes);
             _fragmentationOperations = ReadStringSet(caps, "fragmentationOperations");
             _supportedKeys = ReadStringSet(caps, "supportedKeys");
-            if (_operations.Contains("macroCapabilities"))
-            {
-                var macros = await SendOperationAsync(gatt, command, callback, "macroCapabilities", token);
-                using var macroDocument = JsonDocument.Parse(macros);
-                var macro = macroDocument.RootElement;
-                if (GetCode(macro) != "macroCapabilities")
-                    throw new InvalidOperationException("Nieprawidłowa odpowiedź macroCapabilities.");
-                var ranges = ReadStringSet(macro, "supportedKeyRanges");
-                _supportedModifiers = ReadStringSet(macro, "supportedModifiers");
-                foreach (var range in ranges)
-                {
-                    if (range == "A-Z") foreach (var key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") _supportedKeys.Add(key.ToString());
-                    else if (range == "0-9") foreach (var key in "0123456789") _supportedKeys.Add(key.ToString());
-                    else if (range == "F1-F12") for (var i = 1; i <= 12; i++) _supportedKeys.Add("F" + i);
-                }
-            }
-            else
-                _supportsShortcuts = false;
+            var macros = await Protocol.ReadMacroCapabilitiesAsync(_protocolExtensionMinor,
+                operation => SendOperationAsync(gatt, command, callback, operation, token));
+            _supportedKeys.UnionWith(macros.Keys);
+            _supportedModifiers.UnionWith(macros.Modifiers);
         }
+        global::Android.Util.Log.Info("PassMgr.BLE",
+            $"Negotiated extension=1.{_protocolExtensionMinor}, keys={_supportedKeys.Count}, " +
+            $"modifiers={_supportedModifiers.Count}, shortcuts={_supportsShortcuts}, " +
+            $"inlineText={_supportsInlineText}, fragmentation={_supportsFragmentation}, maxBytes={_maxAssembledCommandBytes}");
         return identifier;
     }
 
@@ -314,14 +304,6 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         if (code is null) return "nieprawidłowa odpowiedź";
         return root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False
             ? "błąd: " + code : code;
-    }
-
-    private static int ReadMinor(JsonElement root, string property)
-    {
-        if (!root.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String ||
-            value.GetString() is not { } version || !version.StartsWith("1.", StringComparison.Ordinal) ||
-            !int.TryParse(version.AsSpan(2), out var minor)) return 0;
-        return minor;
     }
 
     private static int ReadInt(JsonElement root, string property, int fallback) =>
@@ -472,6 +454,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _activeTypeId = id;
         }
 
+        global::Android.Util.Log.Info("PassMgr.BLE",
+            $"Quick action id={id}, steps={string.Join(",", steps.Select(s => s.Type))}, bytes={payload.Length}");
         try
         {
             var maxWrite = Math.Min(_maxCommandBytes, _mtu - 3);
@@ -589,6 +573,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 !root.TryGetProperty("code", out var codeValue) || codeValue.ValueKind != JsonValueKind.String ||
                 !root.TryGetProperty("ok", out var ok) || (ok.ValueKind != JsonValueKind.True && ok.ValueKind != JsonValueKind.False)) return;
             var code = codeValue.GetString();
+            global::Android.Util.Log.Info("PassMgr.BLE",
+                $"Reply id={requestId}, ok={ok.ValueKind == JsonValueKind.True}, code={code}");
             if (code is null || (ok.ValueKind == JsonValueKind.True && code == "accepted")) return;
             lock (_sync) { if (requestId == _replyId) _reply?.TrySetResult(root.GetRawText()); }
         }

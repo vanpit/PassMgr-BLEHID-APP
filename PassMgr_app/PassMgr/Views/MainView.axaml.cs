@@ -23,6 +23,7 @@ public partial class MainView : UserControl
     private QuickActionStepViewModel? _draggedStep;
     private CancellationTokenSource? _quickActionHold;
     private QuickActionViewModel? _pressedQuickAction;
+    private Control? _focusedQuickActionEditorInput;
     private bool _longPressTriggered;
 
     public MainView()
@@ -39,6 +40,25 @@ public partial class MainView : UserControl
     private void ViewSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.SetScreenWidth(e.NewSize.Width);
+    }
+
+    private void QuickActionEditorSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (!e.HeightChanged || _focusedQuickActionEditorInput is not { IsVisible: true } input) return;
+        Dispatcher.UIThread.Post(input.BringIntoView);
+    }
+
+    private void EditorInputGotFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (sender is not Control input) return;
+        _focusedQuickActionEditorInput = input;
+        input.BringIntoView();
+    }
+
+    private void EditorInputLostFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _focusedQuickActionEditorInput))
+            _focusedQuickActionEditorInput = null;
     }
 
     private void AddQuickActionClicked(object? sender, RoutedEventArgs e)
@@ -179,7 +199,7 @@ public partial class MainView : UserControl
             if (stream.CanSeek) stream.SetLength(0);
             await stream.WriteAsync(data);
             await stream.FlushAsync();
-            vm.SetResult("Wyeksportowano szyfrowaną bazę KeePass.");
+            vm.SetResult("Wyeksportowano szyfrowaną bazę KeePass.", OperationMessageKind.Success);
         }
         catch (Exception ex) { vm.SetResult("Nie udało się wyeksportować bazy: " + ex.Message); }
         finally { vm.Busy = false; }

@@ -4,12 +4,14 @@ using Android;
 using Android.App;
 using Android.Content.PM;
 using Android.OS;
+using Android.Views;
 using Avalonia.Android;
 
 namespace PassMgr.Android;
 
 [Activity(Label = "PassMgr", Theme = "@style/MyTheme.NoActionBar", Icon = "@drawable/app_icon",
-    MainLauncher = true, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
+    MainLauncher = true, WindowSoftInputMode = SoftInput.AdjustResize,
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public class MainActivity : AvaloniaMainActivity
 {
     private BleService? _ble;
@@ -26,6 +28,7 @@ public class MainActivity : AvaloniaMainActivity
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
         base.OnCreate(savedInstanceState);
+        Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
 
     protected override void OnResume()

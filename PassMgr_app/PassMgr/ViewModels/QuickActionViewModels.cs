@@ -41,9 +41,19 @@ public partial class QuickActionStepViewModel : ObservableObject
     [ObservableProperty] public partial bool Alt { get; set; }
     [ObservableProperty] public partial bool Shift { get; set; }
     [ObservableProperty] public partial bool Win { get; set; }
-    [ObservableProperty] public partial decimal? DelayMs { get; set; } = 100;
+    [ObservableProperty] public partial decimal? DelayMs { get; set; } = 1000;
     [ObservableProperty] public partial string Text { get; set; } = "";
     [ObservableProperty] public partial int Index { get; set; }
+
+    public double DelaySliderValue
+    {
+        get => (double)Math.Clamp(DelayMs ?? 1000, 100, 5000);
+        set
+        {
+            var snapped = Math.Clamp(Math.Round(value / 100, MidpointRounding.AwayFromZero) * 100, 100, 5000);
+            DelayMs = (decimal)snapped;
+        }
+    }
 
     public static IReadOnlyList<string> StepTypes { get; } = new[] { "KEY", "SHORTCUT", "DELAY", "TEXT" };
     public static IReadOnlyList<string> Keys { get; } = QuickActionRules.Keys;
@@ -81,12 +91,14 @@ public partial class QuickActionStepViewModel : ObservableObject
     partial void OnShiftChanged(bool value) => OnPropertyChanged(nameof(ShortcutPreview));
     partial void OnWinChanged(bool value) => OnPropertyChanged(nameof(ShortcutPreview));
     partial void OnIndexChanged(int value) => OnPropertyChanged(nameof(Number));
+    partial void OnDelayMsChanged(decimal? value) => OnPropertyChanged(nameof(DelaySliderValue));
 
     public QuickActionStep ToStep()
     {
         if (StepType == "DELAY" &&
-            (DelayMs is null || DelayMs.Value != decimal.Truncate(DelayMs.Value)))
-            throw new ArgumentException("Opóźnienie musi być całkowitą liczbą milisekund.");
+            (DelayMs is null || DelayMs.Value is < 100 or > 5000 ||
+             DelayMs.Value != decimal.Truncate(DelayMs.Value)))
+            throw new ArgumentException("Opóźnienie musi wynosić od 100 do 5000 całkowitych milisekund.");
         return StepType switch
         {
             "KEY" => new QuickActionStep(QuickActionStepType.Key, Key),

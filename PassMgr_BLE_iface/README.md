@@ -17,12 +17,18 @@ $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 & $pio device monitor
 ```
 
-The PlatformIO environment is configured for the attached `COM13` device.
-If upload cannot connect, hold BOOT while reconnecting the dongle to enter
+The PlatformIO environment uses the application CDC port (`COM14` in the
+current setup). Upload opens that port at 1200 baud to request ROM bootloader
+mode, waits for the bootloader's new USB serial port, and then runs esptool.
+After flashing, esptool resets the dongle and the application re-enumerates as
+the CDC/HID composite device. Do not select the ROM bootloader port as
+`upload_port`; it disappears when the application is running.
+
+If automatic upload fails, hold BOOT while reconnecting the dongle to enter
 download mode, release BOOT, then retry. If the screen remains black after a
-successful upload and `COM13` still identifies as USB Serial/JTAG, the board
+successful upload and the port still identifies as USB Serial/JTAG, the board
 may still be in the bootloader. Disconnect and reconnect it without holding
-BOOT. Alternatively, while it is in download mode on `COM13`, restart it with:
+BOOT. Alternatively, while it is in download mode, restart it with:
 
 ```powershell
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" `

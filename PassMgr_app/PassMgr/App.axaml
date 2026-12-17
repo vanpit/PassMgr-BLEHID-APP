@@ -11,5 +11,6 @@
 
     <Application.Styles>
         <Fluent2Theme />
+        <StyleInclude Source="avares://PassMgr/Themes/Midnight.axaml" />
     </Application.Styles>
 </Application>
