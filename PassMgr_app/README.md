@@ -12,6 +12,10 @@ blokada telefonu, ręczna blokada sejfu i zniszczenie aktywności powodują
 natychmiastowe rozłączenie. Android może uśpić lub zakończyć proces w tle:
 bez wybudzania urządzenia rozłączenie może nastąpić później, ale po powrocie
 aplikacja sprawdza rzeczywisty czas i nie zachowuje połączenia po limicie.
+Po powrocie wznowienie następuje po odblokowaniu telefonu i sejfu oraz
+przyznaniu wymaganych uprawnień Bluetooth. Ręczne odblokowanie sejfu hasłem
+lub biometrią również ponawia połączenie. Przyczyny zatrzymania, wstrzymania
+i wznowienia BLE są zapisywane w logcat pod tagiem `PassMgr.BLE`.
 Pozostałe zapamiętane dongle monitoruje przez reklamy BLE z UUID usługi PassMgr;
 automatyczny wybór korzysta z uśrednionego RSSI i histerezy. Android 12+
 wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje

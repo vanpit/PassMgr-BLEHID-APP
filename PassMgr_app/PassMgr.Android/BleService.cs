@@ -564,24 +564,29 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         _context.StartActivity(intent);
     }
 
-    public void Start()
+    public void Start(string reason)
     {
         lock (_sync)
         {
-            if (_run is not null) return;
+            if (_run is not null)
+            {
+                global::Android.Util.Log.Info("PassMgr.BLE", $"Start skipped: worker already running; reason={reason}.");
+                return;
+            }
             _run = new CancellationTokenSource();
             if (!_ready || _gatt is null || _callbacks?.Disconnected.Task.IsCompleted != false)
                 SetStatus("Wznawianie automatycznego połączenia BLE.");
             var sessionId = ++_workerSessionId;
-            global::Android.Util.Log.Info("PassMgr.BLE", $"Foreground worker {sessionId} start; retained={_ready}.");
+            global::Android.Util.Log.Info("PassMgr.BLE", $"Foreground worker {sessionId} start; reason={reason}; retained={_ready}.");
             _ = RunWorkerAsync(_run, sessionId);
         }
     }
 
-    public void Stop()
+    public void Stop(string reason)
     {
         lock (_sync)
         {
+            global::Android.Util.Log.Info("PassMgr.BLE", $"Stop; reason={reason}; worker={_run is not null}; retained={_ready}.");
             _run?.Cancel();
             _run = null;
             var adding = _addingDevice || _pendingAdd is not null;
@@ -599,7 +604,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
-    public void Suspend()
+    public void Suspend(string reason)
     {
         lock (_sync)
         {
@@ -617,7 +622,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             StopScanLocked();
             if (!_ready || _callbacks?.Disconnected.Task.IsCompleted != false)
                 CloseConnection();
-            global::Android.Util.Log.Info("PassMgr.BLE", $"Foreground suspended; retained={_ready}.");
+            global::Android.Util.Log.Info("PassMgr.BLE", $"Foreground suspended; reason={reason}; retained={_ready}.");
         }
     }
 

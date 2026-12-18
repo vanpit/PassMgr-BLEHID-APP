@@ -23,6 +23,8 @@ public class MainActivity : AvaloniaMainActivity
     private bool _permissionRequestPending;
     private bool _permissionRequestAttempted;
     private bool _resumed;
+    private bool _destroyed;
+    private BleResumeCoordinator? _bleCoordinator;
     private readonly BackgroundBleTimeout _backgroundTimeout = new();
     private CancellationTokenSource? _disconnectTimer;
     private ScreenOffReceiver? _screenOffReceiver;
@@ -31,10 +33,12 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         _ble = new BleService(this);
+        _bleCoordinator = new BleResumeCoordinator(
+            reason => _ble?.Start(reason), reason => _ble?.Stop(reason));
         _biometric = new BiometricUnlock(this);
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
-        App.DisconnectBleForVaultLock = DisconnectImmediately;
+        App.BleVaultStateChanged = OnVaultStateChanged;
         App.PinnedSchemeDragHaptic = SchemeDragHaptic;
         base.OnCreate(savedInstanceState);
         BackRequested += (_, args) =>
@@ -43,6 +47,7 @@ public class MainActivity : AvaloniaMainActivity
         };
         _screenOffReceiver = new ScreenOffReceiver(this);
         var filter = new IntentFilter(Intent.ActionScreenOff);
+        filter.AddAction(Intent.ActionUserPresent);
         if (OperatingSystem.IsAndroidVersionAtLeast(33))
             RegisterReceiver(_screenOffReceiver, filter, ReceiverFlags.NotExported);
         else
@@ -56,17 +61,33 @@ public class MainActivity : AvaloniaMainActivity
         _resumed = true;
         var expired = _backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime());
         CancelDisconnectTimer();
-        if (expired || IsDeviceLocked()) _ble?.Stop();
-        if (IsDeviceLocked()) return;
-        StartWithPermissions();
+        if (expired) _ble?.Stop("resume: background deadline expired");
+        ReconcileBle("activity resumed");
     }
 
-    private void StartWithPermissions()
+    public override void OnWindowFocusChanged(bool hasFocus)
     {
+        base.OnWindowFocusChanged(hasFocus);
+        if (hasFocus) ReconcileBle("window focus gained");
+    }
+
+    private void ReconcileBle(string reason)
+    {
+        if (_destroyed || _bleCoordinator is null) return;
         var permissions = OperatingSystem.IsAndroidVersionAtLeast(31)
             ? new[] { Manifest.Permission.BluetoothScan, Manifest.Permission.BluetoothConnect }
             : new[] { Manifest.Permission.AccessFineLocation };
         var missing = permissions.Where(p => CheckSelfPermission(p) != Permission.Granted).ToArray();
+        var locked = IsDeviceLocked();
+        var result = _bleCoordinator.Reconcile(_resumed, locked, App.IsVaultUnlocked,
+            missing.Length == 0, reason);
+        if (result != BleResumeResult.Started)
+            global::Android.Util.Log.Info("PassMgr.BLE", $"Resume skipped; reason={reason}; condition={result}.");
+        if (!_resumed || locked)
+        {
+            _biometric?.SetReady(false);
+            return;
+        }
         if (missing.Length != 0)
         {
             _ble?.SetStatus("Wymagana jest zgoda na dostęp do Bluetooth. W razie odmowy zmień uprawnienia w ustawieniach aplikacji.");
@@ -79,7 +100,6 @@ public class MainActivity : AvaloniaMainActivity
             if (!_permissionRequestPending) _biometric?.SetReady(true);
             return;
         }
-        _ble?.Start();
         _biometric?.SetReady(true);
     }
 
@@ -88,11 +108,9 @@ public class MainActivity : AvaloniaMainActivity
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != PermissionRequest) return;
         _permissionRequestPending = false;
-        if (grantResults.Length > 0 && grantResults.All(x => x == Permission.Granted) && _resumed && !IsDeviceLocked())
-            _ble?.Start();
-        else if (grantResults.Length == 0 || grantResults.Any(x => x != Permission.Granted))
+        ReconcileBle("permissions result");
+        if ((grantResults.Length == 0 || grantResults.Any(x => x != Permission.Granted)) && _resumed)
             _ble?.SetStatus("Brak uprawnień Bluetooth. Włącz je w ustawieniach aplikacji.");
-        if (_resumed) _biometric?.SetReady(true);
     }
 
     protected override void OnPause()
@@ -101,8 +119,8 @@ public class MainActivity : AvaloniaMainActivity
         _resumed = false;
         _biometric?.SetReady(false);
         App.StopTextTransfer?.Invoke();
-        _ble?.Suspend();
-        if (IsDeviceLocked()) DisconnectImmediately();
+        _ble?.Suspend("activity paused");
+        if (IsDeviceLocked()) DisconnectImmediately("pause: device locked");
         else StartDisconnectTimer();
         base.OnPause();
     }
@@ -127,7 +145,8 @@ public class MainActivity : AvaloniaMainActivity
             RunOnUiThread(() =>
             {
                 if (!ReferenceEquals(_disconnectTimer, timer) || _resumed) return;
-                if (_backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime())) DisconnectImmediately();
+                if (_backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime()))
+                    DisconnectImmediately("background deadline expired");
             });
         }
         catch (System.OperationCanceledException) when (timer.IsCancellationRequested) { }
@@ -145,28 +164,42 @@ public class MainActivity : AvaloniaMainActivity
         }
     }
 
-    private void DisconnectImmediately()
+    private void DisconnectImmediately(string reason)
     {
         CancelDisconnectTimer();
-        _ble?.Stop();
+        _ble?.Stop(reason);
     }
+
+    private void OnVaultStateChanged(bool _) => RunOnUiThread(() =>
+    {
+        if (_destroyed) return;
+        if (!App.IsVaultUnlocked) DisconnectImmediately("vault locked");
+        else ReconcileBle("vault unlocked");
+    });
 
     private sealed class ScreenOffReceiver(MainActivity activity) : BroadcastReceiver
     {
         public override void OnReceive(Context? context, Intent? intent)
         {
-            if (intent?.Action == Intent.ActionScreenOff) activity.DisconnectImmediately();
+            if (intent?.Action == Intent.ActionScreenOff)
+            {
+                if (!activity._resumed || activity.IsDeviceLocked()) activity.DisconnectImmediately("screen off");
+                else activity.ReconcileBle("stale screen-off broadcast");
+            }
+            else if (intent?.Action == Intent.ActionUserPresent)
+                activity.ReconcileBle("device unlocked");
         }
     }
 
     protected override void OnDestroy()
     {
+        _destroyed = true;
         App.CancelPinnedSchemeDrag();
         if (App.PinnedSchemeDragHaptic == SchemeDragHaptic) App.PinnedSchemeDragHaptic = null;
-        DisconnectImmediately();
+        DisconnectImmediately("activity destroyed");
         if (_screenOffReceiver is not null) UnregisterReceiver(_screenOffReceiver);
         _biometric?.Cancel();
-        if (App.DisconnectBleForVaultLock == DisconnectImmediately) App.DisconnectBleForVaultLock = null;
+        if (App.BleVaultStateChanged == OnVaultStateChanged) App.BleVaultStateChanged = null;
         if (App.BleService == _ble) App.BleService = null;
         if (App.BiometricUnlock == _biometric) App.BiometricUnlock = null;
         base.OnDestroy();

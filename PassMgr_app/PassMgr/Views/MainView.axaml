@@ -37,6 +37,12 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Button.confirm-send">
+      <Setter Property="Height" Value="61.5" />
+      <Setter Property="UseLayoutRounding" Value="False" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
     <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#282D34" />
       <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
@@ -1156,38 +1162,40 @@
     </Grid>
     <Grid IsVisible="{Binding Confirming}" Background="{DynamicResource DialogOverlayBrush}">
       <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
-        <Grid>
-          <StackPanel Spacing="12" IsVisible="{Binding !SchemeMissingOldPassword}">
-            <TextBlock Text="Potwierdź wpisywanie" FontSize="20" FontWeight="Bold" />
-            <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
-            <Border IsVisible="{Binding SchemeConfirmationSequence, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                    Background="{Binding SchemeConfirmationColor}" CornerRadius="10" Padding="12">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                <Viewbox Width="26" Height="26" VerticalAlignment="Center">
-                  <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding SchemeConfirmation}"
-                                  ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
-                </Viewbox>
-                <TextBlock Grid.Column="1" Text="{Binding SchemeConfirmationSequence}" Foreground="White"
-                           TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
-              </Grid>
-            </Border>
-            <TextBlock Text="Sprawdź, czy właściwe okno na komputerze ma fokus. Hasło zostanie wpisane do aktywnego pola." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" />
-            <Button Classes="accent" Content="Potwierdź wysłanie" Command="{Binding ConfirmTypingCommand}" HorizontalAlignment="Stretch" />
-            <Button Content="Anuluj" Command="{Binding CancelConfirmationCommand}"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          </StackPanel>
-          <StackPanel Spacing="12" IsVisible="{Binding SchemeMissingOldPassword}">
-            <TextBlock Text="Brak starego hasła" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
-            <Border Background="#C2410C" CornerRadius="10" Padding="12">
-              <TextBlock Text="Ten wpis nie posiada poprzedniego hasła." Foreground="White"
-                         TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"
-                         VerticalAlignment="Center" FontWeight="SemiBold" />
-            </Border>
-            <Button Content="OK" Command="{Binding CancelConfirmationCommand}"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <Grid>
+            <StackPanel Spacing="12" IsVisible="{Binding !SchemeMissingOldPassword}">
+                <TextBlock Text="Potwierdź wpisywanie" FontSize="20" FontWeight="Bold" />
+                <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
+                <Border IsVisible="{Binding SchemeConfirmationSequence, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                        Background="{Binding SchemeConfirmationColor}" CornerRadius="10" Padding="12">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <Viewbox Width="26" Height="26" VerticalAlignment="Center">
+                      <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding SchemeConfirmation}"
+                                      ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="{Binding SchemeConfirmationSequence}" Foreground="White"
+                               TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+                  </Grid>
+                </Border>
+                <TextBlock Text="Sprawdź, czy właściwe okno na komputerze ma fokus. Hasło zostanie wpisane do aktywnego pola." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" />
+                <Button Classes="accent confirm-send" Content="Potwierdź wysłanie" Command="{Binding ConfirmTypingCommand}" HorizontalAlignment="Stretch" />
+                <Button Content="Anuluj" Command="{Binding CancelConfirmationCommand}"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            </StackPanel>
+            <StackPanel Spacing="12" IsVisible="{Binding SchemeMissingOldPassword}">
+                <TextBlock Text="Brak starego hasła" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
+                <Border Background="#C2410C" CornerRadius="10" Padding="12">
+                  <TextBlock Text="Ten wpis nie posiada poprzedniego hasła." Foreground="White"
+                             TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"
+                             VerticalAlignment="Center" FontWeight="SemiBold" />
+                </Border>
+                <Button Content="OK" Command="{Binding CancelConfirmationCommand}"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            </StackPanel>
         </Grid>
+        </ScrollViewer>
       </Border>
     </Grid>
     <Grid IsVisible="{Binding Deleting}" Background="{DynamicResource DialogOverlayBrush}">

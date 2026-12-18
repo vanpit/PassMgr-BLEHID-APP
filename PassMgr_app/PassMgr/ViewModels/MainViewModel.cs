@@ -21,6 +21,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IBleService? _ble;
     private readonly VaultStore _vault;
     private readonly IBiometricUnlock? _biometric;
+    private readonly Action<bool>? _onVaultStateChanged;
     private VaultEntry? _selected;
     private TypingMode _typingMode;
     private VaultEntry? _editingEntry;
@@ -163,13 +164,18 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
-        App.BleService, App.BiometricUnlock) { }
+        App.BleService, App.BiometricUnlock, App.ReportVaultState)
+    {
+        App.ReportVaultState(false);
+    }
 
-    public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric)
+    public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
+        Action<bool>? onVaultStateChanged = null)
     {
         _vault = vault;
         _ble = ble;
         _biometric = biometric;
+        _onVaultStateChanged = onVaultStateChanged;
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
         if (_ble is not null) GlobalTypingDelay = _ble.GlobalTypingDelay;
@@ -213,6 +219,7 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnUnlockedChanged(bool value)
     {
+        _onVaultStateChanged?.Invoke(value);
         OnPropertyChanged(nameof(Locked));
         OnPropertyChanged(nameof(CanSaveTextContent));
         if (!value)
@@ -602,7 +609,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (Busy) return;
         _vault.Lock();
-        App.DisconnectBleForVaultLock?.Invoke();
+        Unlocked = false;
         Entries.Clear();
         QuickActions.Clear();
         QuickActionSteps.Clear();
@@ -612,7 +619,6 @@ public partial class MainViewModel : ViewModelBase
         EditingQuickAction = QuickActionMenuVisible = QuickActionDeleting = RestoreConfirming = false;
         ClearRestoreData();
         ClearForm();
-        Unlocked = false;
         SetResult("");
     }
 

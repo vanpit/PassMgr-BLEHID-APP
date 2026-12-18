@@ -15,7 +15,13 @@ public partial class App : Application
     public static event System.Action? PinnedSchemeDragCanceled;
     public static void CancelPinnedSchemeDrag() => PinnedSchemeDragCanceled?.Invoke();
     public static System.Action? PinnedSchemeDragHaptic { get; set; }
-    public static System.Action? DisconnectBleForVaultLock { get; set; }
+    public static bool IsVaultUnlocked { get; private set; }
+    public static System.Action<bool>? BleVaultStateChanged { get; set; }
+    public static void ReportVaultState(bool unlocked)
+    {
+        IsVaultUnlocked = unlocked;
+        BleVaultStateChanged?.Invoke(unlocked);
+    }
     public static IBleService? BleService { get; set; }
     public static IBiometricUnlock? BiometricUnlock { get; set; }
     public override void Initialize()

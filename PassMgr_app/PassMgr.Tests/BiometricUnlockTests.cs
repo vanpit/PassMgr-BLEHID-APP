@@ -17,7 +17,8 @@ public class BiometricUnlockTests
             using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
             vault.Create("correct master");
             vault.Lock();
-            var vm = new MainViewModel(vault, null, null) { MasterPassword = password };
+            var vaultStates = new List<bool>();
+            var vm = new MainViewModel(vault, null, null, vaultStates.Add) { MasterPassword = password };
             var transitions = new List<bool>();
             vm.PropertyChanged += (_, e) =>
             {
@@ -30,6 +31,7 @@ public class BiometricUnlockTests
             Assert.Equal(succeeds, vm.Unlocked);
             Assert.False(vm.Unlocking);
             Assert.False(vm.Busy);
+            Assert.Equal(succeeds ? new[] { true } : Array.Empty<bool>(), vaultStates);
             if (!succeeds) Assert.Contains("Nie udało się otworzyć sejfu", vm.Result);
         }
         finally { Directory.Delete(directory, true); }
@@ -50,7 +52,8 @@ public class BiometricUnlockTests
             var authentication = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var biometric = new FakeBiometric { Authentication = authentication };
             await biometric.EnableAsync("correct master");
-            var vm = new MainViewModel(vault, null, biometric);
+            var vaultStates = new List<bool>();
+            var vm = new MainViewModel(vault, null, biometric, vaultStates.Add);
             var transitions = new List<bool>();
             vm.PropertyChanged += (_, e) =>
             {
@@ -67,6 +70,7 @@ public class BiometricUnlockTests
             Assert.Equal(succeeds, vm.Unlocked);
             Assert.False(vm.Unlocking);
             Assert.False(vm.Busy);
+            Assert.Equal(succeeds ? new[] { true } : Array.Empty<bool>(), vaultStates);
             if (!succeeds) Assert.Contains("Nie udało się odblokować biometrycznie", vm.Result);
         }
         finally { Directory.Delete(directory, true); }
@@ -133,7 +137,8 @@ public class BiometricUnlockTests
             vault.Create("correct master");
             vault.Lock();
             var biometric = new FakeBiometric();
-            var vm = new MainViewModel(vault, null, biometric) { MasterPassword = "wrong", EnableBiometrics = true };
+            var vaultStates = new List<bool>();
+            var vm = new MainViewModel(vault, null, biometric, vaultStates.Add) { MasterPassword = "wrong", EnableBiometrics = true };
             await vm.UnlockCommand.ExecuteAsync(null);
             Assert.False(vm.Unlocked);
             Assert.False(biometric.IsEnabled);
@@ -158,6 +163,7 @@ public class BiometricUnlockTests
             vm.MasterPassword = "correct master";
             await vm.UnlockCommand.ExecuteAsync(null);
             Assert.True(vm.Unlocked);
+            Assert.Equal(new[] { true, false, true, false, true }, vaultStates);
         }
         finally { Directory.Delete(directory, true); }
     }
