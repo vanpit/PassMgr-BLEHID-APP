@@ -119,6 +119,12 @@
       <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
     </Style>
+    <Style Selector="TextBlock.scheme-header-count">
+      <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+    </Style>
+    <Style Selector="TextBlock.scheme-header-count.expanded">
+      <Setter Property="Foreground" Value="{Binding #EntrySchemesHeaderLabel.Foreground}" />
+    </Style>
     <Style Selector="ToggleButton.text-shortcuts, Button.text-shortcuts-help">
       <Setter Property="Width" Value="48" />
       <Setter Property="Height" Value="48" />
@@ -1063,17 +1069,18 @@
               </Expander.Template>
               <Expander.Header>
                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" VerticalAlignment="Center">
-                  <TextBlock Text="Schematy wpisywania" FontWeight="SemiBold" FontSize="16"
+                  <TextBlock x:Name="EntrySchemesHeaderLabel" Text="Schematy wpisywania" FontWeight="SemiBold" FontSize="16"
                              VerticalAlignment="Center" Margin="0" Padding="0" />
                   <TextBlock Grid.Column="1" Text="{Binding SchemeSelectionCountText}"
-                             Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12"
+                             Classes="scheme-header-count" Classes.expanded="{Binding #EntrySchemesExpander.IsExpanded}"
+                             FontWeight="SemiBold" FontSize="12" Opacity="1"
                              VerticalAlignment="Center" Margin="0" Padding="0" />
                   <Canvas Grid.Column="2" Width="24" Height="24"
                           HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                     <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryTextBrush}"
                           StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                           IsVisible="{Binding !#EntrySchemesExpander.IsExpanded}" Data="M 6,9 L 12,15 L 18,9" />
-                    <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryTextBrush}"
+                    <Path Width="24" Height="24" Stretch="None" Stroke="{Binding #EntrySchemesHeaderLabel.Foreground}" Opacity="1"
                           StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                           IsVisible="{Binding #EntrySchemesExpander.IsExpanded}" Data="M 6,15 L 12,9 L 18,15" />
                   </Canvas>
