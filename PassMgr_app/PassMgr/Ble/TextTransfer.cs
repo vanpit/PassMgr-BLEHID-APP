@@ -108,4 +108,42 @@ public static class TextTransfer
         }
         cancellationToken.ThrowIfCancellationRequested();
     }
+
+    public static async Task<string> WaitForReplyAsync(Task<string> reply, Func<CancellationToken, Task>? cancel,
+        TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        var timedOut = Task.Delay(Timeout.InfiniteTimeSpan, deadline.Token);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = cancellationToken.Register(() => stopped.TrySetResult());
+        try
+        {
+            var completed = await Task.WhenAny(reply, stopped.Task, timedOut);
+            Exception? cancelError = null;
+            if (completed == stopped.Task && !reply.IsCompleted && !deadline.IsCancellationRequested && cancel is not null)
+            {
+                try { await cancel(deadline.Token); }
+                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+                {
+                    cancelError = ex;
+                }
+            }
+
+            if (deadline.IsCancellationRequested ||
+                (!reply.IsCompleted && await Task.WhenAny(reply, timedOut) == timedOut))
+                throw new TimeoutException("Brak odpowiedzi dongla przez 30 sekund.");
+            var result = await reply;
+            if (cancelError is not null)
+                throw new InvalidOperationException("Nie udało się wysłać anulowania bieżącego fragmentu.", cancelError);
+            return result;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Brak odpowiedzi dongla przez 30 sekund.");
+        }
+        finally
+        {
+            deadline.Cancel();
+        }
+    }
 }

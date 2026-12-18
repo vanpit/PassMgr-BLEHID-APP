@@ -1448,6 +1448,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
 
         var configChanged = false;
+        TimeoutException? replyTimeout = null;
         try
         {
             var chunks = await Task.Run(() => TextTransfer.Prepare(text, capabilities, cancellationToken), cancellationToken);
@@ -1473,20 +1474,19 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 try
                 {
                     await WriteAsync(gatt, command, callback, payload, CancellationToken.None);
-                    var cancellation = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                    Exception? cancelError = null;
-                    if (await Task.WhenAny(reply.Task, cancellation) == cancellation && !reply.Task.IsCompleted &&
-                        _operations.Contains("cancel"))
+                    string response;
+                    try
                     {
-                        try { await CancelTypingAsync(); }
-                        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
-                        {
-                            cancelError = ex;
-                        }
+                        response = await TextTransfer.WaitForReplyAsync(reply.Task,
+                            _operations.Contains("cancel") ? CancelTypingAsync : null,
+                            TimeSpan.FromSeconds(30), cancellationToken);
                     }
-                    var code = GetReplyCode(await reply.Task.WaitAsync(TimeSpan.FromSeconds(30)));
-                    if (cancelError is not null)
-                        throw new InvalidOperationException("Nie udało się wysłać anulowania bieżącego fragmentu.", cancelError);
+                    catch (TimeoutException ex)
+                    {
+                        replyTimeout = ex;
+                        throw;
+                    }
+                    var code = GetReplyCode(response);
                     if (code is "cancelled" or "błąd: cancelled")
                         throw new System.OperationCanceledException(cancellationToken);
                     if (code != "completed")
@@ -1505,8 +1505,17 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             {
                 if (configChanged && !callback.Disconnected.Task.IsCompleted)
                 {
-                    await SetTypingIntervalAsync(gatt, command, callback, previousInterval);
-                    SavePendingInterval(expectedDeviceId, null);
+                    try
+                    {
+                        await SetTypingIntervalAsync(gatt, command, callback, previousInterval);
+                        SavePendingInterval(expectedDeviceId, null);
+                    }
+                    catch (Exception ex) when (replyTimeout is not null)
+                    {
+                        throw new InvalidOperationException(replyTimeout.Message +
+                            " Nie udało się przywrócić opóźnienia dongla: " + ex.Message,
+                            new System.AggregateException(replyTimeout, ex));
+                    }
                 }
             }
             finally { lock (_sync) { _activeTypeId = 0; _sending = false; } }
@@ -1525,7 +1534,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         _keyIntervalMs = interval;
     }
 
-    public async Task CancelTypingAsync()
+    public Task CancelTypingAsync() => CancelTypingAsync(CancellationToken.None);
+
+    private async Task CancelTypingAsync(CancellationToken cancellationToken)
     {
         BluetoothGatt gatt;
         BluetoothGattCharacteristic command;
@@ -1541,7 +1552,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             cancelId = ++_nextId;
             if (cancelId == 0) cancelId = ++_nextId;
         }
-        await WriteAsync(gatt, command, callback, Protocol.TransferEnvelope(cancelId, "cancel"), CancellationToken.None);
+        await WriteAsync(gatt, command, callback, Protocol.TransferEnvelope(cancelId, "cancel"), cancellationToken);
     }
 
     private void HandleEvent(byte[] value)

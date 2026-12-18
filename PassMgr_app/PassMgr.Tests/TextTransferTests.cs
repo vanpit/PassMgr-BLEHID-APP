@@ -129,6 +129,82 @@ public class TextTransferTests
         Assert.Equal(new[] { 20 }, reports);
     }
 
+    [Fact]
+    public async Task MissingReplyTimesOutWithoutSendingNextChunk()
+    {
+        var chunks = Prepare(new string('a', 50));
+        var calls = 0;
+        var reports = new List<int>();
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => TextTransfer.SendAsync(chunks, async _ =>
+        {
+            calls++;
+            await TextTransfer.WaitForReplyAsync(reply.Task, null, TimeSpan.FromMilliseconds(100), CancellationToken.None);
+        }, new InlineProgress<int>(reports.Add), CancellationToken.None));
+        Assert.Contains("Brak odpowiedzi dongla", error.Message);
+        Assert.Equal(1, calls);
+        Assert.Empty(reports);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopWaitsForReplyWithinOriginalDeadline(bool supportsCancel)
+    {
+        using var cts = new CancellationTokenSource();
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelCalls = 0;
+        Func<CancellationToken, Task>? cancel = supportsCancel ? _ =>
+        {
+            cancelCalls++;
+            return Task.CompletedTask;
+        } : null;
+        var wait = TextTransfer.WaitForReplyAsync(reply.Task, cancel, TimeSpan.FromMilliseconds(150), cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAsync<TimeoutException>(() => wait);
+        Assert.Equal(supportsCancel ? 1 : 0, cancelCalls);
+    }
+
+    [Fact]
+    public async Task StopCancelIsBoundedByReplyDeadline()
+    {
+        using var cts = new CancellationTokenSource();
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = TextTransfer.WaitForReplyAsync(reply.Task,
+            token => Task.Delay(Timeout.InfiniteTimeSpan, token), TimeSpan.FromMilliseconds(100), cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAsync<TimeoutException>(() => wait);
+    }
+
+    [Fact]
+    public async Task CompletedReplyDoesNotTriggerCancelAfterwards()
+    {
+        using var cts = new CancellationTokenSource();
+        var cancelCalls = 0;
+        var result = await TextTransfer.WaitForReplyAsync(Task.FromResult("completed"), _ =>
+        {
+            cancelCalls++;
+            return Task.CompletedTask;
+        }, TimeSpan.FromSeconds(5), cts.Token);
+        cts.Cancel();
+        Assert.Equal("completed", result);
+        Assert.Equal(0, cancelCalls);
+    }
+
+    [Fact]
+    public async Task StopSendsCancelAndReturnsDongleReply()
+    {
+        using var cts = new CancellationTokenSource();
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = TextTransfer.WaitForReplyAsync(reply.Task, _ =>
+        {
+            reply.SetResult("cancelled");
+            return Task.CompletedTask;
+        }, TimeSpan.FromSeconds(5), cts.Token);
+        cts.Cancel();
+        Assert.Equal("cancelled", await wait);
+    }
+
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
     {
         public void Report(T value) => report(value);
