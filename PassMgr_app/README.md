@@ -67,7 +67,7 @@ donglem; aplikacja sprawdza jego zgłoszone możliwości przed wysłaniem całej
 sekwencji. Dla rozszerzenia 1.2 pobiera również `macroCapabilities`, nawet
 jeżeli operacja nie figuruje w `info.operations`; bazowe `protocolVersion`
 pozostaje wtedy równe `1.0`. Wyniki operacji są wyświetlane we wspólnym
-obszarze pod listą loginów: sukcesy na turkusowo, informacje na niebiesko,
+obszarze pod statusem połączenia dongla: sukcesy na turkusowo, informacje na niebiesko,
 ostrzeżenia na bursztynowo, błędy na czerwono. Sukces znika po 3 sekundach;
 błąd pozostaje do następnej operacji. Nowy komunikat zastępuje poprzedni.
 Diagnostyka BLE zawiera timestampy, stany bondingu, kody/statusy GATT oraz

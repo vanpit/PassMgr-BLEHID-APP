@@ -36,6 +36,10 @@ public class MainActivity : AvaloniaMainActivity
         App.BiometricUnlock = _biometric;
         App.DisconnectBleForVaultLock = DisconnectImmediately;
         base.OnCreate(savedInstanceState);
+        BackRequested += (_, args) =>
+        {
+            if (App.CloseTextDrawer?.Invoke() == true) args.Handled = true;
+        };
         _screenOffReceiver = new ScreenOffReceiver(this);
         var filter = new IntentFilter(Intent.ActionScreenOff);
         if (OperatingSystem.IsAndroidVersionAtLeast(33))
@@ -151,12 +155,6 @@ public class MainActivity : AvaloniaMainActivity
         {
             if (intent?.Action == Intent.ActionScreenOff) activity.DisconnectImmediately();
         }
-    }
-
-    public override void OnBackPressed()
-    {
-        if (App.CloseTextDrawer?.Invoke() == true) return;
-        base.OnBackPressed();
     }
 
     protected override void OnDestroy()

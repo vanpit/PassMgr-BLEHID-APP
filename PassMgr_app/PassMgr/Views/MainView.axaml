@@ -212,6 +212,10 @@
             </Grid>
           </Grid>
         </Border>
+        <TextBlock Text="{Binding Result}" Classes="operation-message"
+                   Classes.success="{Binding ResultIsSuccess}" Classes.warning="{Binding ResultIsWarning}"
+                   Classes.error="{Binding ResultIsError}" TextWrapping="Wrap"
+                   IsVisible="{Binding Result, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <StackPanel IsVisible="{Binding Unlocked}" Spacing="8">
           <TextBlock Text="SZYBKIE AKCJE" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" FontWeight="SemiBold" />
           <TextBlock Text="Brak połączenia — przytrzymaj przycisk, aby edytować."
@@ -306,10 +310,6 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </StackPanel>
-        <TextBlock Text="{Binding Result}" Classes="operation-message"
-                   Classes.success="{Binding ResultIsSuccess}" Classes.warning="{Binding ResultIsWarning}"
-                   Classes.error="{Binding ResultIsError}" TextWrapping="Wrap"
-                   IsVisible="{Binding Result, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <TextBlock Text="Trwa operacja..." IsVisible="{Binding OtherBusy}" Foreground="{DynamicResource SecondaryTextBrush}" />
       </StackPanel>
     </ScrollViewer>

@@ -7,6 +7,24 @@ namespace PassMgr.Tests;
 public class TextDrawerTests
 {
     [Fact]
+    public void BackClosesHelpThenDrawerAndLeavesOtherBackHandlingAvailable()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeBle(), null)
+        {
+            TextDrawerOpen = true,
+            TextShortcutsHelpOpen = true
+        };
+
+        Assert.True(vm.CloseTextDrawer());
+        Assert.False(vm.TextShortcutsHelpOpen);
+        Assert.True(vm.TextDrawerOpen);
+        Assert.True(vm.CloseTextDrawer());
+        Assert.False(vm.TextDrawerOpen);
+        Assert.False(vm.CloseTextDrawer());
+    }
+
+    [Fact]
     public async Task ValidActionsSendImmediatelyWithoutGlobalOverlayAndRemainStoppable()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
