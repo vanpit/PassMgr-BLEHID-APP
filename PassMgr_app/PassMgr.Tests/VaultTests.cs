@@ -2,12 +2,36 @@ using System.Text;
 using KeePassLib;
 using KeePassLib.Keys;
 using KeePassLib.Serialization;
+using PassMgr.Ble;
 using PassMgr.Vault;
 
 namespace PassMgr.Tests;
 
 public class VaultTests
 {
+    [Fact]
+    public void InputSchemesInitializeOnceAndEntriesReceiveThreeDefaultBindings()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-scheme-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "vault.kdbx");
+            using var vault = new VaultStore(path);
+            vault.Create("test master password");
+            Assert.Equal(10, vault.InputSchemes().Count);
+            vault.Add("Example", "alice", "secret");
+            var entry = Assert.Single(vault.Entries());
+            Assert.Equal(
+                new[] { InputSchemeRules.LoginPasswordEnterId, InputSchemeRules.PasswordId, InputSchemeRules.OldPasswordId },
+                entry.InputSchemeIds);
+            vault.Lock();
+            vault.Open("test master password");
+            Assert.Equal(10, vault.InputSchemes().Count);
+            Assert.Equal(3, Assert.Single(vault.Entries()).InputSchemeIds!.Count);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
     [Fact]
     public void EditedAndRotatedPasswordsSurviveReopenAndExport()
     {

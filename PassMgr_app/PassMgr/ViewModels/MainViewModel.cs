@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Threading;
 using Avalonia.Threading;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PassMgr.Ble;
@@ -37,6 +38,9 @@ public partial class MainViewModel : ViewModelBase
     private CancellationTokenSource? _textCancellation;
     private double _drawerHeight = 400;
     private bool _drawerTextLoadedFromVault;
+    private InputScheme? _pendingScheme;
+    private VaultEntry? _schemeEntry;
+    private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
@@ -102,6 +106,12 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string TextTransferMessage { get; set; } = "";
     [ObservableProperty] public partial int TextSent { get; private set; }
     [ObservableProperty] public partial double TextDelay { get; set; } = 10;
+    [ObservableProperty] public partial double GlobalTypingDelay { get; set; } = 30;
+    [ObservableProperty] public partial bool SchemeActionOverlayOpen { get; set; }
+    [ObservableProperty] public partial string SchemeConfirmationSequence { get; private set; } = "";
+    [ObservableProperty] public partial string SchemeConfirmationColor { get; private set; } = "#2563EB";
+    [ObservableProperty] public partial InputScheme? SchemeConfirmation { get; private set; }
+    [ObservableProperty] public partial bool SchemeMissingOldPassword { get; private set; }
     public double DrawerHeight => _drawerHeight;
     public double DrawerOffset => TextDrawerOpen ? 0 : Math.Max(0, _drawerHeight - 36);
     public double DrawerArrowAngle => TextDrawerOpen ? 180 : 0;
@@ -118,6 +128,8 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<SavedTextContent> SavedContents { get; } = new();
     public ObservableCollection<HidDeviceStatus> HidDevices { get; } = new();
     public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
+    public ObservableCollection<InputScheme> InputSchemes { get; } = new();
+    public ObservableCollection<InputSchemeSelectionViewModel> InputSchemeSelections { get; } = new();
     public bool Locked => !Unlocked;
     public bool CanInteract => !Busy;
     public bool OtherBusy => Busy && !Unlocking && !TextSending;
@@ -133,6 +145,7 @@ public partial class MainViewModel : ViewModelBase
     public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
     public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
+    public double InputSchemeButtonSize => Math.Max(44, (Math.Min(Math.Max(_screenWidth - 56, 240), 720) - 32) / 5);
     public bool CanAddQuickAction => QuickActions.Count < QuickActionRules.MaximumActions;
     public int QuickActionCount => QuickActions.Count;
     public bool CanAddQuickActionStep => QuickActionSteps.Count < QuickActionRules.MaximumSteps;
@@ -159,6 +172,7 @@ public partial class MainViewModel : ViewModelBase
         _biometric = biometric;
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
+        if (_ble is not null) GlobalTypingDelay = _ble.GlobalTypingDelay;
         if (_ble is null) return;
         Status = _ble.Status;
         Connected = _ble.IsConnected;
@@ -225,17 +239,26 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanSaveQuickAction));
         OnPropertyChanged(nameof(CanSaveTextContent));
         OnPropertyChanged(nameof(CanRestore));
-        foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var entry in Entries)
+        {
+            entry.RefreshCanType();
+            foreach (var scheme in entry.Schemes) scheme.Refresh();
+        }
         foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnUnlockingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
     partial void OnTextSendingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
     partial void OnConnectedChanged(bool value)
     {
+        if (!value) SchemeActionOverlayOpen = false;
         OnPropertyChanged(nameof(CanType));
         OnPropertyChanged(nameof(CanSendText));
         OnPropertyChanged(nameof(QuickActionsDisconnected));
-        foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var entry in Entries)
+        {
+            entry.RefreshCanType();
+            foreach (var scheme in entry.Schemes) scheme.Refresh();
+        }
         foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnShowPasswordChanged(bool value) => OnPropertyChanged(nameof(PasswordMask));
@@ -273,6 +296,21 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(TextProgress));
         OnPropertyChanged(nameof(TextProgressPercent));
     }
+    partial void OnGlobalTypingDelayChanged(double value)
+    {
+        OnPropertyChanged(nameof(GlobalTypingDelayLabel));
+        if (_ble is not null && value is >= 10 and <= 100 && value % 5 == 0)
+            _ = SetGlobalTypingDelayAsync((int)value);
+    }
+
+    public string GlobalTypingDelayLabel => $"{GlobalTypingDelay:0} ms";
+    private async Task SetGlobalTypingDelayAsync(int value)
+    {
+        if (_ble is null) return;
+        try { await _ble.SetGlobalTypingDelayAsync(value); }
+        catch (Exception ex) { SetResult("Nie udało się ustawić opóźnienia: " + ex.Message); }
+    }
+
     partial void OnTextDelayChanged(double value)
     {
         OnPropertyChanged(nameof(TextDelayLabel));
@@ -584,6 +622,7 @@ public partial class MainViewModel : ViewModelBase
         if (!Unlocked || Busy) return;
         ClearForm();
         Editing = false;
+        PrepareSchemeSelections(null);
         SetResult("");
         Adding = true;
     }
@@ -597,6 +636,7 @@ public partial class MainViewModel : ViewModelBase
         NewTitle = entry.Title;
         NewUsername = entry.Username;
         NewPassword = _vault.Password(entry.Id);
+        PrepareSchemeSelections(entry.InputSchemeIds);
         SetResult("");
         Adding = true;
     }
@@ -630,10 +670,16 @@ public partial class MainViewModel : ViewModelBase
             var password = NewPassword;
             var entry = _editingEntry;
             var preservePrevious = _generatedReplacement;
+            var availableIds = InputSchemeSelections.Select(selection => selection.Scheme.Id).ToHashSet();
+            var selectedIds = InputSchemeSelections.Where(selection => selection.Selected)
+                .Select(selection => selection.Scheme.Id).ToHashSet();
+            var schemeIds = _initialSchemeIds.Where(id => selectedIds.Contains(id) || !availableIds.Contains(id))
+                .Concat(InputSchemeSelections.Where(selection => selection.Selected).Select(selection => selection.Scheme.Id))
+                .Distinct().ToArray();
             await Task.Run(() =>
             {
-                if (entry is null) _vault.Add(title, username, password);
-                else _vault.Update(entry.Id, title, username, password, preservePrevious);
+                if (entry is null) _vault.Add(title, username, password, schemeIds);
+                else _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds);
             });
             Adding = false;
             ClearForm();
@@ -644,9 +690,82 @@ public partial class MainViewModel : ViewModelBase
         finally { Busy = false; }
     }
 
+    public void PrepareScheme(VaultEntry entry, InputScheme scheme)
+    {
+        if (!CanType || !Unlocked || _ble is null) return;
+        _selected = entry;
+        _schemeEntry = entry;
+        _pendingScheme = scheme;
+        _confirmedDeviceId = _ble.ActiveDeviceId;
+        var unavailable = SchemeHasUnavailableData(entry, scheme);
+        if (unavailable)
+        {
+            _pendingScheme = null;
+            SchemeMissingOldPassword = true;
+            SchemeConfirmationSequence = "";
+            ConfirmationText = entry.Title;
+            SetResult("");
+            Confirming = true;
+            return;
+        }
+        SchemeMissingOldPassword = false;
+        SchemeConfirmationSequence = InputSchemeRules.Describe(scheme.Operations);
+        SchemeConfirmationColor = scheme.BackgroundColor;
+        SchemeConfirmation = scheme;
+        ConfirmationText = $"Wykonać schemat „{scheme.Name}” dla „{entry.Title}”?  Docelowy dongiel: {_ble.ActiveDeviceName}.";
+        SetResult("");
+        Confirming = true;
+    }
+
+    public async Task ReorderEntrySchemesAsync(EntryViewModel item, int from, int to)
+    {
+        if (!item.CanReorderSchemes || !Entries.Contains(item) || from == to) return;
+        Busy = true;
+        var previous = item.Entry;
+        try
+        {
+            var ids = (previous.InputSchemeIds ?? Array.Empty<Guid>()).ToArray();
+            var visibleIds = item.Schemes.Select(button => button.Scheme.Id).ToList();
+            var moved = visibleIds[from];
+            visibleIds.RemoveAt(from);
+            visibleIds.Insert(to, moved);
+            var visibleSet = visibleIds.ToHashSet();
+            var next = 0;
+            var orderedIds = ids.Select(id => visibleSet.Contains(id) ? visibleIds[next++] : id).ToArray();
+            item.SetSchemeOrder(previous with { InputSchemeIds = orderedIds }, from, to);
+            await Task.Run(() => _vault.ReorderInputSchemes(previous.Id, ids, orderedIds));
+            SetResult("Kolejność schematów zapisana.", OperationMessageKind.Success);
+        }
+        catch (Exception ex)
+        {
+            item.RestoreSchemeOrder(previous);
+            SetResult("Nie udało się zapisać kolejności schematów: " + ex.Message);
+        }
+        finally { Busy = false; }
+    }
+
+    public void OpenSchemeAction(VaultEntry entry)
+    {
+        if (!CanType || !Unlocked) return;
+        _schemeEntry = entry;
+        SchemeActionOverlayOpen = true;
+    }
+    public void CloseSchemeAction() => SchemeActionOverlayOpen = false;
+    public void ChooseSchemeAction(InputScheme scheme)
+    {
+        var entry = _schemeEntry;
+        SchemeActionOverlayOpen = false;
+        if (entry is not null) PrepareScheme(entry, scheme);
+    }
+    private static bool SchemeHasUnavailableData(VaultEntry entry, InputScheme scheme) =>
+        scheme.Operations.Any(operation =>
+            operation.Type == InputSchemeOperationType.OldPassword && !entry.HasPreviousPassword);
+
     public void PrepareTyping(VaultEntry entry, TypingMode mode)
     {
         if (!CanType || !Unlocked || _ble is null) return;
+        SchemeConfirmationSequence = "";
+        SchemeMissingOldPassword = false;
         _selected = entry;
         _typingMode = mode;
         _confirmedDeviceId = _ble.ActiveDeviceId;
@@ -670,11 +789,28 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void CancelConfirmation() { Confirming = Deleting = false; _selected = null; }
+    private void CancelConfirmation()
+    {
+        Confirming = Deleting = false;
+        _selected = null;
+        _schemeEntry = null;
+        _pendingScheme = null;
+        SchemeConfirmationSequence = "";
+        SchemeMissingOldPassword = false;
+    }
 
     [RelayCommand]
     private async Task ConfirmTypingAsync()
     {
+        if (SchemeMissingOldPassword)
+        {
+            Confirming = false;
+            SchemeMissingOldPassword = false;
+            SchemeConfirmationSequence = "";
+            _selected = null;
+            _pendingScheme = null;
+            return;
+        }
         var entry = _selected;
         var targetDeviceId = _confirmedDeviceId;
         Confirming = false;
@@ -692,10 +828,23 @@ public partial class MainViewModel : ViewModelBase
         Busy = true;
         try
         {
+            if (_pendingScheme is not null)
+            {
+                var previousPassword = entry.HasPreviousPassword
+                    ? _vault.PreviousPassword(entry.Id)
+                    : null;
+                var steps = InputSchemeRules.ToQuickActionSteps(_pendingScheme, entry.Username,
+                    _vault.Password(entry.Id), previousPassword);
+                SetTypingResult(await _ble.TypeQuickActionForDeviceAsync(steps, targetDeviceId));
+                _pendingScheme = null;
+            }
+            else
+            {
             var password = _typingMode == TypingMode.PreviousPassword
                 ? _vault.PreviousPassword(entry.Id) : _vault.Password(entry.Id);
             SetTypingResult(await _ble.TypeForDeviceAsync(entry.Username, password,
                 _typingMode != TypingMode.LoginAndPassword, targetDeviceId));
+            }
         }
         catch (Exception ex) { SetResult(ex.Message); }
         finally { Busy = false; }
@@ -869,7 +1018,11 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(DeviceManagerModeText));
         OnPropertyChanged(nameof(CanType));
         OnPropertyChanged(nameof(CanSendText));
-        foreach (var entry in Entries) entry.RefreshCanType();
+        foreach (var entry in Entries)
+        {
+            entry.RefreshCanType();
+            foreach (var scheme in entry.Schemes) scheme.Refresh();
+        }
         foreach (var action in QuickActions) action.RefreshButtonState();
     }
 
@@ -1158,6 +1311,7 @@ public partial class MainViewModel : ViewModelBase
         Editing = false;
         _editingEntry = null;
         _generatedReplacement = false;
+        _initialSchemeIds = Array.Empty<Guid>();
     }
 
     private void Refresh()
@@ -1165,12 +1319,34 @@ public partial class MainViewModel : ViewModelBase
         var all = _vault.Entries();
         var filtered = all.Where(e => e.Title.Contains(Search, StringComparison.CurrentCultureIgnoreCase)
             || e.Username.Contains(Search, StringComparison.CurrentCultureIgnoreCase));
+        RefreshInputSchemes();
         Entries.Clear();
         foreach (var entry in filtered) Entries.Add(new EntryViewModel(this, entry));
         CountText = $"{Entries.Count} / {all.Count}";
         RefreshQuickActions();
         RefreshSavedContents();
     }
+
+    private void RefreshInputSchemes()
+    {
+        InputSchemes.Clear();
+        foreach (var scheme in _vault.InputSchemes())
+            InputSchemes.Add(scheme);
+    }
+
+    private void PrepareSchemeSelections(IReadOnlyList<Guid>? ids)
+    {
+        InputSchemeSelections.Clear();
+        var selectedIds = (ids ?? _vault.DefaultEntrySchemeIds()).ToArray();
+        _initialSchemeIds = selectedIds;
+        foreach (var scheme in InputSchemes)
+            InputSchemeSelections.Add(new InputSchemeSelectionViewModel(this, scheme,
+                selectedIds.Contains(scheme.Id)));
+        OnPropertyChanged(nameof(SchemeSelectionCountText));
+    }
+    public string SchemeSelectionCountText =>
+        $"{InputSchemeSelections.Count(selection => selection.Selected)} / {InputSchemeRules.MaximumSchemesPerEntry}";
+    public void NotifySchemeSelectionCountChanged() => OnPropertyChanged(nameof(SchemeSelectionCountText));
 
     private void RefreshSavedContents()
     {
@@ -1247,10 +1423,77 @@ public partial class MainViewModel : ViewModelBase
 
 public enum TypingMode { LoginAndPassword, Password, PreviousPassword }
 
-public partial class EntryViewModel : ObservableObject
+public sealed class InputSchemeSelectionViewModel : ObservableObject
+{
+    private readonly MainViewModel _owner;
+    public InputScheme Scheme { get; }
+    private bool _selected;
+    public bool Selected
+    {
+        get => _selected;
+        set
+        {
+            var selectedCount = _owner.InputSchemeSelections.Count(item => item.Selected);
+            if (value && selectedCount >= InputSchemeRules.MaximumSchemesPerEntry)
+                return;
+            if (SetProperty(ref _selected, value))
+                _owner.NotifySchemeSelectionCountChanged();
+        }
+    }
+    public string Description => InputSchemeRules.Describe(Scheme.Operations);
+    public InputSchemeSelectionViewModel(MainViewModel owner, InputScheme scheme, bool selected)
+    {
+        _owner = owner;
+        Scheme = scheme;
+        _selected = selected;
+    }
+}
+
+public sealed partial class InputSchemeButtonViewModel : ObservableObject
 {
     private readonly MainViewModel _owner;
     private readonly VaultEntry _entry;
+    public InputScheme Scheme { get; }
+    public bool CanExecute => _owner.CanType && !Scheme.Operations.Any(operation =>
+        operation.Type == InputSchemeOperationType.OldPassword && !_entry.HasPreviousPassword);
+    public double ButtonSize => _owner.InputSchemeButtonSize;
+    public double IconSize => Math.Round(ButtonSize * 0.48, 1);
+    public IBrush BackgroundBrush => CanExecute
+        ? new SolidColorBrush(Color.Parse(Scheme.BackgroundColor))
+        : new SolidColorBrush(Color.Parse("#24364D"));
+    public InputSchemeButtonViewModel(MainViewModel owner, VaultEntry entry, InputScheme scheme)
+    {
+        _owner = owner;
+        _entry = entry;
+        Scheme = scheme;
+    }
+    public void Refresh()
+    {
+        OnPropertyChanged(nameof(CanExecute));
+        OnPropertyChanged(nameof(BackgroundBrush));
+    }
+    [RelayCommand]
+    private void Execute() => _owner.PrepareScheme(_entry, Scheme);
+}
+
+public partial class EntryViewModel : ObservableObject
+{
+    private readonly MainViewModel _owner;
+    private VaultEntry _entry;
+    internal VaultEntry Entry => _entry;
+    public bool CanReorderSchemes => _owner.Unlocked && !_owner.Busy && !_owner.Adding &&
+        !_owner.Confirming && !_owner.Deleting && Schemes.Count > 1;
+    public Task ReorderSchemesAsync(int from, int to) => _owner.ReorderEntrySchemesAsync(this, from, to);
+    internal void SetSchemeOrder(VaultEntry entry, int from, int to)
+    {
+        _entry = entry;
+        Schemes.Move(from, to);
+    }
+    internal void RestoreSchemeOrder(VaultEntry entry)
+    {
+        _entry = entry;
+        RefreshSchemes();
+    }
     public string Title => _entry.Title;
     public string Username => _entry.Username;
     public string Initial => Title.Length == 0 ? "?" : Title[..1].ToUpperInvariant();
@@ -1258,8 +1501,21 @@ public partial class EntryViewModel : ObservableObject
     public bool HasPreviousPassword => _entry.HasPreviousPassword;
     public bool HasNoPreviousPassword => !HasPreviousPassword;
     [ObservableProperty] public partial bool Expanded { get; set; }
+    public ObservableCollection<InputSchemeButtonViewModel> Schemes { get; } = new();
 
-    public EntryViewModel(MainViewModel owner, VaultEntry entry) { _owner = owner; _entry = entry; }
+    public EntryViewModel(MainViewModel owner, VaultEntry entry)
+    {
+        _owner = owner;
+        _entry = entry;
+        RefreshSchemes();
+    }
+    private void RefreshSchemes()
+    {
+        Schemes.Clear();
+        if (_entry.InputSchemeIds is null) return;
+        foreach (var scheme in InputSchemeRules.Resolve(_entry.InputSchemeIds, _owner.InputSchemes))
+            Schemes.Add(new InputSchemeButtonViewModel(_owner, _entry, scheme));
+    }
     public void RefreshCanType() => OnPropertyChanged(nameof(CanType));
 
     [RelayCommand] private void Toggle() => Expanded = !Expanded;
@@ -1268,4 +1524,5 @@ public partial class EntryViewModel : ObservableObject
     [RelayCommand] private void TypePreviousPassword() => _owner.PrepareTyping(_entry, TypingMode.PreviousPassword);
     [RelayCommand] private void Edit() => _owner.BeginEdit(_entry);
     [RelayCommand] private void Delete() => _owner.PrepareDelete(_entry);
+    [RelayCommand] private void OpenAction() => _owner.OpenSchemeAction(_entry);
 }

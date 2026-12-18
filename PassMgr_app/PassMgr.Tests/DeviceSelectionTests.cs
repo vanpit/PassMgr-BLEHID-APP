@@ -96,6 +96,34 @@ public class DeviceSelectionTests
     }
 
     [Fact]
+    public void ReconnectRequiresAdvertisingAfterFailureAndUsesPerDeviceBoundedBackoff()
+    {
+        var tracker = new BleReconnectTracker();
+        var now = DateTimeOffset.UtcNow;
+        tracker.MarkLost("A", 100);
+        Assert.False(tracker.CanAttempt("A", 100, 101, now));
+        Assert.True(tracker.CanAttempt("A", 101, 101, now));
+        Assert.True(tracker.CanAttempt("B", 101, 101, now));
+        Assert.False(tracker.CanAttempt("B", 101, 5_000_000_102, now));
+
+        Assert.Equal(1, tracker.RecordFailure("A", 200, now));
+        Assert.False(tracker.IsFreshAdvertisement("A", 199));
+        Assert.False(tracker.CanAttempt("A", 201, 201, now.AddSeconds(4)));
+        Assert.True(tracker.CanAttempt("A", 201, 201, now.AddSeconds(5)));
+        Assert.True(tracker.CanAttempt("B", 201, 201, now));
+        Assert.Equal(2, tracker.RecordFailure("A", 300, now));
+        Assert.False(tracker.CanAttempt("A", 301, 301, now.AddSeconds(9)));
+        Assert.True(tracker.CanAttempt("A", 301, 301, now.AddSeconds(10)));
+        tracker.RecordFailure("A", 400, now);
+        tracker.RecordFailure("A", 500, now);
+        tracker.RecordFailure("A", 600, now);
+        Assert.False(tracker.CanAttempt("A", 601, 601, now.AddSeconds(29)));
+        Assert.True(tracker.CanAttempt("A", 601, 601, now.AddSeconds(30)));
+        tracker.Reset("A");
+        Assert.True(tracker.CanAttempt("A", 601, 601, now));
+    }
+
+    [Fact]
     public void DeviceStatusShowsRangeAndOnlyEnablesSelectionForAvailableInactiveDevices()
     {
         var available = new HidDeviceStatus("A", "Dongiel A", -55, true, false);

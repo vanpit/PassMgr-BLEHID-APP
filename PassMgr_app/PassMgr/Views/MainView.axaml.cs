@@ -41,6 +41,13 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm) await vm.StartBiometricUnlockAsync();
     }
 
+    private void EntryFormVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty && e.NewValue is true &&
+            this.FindControl<Expander>("EntrySchemesExpander") is { } expander)
+            expander.IsExpanded = false;
+    }
+
     private void ViewSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         if (DataContext is MainViewModel vm)
@@ -121,6 +128,18 @@ public partial class MainView : UserControl
     private void OpenSavedContentsClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.OpenSavedContents();
+    }
+
+    private void CloseSchemeActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CloseSchemeAction();
+    }
+
+    private void SchemeActionSelectedClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: InputScheme scheme } ||
+            DataContext is not MainViewModel vm) return;
+        vm.ChooseSchemeAction(scheme);
     }
 
     private void CloseSavedContentsClicked(object? sender, RoutedEventArgs e)

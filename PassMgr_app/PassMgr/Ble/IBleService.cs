@@ -27,6 +27,10 @@ public interface IBleService
     void RemoveDevice(string deviceId) => throw new NotSupportedException("Menedżer urządzeń HID jest niedostępny.");
     Task SelectDeviceAsync(string deviceId) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     void SetAutomaticSelection(bool enabled) { }
+    int GlobalTypingDelay => 30;
+    Task SetGlobalTypingDelayAsync(int intervalMs) => intervalMs is >= 10 and <= 100 && intervalMs % 5 == 0
+        ? Task.CompletedTask
+        : Task.FromException(new ArgumentOutOfRangeException(nameof(intervalMs)));
     void OpenBluetoothSettings() { }
     Task<string> TypeAsync(string username, string password, bool passwordOnly = false);
     Task<string> TypeForDeviceAsync(string username, string password, bool passwordOnly, string expectedDeviceId) =>

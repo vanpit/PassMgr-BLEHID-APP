@@ -12,6 +12,9 @@ public partial class App : Application
 {
     public static System.Func<bool>? CloseTextDrawer { get; set; }
     public static System.Action? StopTextTransfer { get; set; }
+    public static event System.Action? PinnedSchemeDragCanceled;
+    public static void CancelPinnedSchemeDrag() => PinnedSchemeDragCanceled?.Invoke();
+    public static System.Action? PinnedSchemeDragHaptic { get; set; }
     public static System.Action? DisconnectBleForVaultLock { get; set; }
     public static IBleService? BleService { get; set; }
     public static IBiometricUnlock? BiometricUnlock { get; set; }

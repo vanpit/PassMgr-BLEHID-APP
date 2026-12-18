@@ -7,6 +7,71 @@ namespace PassMgr.Tests;
 public class EntryEditingTests
 {
     [Fact]
+    public async Task ActionAndSchemesFollowConnectionWhileEditingRemainsAvailable()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-action-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
+            vault.Create("test master password");
+            vault.Add("Example", "alice", "secret");
+            vault.Lock();
+            var vm = new MainViewModel(vault, new FakeBle(), null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+            var item = Assert.Single(vm.Entries);
+            Assert.True(item.CanType);
+            Assert.True(item.Schemes[0].CanExecute);
+            Assert.False(item.Schemes[2].CanExecute);
+
+            vm.Connected = false;
+            Assert.False(item.CanType);
+            Assert.All(item.Schemes, scheme => Assert.False(scheme.CanExecute));
+            item.OpenActionCommand.Execute(null);
+            Assert.False(vm.SchemeActionOverlayOpen);
+            Assert.True(item.EditCommand.CanExecute(null));
+            Assert.True(item.DeleteCommand.CanExecute(null));
+
+            vm.Connected = true;
+            Assert.True(item.CanType);
+            item.OpenActionCommand.Execute(null);
+            Assert.True(vm.SchemeActionOverlayOpen);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task MissingOldPasswordShowsInformationOnlyAndSendsNothing()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-old-password-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
+            vault.Create("test master password");
+            vault.Add("Example", "alice", "secret");
+            vault.Lock();
+            var ble = new FakeBle();
+            var vm = new MainViewModel(vault, ble, null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+            var entry = Assert.Single(vault.Entries());
+            var oldPasswordScheme = vault.InputSchemes().Single(scheme => scheme.Id == InputSchemeRules.OldPasswordId);
+            vm.PrepareScheme(entry, oldPasswordScheme);
+            Assert.True(vm.Confirming);
+            Assert.True(vm.SchemeMissingOldPassword);
+            Assert.Equal("Example", vm.ConfirmationText);
+            Assert.Equal("", vm.SchemeConfirmationSequence);
+            vm.CancelConfirmationCommand.Execute(null);
+            Assert.False(vm.Confirming);
+            Assert.Equal(0, ble.Calls);
+            vm.PrepareScheme(entry, oldPasswordScheme);
+            await vm.ConfirmTypingCommand.ExecuteAsync(null);
+            Assert.Equal(0, ble.Calls);
+            Assert.False(vm.Confirming);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+    [Fact]
     public async Task GeneratedReplacementIsSavedOnlyOnConfirmationAndOldPasswordRequiresTypingConfirmation()
     {
         var directory = Path.Combine(Path.GetTempPath(), "passmgr-edit-" + Guid.NewGuid());
@@ -22,6 +87,7 @@ public class EntryEditingTests
             var vm = new MainViewModel(vault, ble, null) { MasterPassword = "test master password" };
             await vm.UnlockCommand.ExecuteAsync(null);
             var item = Assert.Single(vm.Entries);
+            Assert.Equal(3, item.Schemes.Count);
             item.EditCommand.Execute(null);
             vm.GenerateCommand.Execute(null);
             vm.CancelAddCommand.Execute(null);
@@ -76,6 +142,98 @@ public class EntryEditingTests
             Assert.False(vm.Confirming);
             Assert.Equal(0, ble.Calls);
             Assert.Contains("unieważniono", vm.Result);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task ReorderedSchemesSurviveReopenEditingAndAssignmentChangesWithoutAffectingOtherEntries()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-reorder-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "vault.kdbx");
+            using var vault = new VaultStore(path);
+            vault.Create("test master password");
+            vault.Add("First", "alice", "secret");
+            vault.Add("Other", "bob", "other secret");
+            var defaults = vault.DefaultEntrySchemeIds().ToArray();
+            var catalog = vault.InputSchemes().Select(s => s.Id).ToArray();
+            vault.Lock();
+            var ble = new FakeBle();
+            var vm = new MainViewModel(vault, ble, null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+            vm.Connected = false;
+            var item = vm.Entries.Single(e => e.Title == "First");
+            Assert.All(item.Schemes, s => Assert.False(s.CanExecute));
+            await item.ReorderSchemesAsync(2, 0);
+            var reordered = new[] { defaults[2], defaults[0], defaults[1] };
+            Assert.Equal(reordered, item.Schemes.Select(s => s.Scheme.Id));
+            Assert.Equal(reordered, vault.Entries().Single(e => e.Title == "First").InputSchemeIds);
+            Assert.False(vm.Confirming);
+            Assert.Equal(0, ble.Calls);
+
+            item.EditCommand.Execute(null);
+            Assert.Equal(catalog, vm.InputSchemeSelections.Select(s => s.Scheme.Id));
+            vm.NewTitle = "Renamed";
+            await vm.AddCommand.ExecuteAsync(null);
+            item = vm.Entries.Single(e => e.Title == "Renamed");
+            Assert.Equal(reordered, item.Schemes.Select(s => s.Scheme.Id));
+            item.EditCommand.Execute(null);
+            vm.InputSchemeSelections.Single(s => s.Scheme.Id == defaults[0]).Selected = false;
+            vm.InputSchemeSelections.Single(s => s.Scheme.Id == InputSchemeRules.LoginId).Selected = true;
+            await vm.AddCommand.ExecuteAsync(null);
+            var edited = new[] { defaults[2], defaults[1], InputSchemeRules.LoginId };
+            Assert.Equal(edited, vm.Entries.Single(e => e.Title == "Renamed").Schemes.Select(s => s.Scheme.Id));
+            Assert.Equal(defaults, vault.Entries().Single(e => e.Title == "Other").InputSchemeIds);
+            Assert.Equal(defaults, vault.DefaultEntrySchemeIds());
+            Assert.Equal(catalog, vault.InputSchemes().Select(s => s.Id));
+
+            vm.LockCommand.Execute(null);
+            vm.MasterPassword = "test master password";
+            await vm.UnlockCommand.ExecuteAsync(null);
+            Assert.Equal(edited, vm.Entries.Single(e => e.Title == "Renamed").Schemes.Select(s => s.Scheme.Id));
+            vault.Add("New", "charlie", "new secret");
+            Assert.Equal(defaults, vault.Entries().Single(e => e.Title == "New").InputSchemeIds);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task FailedReorderRestoresUiAndVaultAndUnchangedOrderDoesNotWrite()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-reorder-failure-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "vault.kdbx");
+            using var vault = new VaultStore(path);
+            vault.Create("test master password");
+            vault.Add("Example", "alice", "secret");
+            vault.Lock();
+            var vm = new MainViewModel(vault, null, null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+            var item = Assert.Single(vm.Entries);
+            var original = item.Schemes.Select(s => s.Scheme.Id).ToArray();
+            var entry = Assert.Single(vault.Entries());
+            var bytes = File.ReadAllBytes(path);
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.False(vault.ReorderInputSchemes(entry.Id, original, original));
+                await item.ReorderSchemesAsync(0, 0);
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+                await item.ReorderSchemesAsync(0, 2);
+                Assert.Contains("Nie udało się zapisać kolejności", vm.Result);
+                Assert.Equal(original, item.Schemes.Select(s => s.Scheme.Id));
+                Assert.Equal(original, Assert.Single(vault.Entries()).InputSchemeIds);
+            }
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.False(vm.Busy);
+            Assert.False(vm.Confirming);
+            Assert.Throws<ArgumentException>(() => vault.ReorderInputSchemes(entry.Id, original,
+                new[] { original[0], original[1], InputSchemeRules.LoginId }));
+            Assert.Throws<InvalidOperationException>(() => vault.ReorderInputSchemes(entry.Id, original.Reverse().ToArray(), original));
         }
         finally { Directory.Delete(directory, true); }
     }

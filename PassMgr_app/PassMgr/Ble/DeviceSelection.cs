@@ -23,6 +23,38 @@ public sealed record HidDeviceStatus(
 
 public sealed record HidDeviceCandidate(string BluetoothAddress, string Name, int Rssi, DateTimeOffset LastSeen);
 
+public sealed class BleReconnectTracker
+{
+    private sealed record State(long LostAtNanos, DateTimeOffset RetryAfter, int Failures);
+    private readonly Dictionary<string, State> _states = new(StringComparer.OrdinalIgnoreCase);
+
+    public void MarkLost(string address, long elapsedRealtimeNanos)
+    {
+        _states.TryGetValue(address, out var state);
+        _states[address] = new State(elapsedRealtimeNanos, state?.RetryAfter ?? default, state?.Failures ?? 0);
+    }
+
+    public int RecordFailure(string address, long elapsedRealtimeNanos, DateTimeOffset now)
+    {
+        _states.TryGetValue(address, out var state);
+        var failures = Math.Min((state?.Failures ?? 0) + 1, 4);
+        var delay = Math.Min(5 * (1 << (failures - 1)), 30);
+        _states[address] = new State(elapsedRealtimeNanos, now.AddSeconds(delay), failures);
+        return failures;
+    }
+
+    public bool IsFreshAdvertisement(string address, long timestampNanos) =>
+        !_states.TryGetValue(address, out var state) || timestampNanos > state.LostAtNanos;
+
+    public bool CanAttempt(string address, long advertisementNanos, long elapsedRealtimeNanos, DateTimeOffset now) =>
+        advertisementNanos > 0 && elapsedRealtimeNanos >= advertisementNanos &&
+        elapsedRealtimeNanos - advertisementNanos <= 5_000_000_000L &&
+        IsFreshAdvertisement(address, advertisementNanos) &&
+        (!_states.TryGetValue(address, out var state) || now >= state.RetryAfter);
+
+    public void Reset(string address) => _states.Remove(address);
+}
+
 public sealed record DeviceManagerSettings(
     IReadOnlyList<SavedHidDevice> Devices,
     bool AutomaticSelection,

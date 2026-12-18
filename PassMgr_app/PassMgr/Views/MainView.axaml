@@ -3,10 +3,29 @@
              xmlns:vm="using:PassMgr.ViewModels"
              xmlns:ble="using:PassMgr.Ble"
              xmlns:vault="using:PassMgr.Vault"
+             xmlns:views="using:PassMgr.Views"
              x:Class="PassMgr.Views.MainView"
              x:DataType="vm:MainViewModel"
              Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource PrimaryTextBrush}"
              SizeChanged="ViewSizeChanged">
+  <UserControl.Resources>
+    <DataTemplate x:Key="InputSchemeIconTemplate" x:DataType="ble:InputScheme">
+      <Canvas Width="24" Height="24">
+        <Path Width="24" Height="24" Stretch="None"
+              Stroke="{Binding $parent[ContentControl].Foreground}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+              IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=KeyOutline}"
+              Data="M 17,7 A 5,5 0 1 0 17,17 A 5,5 0 1 0 17,7 Z M 12,12 H 2 M 2,12 V 16 M 2,16 H 6" />
+        <Path Width="24" Height="24" Stretch="None"
+              Stroke="{Binding $parent[ContentControl].Foreground}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+              IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=AccountOutline}"
+              Data="M 12,11.5 A 4,4 0 1 0 12,3.5 A 4,4 0 1 0 12,11.5 Z M 4,20.5 A 8,8 0 0 1 20,20.5" />
+        <Path Width="24" Height="24" Stretch="None"
+              Stroke="{Binding $parent[ContentControl].Foreground}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+              IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=AccountKeyOutline}"
+              Data="M 8,11 A 3.5,3.5 0 1 0 8,4 A 3.5,3.5 0 1 0 8,11 Z M 2,20 A 6,6 0 0 1 14,20 M 18,8 A 3,3 0 1 0 18,14 A 3,3 0 1 0 18,8 Z M 20,13 L 22,15 M 21,14 L 20,15" />
+      </Canvas>
+    </DataTemplate>
+  </UserControl.Resources>
   <UserControl.Styles>
     <Style Selector="Button">
       <Setter Property="CornerRadius" Value="10" />
@@ -17,6 +36,12 @@
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.subtle">
       <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
@@ -30,6 +55,40 @@
     <Style Selector="Button.editor-control">
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="MinHeight" Value="44" />
+    </Style>
+    <Style Selector="Button.input-scheme">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="44" />
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="White" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.scheme-drag-outline.dragging">
+      <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.input-scheme /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.input-scheme:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                    Button.input-scheme:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{Binding $parent[Button].Background}" />
+      <Setter Property="BorderBrush" Value="{Binding $parent[Button].BorderBrush}" />
+    </Style>
+    <Style Selector="Button.input-scheme:disabled">
+      <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+    </Style>
+    <Style Selector="Button.input-scheme:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.top-bar-action">
       <Setter Property="Background" Value="Transparent" />
@@ -294,16 +353,46 @@
                     </Button>
                     <StackPanel IsVisible="{Binding Expanded}" Spacing="8">
                       <Border Background="{DynamicResource BorderBrush}" Height="1" Margin="0,2" />
-                      <Button Classes="subtle" Content="Wpisz samo hasło" Command="{Binding TypePasswordCommand}" IsVisible="{Binding HasNoPreviousPassword}" IsEnabled="{Binding CanType}" HorizontalAlignment="Stretch" />
-                      <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding HasPreviousPassword}">
-                        <Button Classes="subtle" Content="Stare hasło" Command="{Binding TypePreviousPasswordCommand}" IsEnabled="{Binding CanType}" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="1" Classes="subtle" Content="Samo hasło" Command="{Binding TypePasswordCommand}" IsEnabled="{Binding CanType}" HorizontalAlignment="Stretch" />
+                      <ItemsControl ItemsSource="{Binding Schemes}" HorizontalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><views:PinnedSchemePanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:InputSchemeButtonViewModel">
+                            <Grid Background="Transparent">
+                              <Button Classes="input-scheme" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
+                                      Background="{Binding BackgroundBrush}"
+                                      Padding="0" CornerRadius="10"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      IsEnabled="{Binding CanExecute}" Command="{Binding ExecuteCommand}"
+                                      AutomationProperties.Name="{Binding Scheme.Name}">
+                                <Viewbox Width="{Binding IconSize}" Height="{Binding IconSize}"
+                                         Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                  <ContentControl Width="24" Height="24" Content="{Binding Scheme}"
+                                                  ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
+                                </Viewbox>
+                              </Button>
+                              <Border Classes="scheme-drag-outline" BorderThickness="2" CornerRadius="10"
+                                      IsHitTestVisible="False" />
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" HorizontalAlignment="Stretch">
+                        <Button Grid.Column="0" Classes="destructive" Content="Usuń wpis" Command="{Binding DeleteCommand}"
+                                Height="44" Padding="10,8" CornerRadius="10"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                        <Button Grid.Column="1" Content="Edytuj wpis" Command="{Binding EditCommand}"
+                                Height="44" Padding="10,8" CornerRadius="10"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                        <Button Grid.Column="2" Classes="accent" Content="Akcja" Command="{Binding OpenActionCommand}" IsEnabled="{Binding CanType}"
+                                Height="44" Padding="10,8" CornerRadius="10"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center" VerticalContentAlignment="Center" />
                       </Grid>
-                      <Button Classes="accent" Content="Wpisz login i hasło" Command="{Binding TypeBothCommand}" IsEnabled="{Binding CanType}" HorizontalAlignment="Stretch" />
-                      <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                        <Button Classes="destructive" Content="Usuń wpis" Command="{Binding DeleteCommand}" />
-                        <Button Content="Edytuj wpis" Command="{Binding EditCommand}" />
-                      </StackPanel>
                     </StackPanel>
                   </StackPanel>
                 </Border>
@@ -590,6 +679,13 @@
                             IsEnabled="{Binding CanChangeSelectionMode}"
                             OnContent="" OffContent=""
                             AutomationProperties.Name="Automatyczny wybór urządzenia HID" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+              <TextBlock Text="Opóźnienie wpisywania" FontSize="13" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                      Value="{Binding GlobalTypingDelay, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
+                      AutomationProperties.Name="Globalne opóźnienie wpisywania" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding GlobalTypingDelayLabel}" VerticalAlignment="Center" FontSize="12" />
             </Grid>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBlock Text="ZAPAMIĘTANE URZĄDZENIA" Foreground="{DynamicResource SecondaryTextBrush}"
@@ -925,7 +1021,8 @@
         </StackPanel>
       </Border>
     </Grid>
-    <Grid IsVisible="{Binding Adding}" Background="{DynamicResource DialogOverlayBrush}">
+    <Grid IsVisible="{Binding Adding}" Background="{DynamicResource DialogOverlayBrush}"
+          PropertyChanged="EntryFormVisibilityChanged">
       <ScrollViewer VerticalAlignment="Center">
         <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520">
           <StackPanel Spacing="12" IsEnabled="{Binding CanInteract}">
@@ -937,6 +1034,71 @@
             <Button Classes="subtle" Content="{Binding GenerateButtonText}" Command="{Binding GenerateCommand}" HorizontalAlignment="Stretch" />
             <TextBlock IsVisible="{Binding Editing}" Text="Zmiana hasła w aplikacji nie zmienia go w serwisie. Po wygenerowaniu i zapisaniu nowe hasło ustaw także w serwisie." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" FontSize="12" />
             <TextBlock Text="Login i hasło muszą używać drukowalnych znaków ASCII. Dongiel używa układu klawiatury US." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+            <Expander x:Name="EntrySchemesExpander" IsExpanded="False" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch" AutomationProperties.Name="Schematy wpisywania">
+              <Expander.Template>
+                <ControlTemplate>
+                  <StackPanel Spacing="8">
+                    <ToggleButton Content="{TemplateBinding Header}"
+                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
+                                  Background="{DynamicResource CardSurfaceBrush}"
+                                  BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10"
+                                  AutomationProperties.Name="Schematy wpisywania">
+                      <ToggleButton.Template>
+                        <ControlTemplate>
+                          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                                            Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"
+                                            Padding="{TemplateBinding Padding}" Margin="0"
+                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" />
+                        </ControlTemplate>
+                      </ToggleButton.Template>
+                    </ToggleButton>
+                    <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      IsVisible="{TemplateBinding IsExpanded}" HorizontalContentAlignment="Stretch" />
+                  </StackPanel>
+                </ControlTemplate>
+              </Expander.Template>
+              <Expander.Header>
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" VerticalAlignment="Center">
+                  <TextBlock Text="Schematy wpisywania" FontWeight="SemiBold" FontSize="16"
+                             VerticalAlignment="Center" Margin="0" Padding="0" />
+                  <TextBlock Grid.Column="1" Text="{Binding SchemeSelectionCountText}"
+                             Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12"
+                             VerticalAlignment="Center" Margin="0" Padding="0" />
+                  <Canvas Grid.Column="2" Width="24" Height="24"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryTextBrush}"
+                          StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                          IsVisible="{Binding !#EntrySchemesExpander.IsExpanded}" Data="M 6,9 L 12,15 L 18,9" />
+                    <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryTextBrush}"
+                          StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                          IsVisible="{Binding #EntrySchemesExpander.IsExpanded}" Data="M 6,15 L 12,9 L 18,15" />
+                  </Canvas>
+                </Grid>
+              </Expander.Header>
+              <ItemsControl ItemsSource="{Binding InputSchemeSelections}">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="6" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:InputSchemeSelectionViewModel">
+                    <Grid ColumnDefinitions="Auto,44,*" ColumnSpacing="8" VerticalAlignment="Center">
+                      <CheckBox Grid.Column="0" IsChecked="{Binding Selected, Mode=TwoWay}" VerticalAlignment="Center" />
+                      <Border Grid.Column="1" Width="44" Height="44" CornerRadius="10" Background="{Binding Scheme.BackgroundColor}"
+                              VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <Viewbox Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center">
+                          <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding Scheme}"
+                                          ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
+                        </Viewbox>
+                      </Border>
+                      <TextBlock Grid.Column="2" Text="{Binding Description}" TextWrapping="Wrap"
+                                 VerticalAlignment="Center" FontSize="14" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Expander>
             <TextBlock Text="{Binding Result}" TextWrapping="Wrap" Classes="operation-message"
                        Classes.success="{Binding ResultIsSuccess}" Classes.warning="{Binding ResultIsWarning}"
                        Classes.error="{Binding ResultIsError}" />
@@ -946,15 +1108,77 @@
         </Border>
       </ScrollViewer>
     </Grid>
+    <Grid IsVisible="{Binding SchemeActionOverlayOpen}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
+              MaxWidth="620" MaxHeight="760" VerticalAlignment="Center">
+        <Grid RowDefinitions="Auto,*" RowSpacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <TextBlock Text="Wybierz schemat" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="icon-button" Click="CloseSchemeActionClicked"
+                    Padding="0" AutomationProperties.Name="Zamknij wybór schematu">
+              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+            </Button>
+          </Grid>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding InputSchemes}">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ble:InputScheme">
+                  <Button Background="{Binding BackgroundColor}" Foreground="White" Padding="12"
+                          CornerRadius="10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Center"
+                          Click="SchemeActionSelectedClicked" AutomationProperties.Name="{Binding Name}">
+                    <Grid ColumnDefinitions="36,*" ColumnSpacing="10" VerticalAlignment="Center">
+                      <Viewbox Grid.Column="0" Width="26" Height="26" Stretch="Uniform"
+                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <ContentControl Width="24" Height="24" Content="{Binding}"
+                                        ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
+                      </Viewbox>
+                      <TextBlock Grid.Column="1" Text="{Binding Description}"
+                                 TextWrapping="Wrap" VerticalAlignment="Center" Foreground="White" />
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
     <Grid IsVisible="{Binding Confirming}" Background="{DynamicResource DialogOverlayBrush}">
       <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
-        <StackPanel Spacing="12">
-          <TextBlock Text="Potwierdź wpisywanie" FontSize="20" FontWeight="Bold" />
-          <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
-          <TextBlock Text="Sprawdź, czy właściwe okno na komputerze ma fokus. Hasło zostanie wpisane do aktywnego pola." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" />
-          <Button Classes="accent" Content="Potwierdź wysłanie" Command="{Binding ConfirmTypingCommand}" HorizontalAlignment="Stretch" />
-          <Button Content="Anuluj" Command="{Binding CancelConfirmationCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-        </StackPanel>
+        <Grid>
+          <StackPanel Spacing="12" IsVisible="{Binding !SchemeMissingOldPassword}">
+            <TextBlock Text="Potwierdź wpisywanie" FontSize="20" FontWeight="Bold" />
+            <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
+            <Border IsVisible="{Binding SchemeConfirmationSequence, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                    Background="{Binding SchemeConfirmationColor}" CornerRadius="10" Padding="12">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <Viewbox Width="26" Height="26" VerticalAlignment="Center">
+                  <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding SchemeConfirmation}"
+                                  ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
+                </Viewbox>
+                <TextBlock Grid.Column="1" Text="{Binding SchemeConfirmationSequence}" Foreground="White"
+                           TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+              </Grid>
+            </Border>
+            <TextBlock Text="Sprawdź, czy właściwe okno na komputerze ma fokus. Hasło zostanie wpisane do aktywnego pola." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" />
+            <Button Classes="accent" Content="Potwierdź wysłanie" Command="{Binding ConfirmTypingCommand}" HorizontalAlignment="Stretch" />
+            <Button Content="Anuluj" Command="{Binding CancelConfirmationCommand}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
+          <StackPanel Spacing="12" IsVisible="{Binding SchemeMissingOldPassword}">
+            <TextBlock Text="Brak starego hasła" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
+            <Border Background="#C2410C" CornerRadius="10" Padding="12">
+              <TextBlock Text="Ten wpis nie posiada poprzedniego hasła." Foreground="White"
+                         TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"
+                         VerticalAlignment="Center" FontWeight="SemiBold" />
+            </Border>
+            <Button Content="OK" Command="{Binding CancelConfirmationCommand}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
+        </Grid>
       </Border>
     </Grid>
     <Grid IsVisible="{Binding Deleting}" Background="{DynamicResource DialogOverlayBrush}">

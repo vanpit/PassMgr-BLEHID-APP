@@ -14,7 +14,8 @@ using PassMgr.Ble;
 
 namespace PassMgr.Vault;
 
-public sealed record VaultEntry(PwUuid Id, string Title, string Username, bool HasPreviousPassword);
+public sealed record VaultEntry(PwUuid Id, string Title, string Username, bool HasPreviousPassword,
+    IReadOnlyList<Guid>? InputSchemeIds);
 public sealed record SavedTextContent(string Name, string Content)
 {
     [JsonIgnore]
@@ -29,8 +30,13 @@ public sealed class VaultStore : IDisposable
     private const string EntryTypeField = "PassMgr.EntryType";
     private const string QuickActionDataField = "PassMgr.QuickAction";
     private const string SavedTextContentDataField = "PassMgr.SavedTextContent";
+    private const string InputSchemeDataField = "PassMgr.InputScheme";
+    private const string EntryInputSchemeIdsField = "PassMgr.InputSchemeIds";
+    private const string ImportedFactorySchemeIdsField = "PassMgr.ImportedFactorySchemeIds";
+    private const string DefaultEntrySchemeIdsField = "PassMgr.DefaultEntrySchemeIds";
     private const string QuickActionEntryType = "QuickAction";
     private const string SavedTextContentEntryType = "SavedTextContent";
+    private const string InputSchemeEntryType = "InputScheme";
     private readonly string _path;
     private PwDatabase? _database;
 
@@ -56,11 +62,12 @@ public sealed class VaultStore : IDisposable
         db.KdfParameters.SetUInt64(AesKdf.ParamRounds, 600_000);
         try
         {
-            Save(db, false);
             _database = db;
+            EnsureInputSchemesAndEntryDefaults(db, false);
         }
         catch
         {
+            _database = null;
             db.Close();
             throw;
         }
@@ -74,18 +81,21 @@ public sealed class VaultStore : IDisposable
         {
             db.Open(IOConnectionInfo.FromPath(_path), MakeKey(masterPassword), null);
             _database = db;
+            EnsureInputSchemesAndEntryDefaults(db, true);
         }
         catch
         {
+            _database = null;
             db.Close();
             throw;
         }
     }
 
     public IReadOnlyList<VaultEntry> Entries() => Database.RootGroup.GetEntries(true)
-        .Where(e => !IsQuickActionEntry(e) && !IsSavedTextContentEntry(e))
+        .Where(e => !IsQuickActionEntry(e) && !IsSavedTextContentEntry(e) && !IsInputSchemeEntry(e))
         .Select(e => new VaultEntry(e.Uuid, e.Strings.ReadSafe(PwDefs.TitleField),
-            e.Strings.ReadSafe(PwDefs.UserNameField), e.Strings.Get(PreviousPasswordField)?.Length > 0))
+            e.Strings.ReadSafe(PwDefs.UserNameField), e.Strings.Get(PreviousPasswordField)?.Length > 0,
+            ReadEntryInputSchemeIds(e)))
         .OrderBy(e => e.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
 
     public IReadOnlyList<QuickAction> QuickActions()
@@ -96,6 +106,19 @@ public sealed class VaultStore : IDisposable
             .OrderBy(action => action.Order)
             .ToArray();
     }
+
+    public IReadOnlyList<InputScheme> InputSchemes()
+    {
+        return Database.RootGroup.GetEntries(true)
+            .Where(IsInputSchemeEntry)
+            .Select(ReadInputScheme)
+            .OrderBy(scheme => scheme.Order)
+            .ToArray();
+    }
+
+    public IReadOnlyList<Guid> DefaultEntrySchemeIds() =>
+        ReadGuidList(Database.CustomData.Get(DefaultEntrySchemeIdsField), DefaultEntrySchemeIdsField)
+        ?? throw new InvalidOperationException("Brak domyślnych schematów wpisów.");
 
     public IReadOnlyList<SavedTextContent> SavedTextContents()
     {
@@ -201,23 +224,35 @@ public sealed class VaultStore : IDisposable
     }
 
     public void Add(string title, string username, string password)
+        => Add(title, username, password, DefaultEntrySchemeIds());
+
+    public void Add(string title, string username, string password, IReadOnlyList<Guid> inputSchemeIds)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Podaj nazwę wpisu.");
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("Podaj hasło.");
+        var ids = NormalizeEntryInputSchemeIds(inputSchemeIds);
         var db = Database;
         var entry = new PwEntry(true, true);
         entry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, title.Trim()));
         entry.Strings.Set(PwDefs.UserNameField, new ProtectedString(false, username));
         entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, password));
+        entry.Strings.Set(EntryInputSchemeIdsField,
+            new ProtectedString(true, JsonSerializer.Serialize(ids)));
         db.RootGroup.AddEntry(entry, true);
         try { Save(db, true); }
         catch { db.RootGroup.Entries.Remove(entry); throw; }
     }
 
     public void Update(PwUuid id, string title, string username, string password, bool preservePrevious)
+        => Update(id, title, username, password, preservePrevious,
+            ReadEntryInputSchemeIds(Find(id)) ?? DefaultEntrySchemeIds());
+
+    public void Update(PwUuid id, string title, string username, string password, bool preservePrevious,
+        IReadOnlyList<Guid> inputSchemeIds)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Podaj nazwę wpisu.");
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("Podaj hasło.");
+        var ids = NormalizeEntryInputSchemeIds(inputSchemeIds);
         var db = Database;
         var entry = Find(id);
         var snapshot = entry.CloneDeep();
@@ -228,8 +263,33 @@ public sealed class VaultStore : IDisposable
             entry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, title.Trim()));
             entry.Strings.Set(PwDefs.UserNameField, new ProtectedString(false, username));
             entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, password));
+            entry.Strings.Set(EntryInputSchemeIdsField,
+                new ProtectedString(true, JsonSerializer.Serialize(ids)));
             entry.Touch(true, false);
             Save(db, true);
+        }
+        catch { entry.AssignProperties(snapshot, false, true, true); throw; }
+    }
+
+    public bool ReorderInputSchemes(PwUuid id, IReadOnlyList<Guid> expectedIds, IReadOnlyList<Guid> orderedIds)
+    {
+        var ids = NormalizeEntryInputSchemeIds(orderedIds);
+        var db = Database;
+        var entry = Find(id);
+        var current = ReadEntryInputSchemeIds(entry) ?? Array.Empty<Guid>();
+        if (!current.SequenceEqual(expectedIds))
+            throw new InvalidOperationException("Przypisania schematów wpisu uległy zmianie.");
+        if (ids.Count != current.Count || !ids.ToHashSet().SetEquals(current))
+            throw new ArgumentException("Można zmieniać tylko kolejność schematów tego wpisu.");
+        if (current.SequenceEqual(ids)) return false;
+        var snapshot = entry.CloneDeep();
+        try
+        {
+            entry.Strings.Set(EntryInputSchemeIdsField,
+                new ProtectedString(true, JsonSerializer.Serialize(ids)));
+            entry.Touch(true, false);
+            Save(db, true);
+            return true;
         }
         catch { entry.AssignProperties(snapshot, false, true, true); throw; }
     }
@@ -274,6 +334,7 @@ public sealed class VaultStore : IDisposable
             {
                 validation.Open(IOConnectionInfo.FromPath(stagedPath), MakeKey(masterPassword), null);
                 ValidateQuickActions(validation);
+                ValidateInputSchemes(validation);
             }
             finally { validation.Close(); }
 
@@ -289,6 +350,7 @@ public sealed class VaultStore : IDisposable
                 {
                     restored.Open(IOConnectionInfo.FromPath(_path), MakeKey(masterPassword), null);
                     _database = restored;
+                    EnsureInputSchemesAndEntryDefaults(restored, true);
                 }
                 catch
                 {
@@ -342,6 +404,98 @@ public sealed class VaultStore : IDisposable
         entry.Strings.ReadSafe(EntryTypeField) == QuickActionEntryType;
     private static bool IsSavedTextContentEntry(PwEntry entry) =>
         entry.Strings.ReadSafe(EntryTypeField) == SavedTextContentEntryType;
+    private static bool IsInputSchemeEntry(PwEntry entry) =>
+        entry.Strings.ReadSafe(EntryTypeField) == InputSchemeEntryType;
+
+    private void EnsureInputSchemesAndEntryDefaults(PwDatabase db, bool replace)
+    {
+        var schemes = db.RootGroup.GetEntries(true).Where(IsInputSchemeEntry).Select(ReadInputScheme).ToArray();
+        if (schemes.Select(scheme => scheme.Id).Distinct().Count() != schemes.Length)
+            throw new InvalidOperationException("Baza zawiera powielone identyfikatory schematów wpisywania.");
+        var schemeIds = schemes.Select(scheme => scheme.Id).ToHashSet();
+        var imported = ReadGuidList(db.CustomData.Get(ImportedFactorySchemeIdsField), ImportedFactorySchemeIdsField);
+        var importedIds = imported?.ToHashSet() ?? new HashSet<Guid>();
+        var changed = false;
+        var lastOrder = schemes.Length == 0 ? -1 : schemes.Max(scheme => scheme.Order);
+        foreach (var factoryScheme in InputSchemeRules.CreateDefaults())
+        {
+            if (!importedIds.Add(factoryScheme.Id)) continue;
+            if (schemeIds.Add(factoryScheme.Id))
+            {
+                var scheme = factoryScheme with { Order = lastOrder = checked(lastOrder + 1), Operations = factoryScheme.Operations.ToArray() };
+                var entry = new PwEntry(true, true);
+                entry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "PassMgr Input Scheme"));
+                entry.Strings.Set(PwDefs.UserNameField, new ProtectedString(false, ""));
+                entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, ""));
+                entry.Strings.Set(EntryTypeField, new ProtectedString(false, InputSchemeEntryType));
+                entry.Strings.Set(InputSchemeDataField,
+                    new ProtectedString(true, JsonSerializer.Serialize(scheme)));
+                db.RootGroup.AddEntry(entry, true);
+            }
+            changed = true;
+        }
+        if (changed || imported is null)
+        {
+            db.CustomData.Set(ImportedFactorySchemeIdsField, JsonSerializer.Serialize(importedIds));
+            changed = true;
+        }
+
+        var defaults = ReadGuidList(db.CustomData.Get(DefaultEntrySchemeIdsField), DefaultEntrySchemeIdsField);
+        if (defaults is null)
+        {
+            defaults = new[] { InputSchemeRules.LoginPasswordEnterId, InputSchemeRules.PasswordId, InputSchemeRules.OldPasswordId };
+            db.CustomData.Set(DefaultEntrySchemeIdsField, JsonSerializer.Serialize(defaults));
+            changed = true;
+        }
+        foreach (var entry in db.RootGroup.GetEntries(true)
+                     .Where(e => !IsQuickActionEntry(e) && !IsSavedTextContentEntry(e) && !IsInputSchemeEntry(e)))
+        {
+            if (entry.Strings.Get(EntryInputSchemeIdsField) is null)
+            {
+                entry.Strings.Set(EntryInputSchemeIdsField,
+                    new ProtectedString(true, JsonSerializer.Serialize(new[]
+                    {
+                        InputSchemeRules.LoginPasswordEnterId, InputSchemeRules.PasswordId, InputSchemeRules.OldPasswordId
+                    })));
+                changed = true;
+            }
+        }
+        if (changed || !replace) Save(db, replace);
+    }
+
+    private static IReadOnlyList<Guid>? ReadGuidList(string? value, string field)
+    {
+        if (value is null) return null;
+        var ids = JsonSerializer.Deserialize<Guid[]>(value)
+            ?? throw new InvalidOperationException($"Nieprawidłowa lista identyfikatorów: {field}.");
+        InputSchemeRules.ValidateIds(ids, field == DefaultEntrySchemeIdsField ? InputSchemeRules.MaximumSchemesPerEntry : null);
+        return ids;
+    }
+
+    private static IReadOnlyList<Guid>? ReadEntryInputSchemeIds(PwEntry entry)
+    {
+        var value = entry.Strings.Get(EntryInputSchemeIdsField);
+        if (value is null) return null;
+        var ids = JsonSerializer.Deserialize<IReadOnlyList<Guid>>(value.ReadString())
+            ?? throw new InvalidOperationException("Nieprawidłowa lista schematów wpisu.");
+        return NormalizeEntryInputSchemeIds(ids);
+    }
+
+    private static IReadOnlyList<Guid> NormalizeEntryInputSchemeIds(IReadOnlyList<Guid> ids)
+    {
+        InputSchemeRules.ValidateIds(ids, InputSchemeRules.MaximumSchemesPerEntry);
+        return ids.ToArray();
+    }
+
+    private static InputScheme ReadInputScheme(PwEntry entry)
+    {
+        var value = entry.Strings.Get(InputSchemeDataField)
+            ?? throw new InvalidOperationException("Brak szyfrowanej definicji schematu wpisywania.");
+        var scheme = JsonSerializer.Deserialize<InputScheme>(value.ReadString())
+            ?? throw new InvalidOperationException("Nieprawidłowa definicja schematu wpisywania.");
+        InputSchemeRules.Validate(scheme);
+        return scheme;
+    }
 
     private static QuickAction ReadQuickAction(PwEntry entry)
     {
@@ -372,6 +526,14 @@ public sealed class VaultStore : IDisposable
         var actions = entries.Select(ReadQuickAction).ToArray();
         if (actions.Select(a => a.Id).Distinct().Count() != actions.Length)
             throw new InvalidOperationException("Backup zawiera powielone identyfikatory szybkich akcji.");
+    }
+
+    private static void ValidateInputSchemes(PwDatabase database)
+    {
+        var entries = database.RootGroup.GetEntries(true).Where(IsInputSchemeEntry).ToArray();
+        var schemes = entries.Select(ReadInputScheme).ToArray();
+        if (schemes.Select(scheme => scheme.Id).Distinct().Count() != schemes.Length)
+            throw new InvalidOperationException("Backup zawiera powielone identyfikatory schematów wpisywania.");
     }
 
     private static CompositeKey MakeKey(string password)

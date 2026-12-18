@@ -35,6 +35,7 @@ public class MainActivity : AvaloniaMainActivity
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
         App.DisconnectBleForVaultLock = DisconnectImmediately;
+        App.PinnedSchemeDragHaptic = SchemeDragHaptic;
         base.OnCreate(savedInstanceState);
         BackRequested += (_, args) =>
         {
@@ -96,6 +97,7 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnPause()
     {
+        App.CancelPinnedSchemeDrag();
         _resumed = false;
         _biometric?.SetReady(false);
         App.StopTextTransfer?.Invoke();
@@ -159,6 +161,8 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnDestroy()
     {
+        App.CancelPinnedSchemeDrag();
+        if (App.PinnedSchemeDragHaptic == SchemeDragHaptic) App.PinnedSchemeDragHaptic = null;
         DisconnectImmediately();
         if (_screenOffReceiver is not null) UnregisterReceiver(_screenOffReceiver);
         _biometric?.Cancel();
@@ -167,4 +171,7 @@ public class MainActivity : AvaloniaMainActivity
         if (App.BiometricUnlock == _biometric) App.BiometricUnlock = null;
         base.OnDestroy();
     }
+
+    private void SchemeDragHaptic() =>
+        Window?.DecorView?.PerformHapticFeedback(FeedbackConstants.LongPress);
 }

@@ -16,7 +16,11 @@ Pozostałe zapamiętane dongle monitoruje przez reklamy BLE z UUID usługi PassM
 automatyczny wybór korzysta z uśrednionego RSSI i histerezy. Android 12+
 wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje
 również uprawnienia lokalizacji (oraz włączonej lokalizacji). Bluetooth musi być
-włączony. Koło zębate w karcie dongla otwiera menedżer: skanowanie, jawne
+włączony. Na pierwszym planie skanowanie jest utrzymywane między próbami
+połączenia; po utracie sesji GATT aplikacja zamyka ją i czeka na świeżą
+reklamę danego dongla oraz krótki, ograniczony odstęp przed kolejną próbą.
+Powtarzające się błędy są widoczne w statusie, a kody GATT także w dzienniku
+Androida. Koło zębate w karcie dongla otwiera menedżer: skanowanie, jawne
 dodawanie/parowanie, nazwy, wybór ręczny i usuwanie. Nowe urządzenie jest
 parowane dopiero po jego wybraniu; wymagany jest fizyczny tryb parowania dongla
 i potwierdzenie systemowego dialogu Androida. Kompatybilność potwierdza
@@ -49,8 +53,24 @@ Przy pierwszym uruchomieniu utwórz sejf, podając i powtarzając hasło główn
 (minimum 8 znaków; zalecane jest długie, unikalne hasło). Nie ma mechanizmu
 odzyskiwania hasła głównego. Dodaj wpis przez **+**: nazwę, login i hasło
 albo wygeneruj hasło 20-znakowe. Wyszukiwarka filtruje nazwę i login.
-Rozwiń kartę, aby usunąć wpis lub wybrać jeden z dwóch sposobów wpisywania:
-login, TAB, hasło, ENTER albo samo hasło, bez dodatkowych klawiszy.
+Rozwiń kartę, aby usunąć wpis lub wybrać przypisany schemat wpisywania.
+Każdemu wpisowi można przypisać do pięciu schematów; panel **Akcja**
+udostępnia cały katalog, również schematy **Login** i **Login + ENTER**.
+Definicje, kolejność i domyślne przypisania nowych wpisów są przechowywane
+w szyfrowanej bazie. Przy otwarciu aplikacja dodaje brakujące, jeszcze
+nieimportowane schematy fabryczne bez nadpisywania istniejących definicji.
+Kolejność przypiętych przycisków można zmieniać osobno w każdym wpisie:
+przytrzymaj przycisk przez około 500 ms, przeciągnij go poziomo i puść.
+Przeciąganie działa także bez dongla i dla nieaktywnych schematów; nie
+uruchamia wpisywania. Przewijanie rozpoczęte przed przytrzymaniem anuluje
+gest, a przerwanie przeciągania (np. przejście w tło) przywraca kolejność.
+Zmiana jest zapisywana jednorazowo po puszczeniu; błąd zapisu przywraca
+poprzedni układ i wyświetla komunikat. Edycja wpisu zachowuje kolejność,
+usuwa odznaczone schematy i dopisuje nowe na końcu. Katalog w panelu
+**Akcja**, górne szybkie akcje i domyślne przypisania pozostają bez zmian.
+W formularzu dodawania i edycji lista **Schematy wpisywania** jest domyślnie
+zwinięta. Kliknięcie belki z bieżącym licznikiem zaznaczeń rozwija lub zwija
+listę bez zmiany wyborów.
 Przez **Edytuj wpis** można zmienić nazwę, login lub hasło. Opcja **Zmień
 hasło** generuje nowe hasło; po zapisaniu wpisu hasło sprzed tej operacji
 pozostaje w szyfrowanej bazie jako pole `PassMgr.PreviousPassword`. Kolejne
