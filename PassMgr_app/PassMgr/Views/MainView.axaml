@@ -392,7 +392,12 @@
             <TextBlock Grid.Column="3" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
             <Button Grid.Column="4" Classes="icon-button accent" Click="SendDrawerTextClicked" IsEnabled="{Binding CanSendText}"
                     AutomationProperties.Name="Wyślij tekst" ToolTip.Tip="Wyślij">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21" />
+              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path.RenderTransform>
+                  <TranslateTransform X="0.5" Y="1.5" />
+                </Path.RenderTransform>
+              </Path>
             </Button>
           </Grid>
           <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="6">
