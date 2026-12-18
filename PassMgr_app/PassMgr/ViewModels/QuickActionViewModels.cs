@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PassMgr.Ble;
@@ -16,11 +17,18 @@ public partial class QuickActionViewModel : ObservableObject
     public double ButtonSize => _owner.QuickActionButtonSize;
     public bool CanRun => _owner.Connected && !_owner.Busy;
     public double ButtonOpacity => CanRun ? 1 : 0.55;
+    public IBrush ButtonForeground { get; }
+    public IBrush ButtonBackground { get; }
+    public IBrush ButtonBorder { get; }
 
     public QuickActionViewModel(MainViewModel owner, QuickAction action)
     {
         _owner = owner;
         Action = action;
+        var colors = EntryColorPalette.ForAction(action.Label);
+        ButtonForeground = colors.Foreground;
+        ButtonBackground = colors.Background;
+        ButtonBorder = colors.Border;
     }
 
     public void RefreshButtonState()

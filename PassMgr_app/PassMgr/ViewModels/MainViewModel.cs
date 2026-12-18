@@ -1497,6 +1497,8 @@ public partial class EntryViewModel : ObservableObject
     public string Title => _entry.Title;
     public string Username => _entry.Username;
     public string Initial => Title.Length == 0 ? "?" : Title[..1].ToUpperInvariant();
+    public IBrush MarkerForeground { get; }
+    public IBrush MarkerBackground { get; }
     public bool CanType => _owner.CanType;
     public bool HasPreviousPassword => _entry.HasPreviousPassword;
     public bool HasNoPreviousPassword => !HasPreviousPassword;
@@ -1507,6 +1509,9 @@ public partial class EntryViewModel : ObservableObject
     {
         _owner = owner;
         _entry = entry;
+        var colors = EntryColorPalette.ForEntry(entry.Title, entry.Username);
+        MarkerForeground = colors.Foreground;
+        MarkerBackground = colors.Background;
         RefreshSchemes();
     }
     private void RefreshSchemes()

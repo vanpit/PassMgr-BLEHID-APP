@@ -294,11 +294,13 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:QuickActionViewModel">
                   <Border Classes="quick-action-button" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
-                          CornerRadius="10" Padding="5" Opacity="{Binding ButtonOpacity}"
+                          CornerRadius="10" Padding="4" BorderThickness="1" Opacity="{Binding ButtonOpacity}"
+                          Background="{Binding ButtonBackground}" BorderBrush="{Binding ButtonBorder}"
                           PointerPressed="QuickActionPressed" PointerReleased="QuickActionReleased"
                           PointerCaptureLost="QuickActionCaptureLost">
                     <TextBlock Text="{Binding Label}" FontSize="{Binding LabelFontSize}" TextWrapping="Wrap"
                                TextTrimming="CharacterEllipsis" MaxLines="2"
+                               Foreground="{Binding ButtonForeground}"
                                TextAlignment="Center" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                MaxHeight="{Binding ButtonSize}" />
                   </Border>
@@ -348,8 +350,8 @@
                   <StackPanel Spacing="10">
                     <Button Command="{Binding ToggleCommand}" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                       <Grid ColumnDefinitions="Auto,*">
-                        <Border Width="44" Height="44" Background="{DynamicResource TealSurfaceBrush}" CornerRadius="10" Margin="0,0,12,0">
-                          <TextBlock Text="{Binding Initial}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource PrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border Width="44" Height="44" Background="{Binding MarkerBackground}" CornerRadius="10" Margin="0,0,12,0">
+                          <TextBlock Text="{Binding Initial}" FontSize="18" FontWeight="Bold" Foreground="{Binding MarkerForeground}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                           <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="16" TextTrimming="CharacterEllipsis" />
