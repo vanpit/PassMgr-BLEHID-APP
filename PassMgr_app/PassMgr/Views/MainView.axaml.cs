@@ -32,6 +32,7 @@ public partial class MainView : UserControl
         InitializeComponent();
         Loaded += MainViewLoaded;
         App.CloseTextDrawer = () => DataContext is MainViewModel vm && vm.CloseTextDrawer();
+        App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
     }
 
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)

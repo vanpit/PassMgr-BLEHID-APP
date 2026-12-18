@@ -1,11 +1,15 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Android;
 using Android.App;
+using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Views;
 using Avalonia.Android;
+using PassMgr.Ble;
 
 namespace PassMgr.Android;
 
@@ -19,6 +23,9 @@ public class MainActivity : AvaloniaMainActivity
     private bool _permissionRequestPending;
     private bool _permissionRequestAttempted;
     private bool _resumed;
+    private readonly BackgroundBleTimeout _backgroundTimeout = new();
+    private CancellationTokenSource? _disconnectTimer;
+    private ScreenOffReceiver? _screenOffReceiver;
     private const int PermissionRequest = 100;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -27,7 +34,14 @@ public class MainActivity : AvaloniaMainActivity
         _biometric = new BiometricUnlock(this);
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
+        App.DisconnectBleForVaultLock = DisconnectImmediately;
         base.OnCreate(savedInstanceState);
+        _screenOffReceiver = new ScreenOffReceiver(this);
+        var filter = new IntentFilter(Intent.ActionScreenOff);
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            RegisterReceiver(_screenOffReceiver, filter, ReceiverFlags.NotExported);
+        else
+            RegisterReceiver(_screenOffReceiver, filter);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
 
@@ -35,6 +49,10 @@ public class MainActivity : AvaloniaMainActivity
     {
         base.OnResume();
         _resumed = true;
+        var expired = _backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime());
+        CancelDisconnectTimer();
+        if (expired || IsDeviceLocked()) _ble?.Stop();
+        if (IsDeviceLocked()) return;
         StartWithPermissions();
     }
 
@@ -65,9 +83,9 @@ public class MainActivity : AvaloniaMainActivity
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != PermissionRequest) return;
         _permissionRequestPending = false;
-        if (grantResults.Length > 0 && grantResults.All(x => x == Permission.Granted))
+        if (grantResults.Length > 0 && grantResults.All(x => x == Permission.Granted) && _resumed && !IsDeviceLocked())
             _ble?.Start();
-        else
+        else if (grantResults.Length == 0 || grantResults.Any(x => x != Permission.Granted))
             _ble?.SetStatus("Brak uprawnień Bluetooth. Włącz je w ustawieniach aplikacji.");
         if (_resumed) _biometric?.SetReady(true);
     }
@@ -76,8 +94,63 @@ public class MainActivity : AvaloniaMainActivity
     {
         _resumed = false;
         _biometric?.SetReady(false);
-        _ble?.Stop();
+        App.StopTextTransfer?.Invoke();
+        _ble?.Suspend();
+        if (IsDeviceLocked()) DisconnectImmediately();
+        else StartDisconnectTimer();
         base.OnPause();
+    }
+
+    private bool IsDeviceLocked() =>
+        ((KeyguardManager?)GetSystemService(KeyguardService))?.IsKeyguardLocked == true ||
+        ((PowerManager?)GetSystemService(PowerService))?.IsInteractive == false;
+
+    private void StartDisconnectTimer()
+    {
+        CancelDisconnectTimer();
+        _backgroundTimeout.Start(SystemClock.ElapsedRealtime());
+        var timer = _disconnectTimer = new CancellationTokenSource();
+        _ = DisconnectAfterDelayAsync(timer);
+    }
+
+    private async Task DisconnectAfterDelayAsync(CancellationTokenSource timer)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(BackgroundBleTimeout.TimeoutMilliseconds), timer.Token);
+            RunOnUiThread(() =>
+            {
+                if (!ReferenceEquals(_disconnectTimer, timer) || _resumed) return;
+                if (_backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime())) DisconnectImmediately();
+            });
+        }
+        catch (System.OperationCanceledException) when (timer.IsCancellationRequested) { }
+    }
+
+    private void CancelDisconnectTimer()
+    {
+        var timer = _disconnectTimer;
+        _disconnectTimer = null;
+        _backgroundTimeout.Cancel();
+        if (timer is not null)
+        {
+            timer.Cancel();
+            timer.Dispose();
+        }
+    }
+
+    private void DisconnectImmediately()
+    {
+        CancelDisconnectTimer();
+        _ble?.Stop();
+    }
+
+    private sealed class ScreenOffReceiver(MainActivity activity) : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            if (intent?.Action == Intent.ActionScreenOff) activity.DisconnectImmediately();
+        }
     }
 
     public override void OnBackPressed()
@@ -88,8 +161,10 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnDestroy()
     {
-        _ble?.Stop();
+        DisconnectImmediately();
+        if (_screenOffReceiver is not null) UnregisterReceiver(_screenOffReceiver);
         _biometric?.Cancel();
+        if (App.DisconnectBleForVaultLock == DisconnectImmediately) App.DisconnectBleForVaultLock = null;
         if (App.BleService == _ble) App.BleService = null;
         if (App.BiometricUnlock == _biometric) App.BiometricUnlock = null;
         base.OnDestroy();

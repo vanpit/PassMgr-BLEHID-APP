@@ -429,6 +429,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (Busy) return;
         _vault.Lock();
+        App.DisconnectBleForVaultLock?.Invoke();
         Entries.Clear();
         QuickActions.Clear();
         QuickActionSteps.Clear();

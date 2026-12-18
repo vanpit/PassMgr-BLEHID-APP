@@ -3,6 +3,15 @@
 Prototyp Android / Avalonia dla protokołu BLE v1 z `..\PassMgr_BLE_iface\docs\protocol.md`.
 Aplikacja skanuje wyłącznie na pierwszym planie, utrzymuje jedno aktywne
 połączenie GATT i ponawia połączenie z zapamiętanym donglem po rozłączeniu.
+Po przejściu do innej aplikacji utrzymuje gotowe połączenie przez 120 sekund,
+bez skanowania, łączenia, automatycznego przełączania i rozpoczynania nowych
+transmisji. Trwające wysyłanie tekstu jest zatrzymywane i nie jest wznawiane.
+Po powrocie przed upływem tego czasu połączenie jest zachowywane, o ile nadal
+działa; w przeciwnym razie aplikacja łączy się ponownie. Wyłączenie ekranu,
+blokada telefonu, ręczna blokada sejfu i zniszczenie aktywności powodują
+natychmiastowe rozłączenie. Android może uśpić lub zakończyć proces w tle:
+bez wybudzania urządzenia rozłączenie może nastąpić później, ale po powrocie
+aplikacja sprawdza rzeczywisty czas i nie zachowuje połączenia po limicie.
 Pozostałe zapamiętane dongle monitoruje przez reklamy BLE z UUID usługi PassMgr;
 automatyczny wybór korzysta z uśrednionego RSSI i histerezy. Android 12+
 wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje
