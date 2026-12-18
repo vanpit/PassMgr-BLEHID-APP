@@ -29,7 +29,8 @@ public static class Protocol
     {
         if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>());
 
-        // Firmware 1.2 does not include macroCapabilities in info.operations.
+        // Early firmware 1.2 versions omitted macroCapabilities from info.operations.
+        // Query it based on the protocol extension version for backward compatibility.
         var response = await sendOperation("macroCapabilities");
         using var document = JsonDocument.Parse(response);
         var root = document.RootElement;

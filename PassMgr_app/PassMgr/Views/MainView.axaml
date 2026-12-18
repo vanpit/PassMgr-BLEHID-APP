@@ -149,7 +149,7 @@
           <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <Border Width="48" Height="48" CornerRadius="10" Background="{DynamicResource TealSurfaceBrush}" Margin="0,0,12,0">
-                <Path Classes.icon-glyph="True" Stroke="{DynamicResource PrimaryBrush}"
+                <Path Classes.icon-glyph="True" Width="12" Height="24" Stroke="{DynamicResource PrimaryBrush}"
                       Data="M 7,7 L 17,17 L 12,22 V 2 L 17,7 L 7,17"
                       HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Border>
