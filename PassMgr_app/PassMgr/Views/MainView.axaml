@@ -22,6 +22,10 @@
       <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
     </Style>
+    <Style Selector="Button.text-stop /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
+    </Style>
     <Style Selector="Button.editor-control">
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="MinHeight" Value="44" />
@@ -54,6 +58,31 @@
     <Style Selector="ToggleButton.macro-modifier:checked">
       <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.text-shortcuts, Button.text-shortcuts-help">
+      <Setter Property="Width" Value="48" />
+      <Setter Property="Height" Value="48" />
+      <Setter Property="MinWidth" Value="48" />
+      <Setter Property="MinHeight" Value="48" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.text-shortcuts">
+      <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.text-shortcuts:checked">
+      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.text-shortcuts:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
     </Style>
     <Style Selector="Border.quick-action-editor Button">
       <Setter Property="FontSize" Value="16" />
@@ -107,8 +136,8 @@
       </Style.Animations>
     </Style>
   </UserControl.Styles>
-  <Grid>
-    <ScrollViewer>
+  <Grid ClipToBounds="True">
+    <ScrollViewer ScrollChanged="MainScrollChanged">
       <StackPanel Margin="16,20,16,24" Spacing="14" MaxWidth="720">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
           <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left"
@@ -145,7 +174,7 @@
             </Button>
           </StackPanel>
         </Grid>
-        <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="14" Padding="16">
+        <Border x:Name="DongleStatusCard" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="14" Padding="16">
           <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <Border Width="48" Height="48" CornerRadius="10" Background="{DynamicResource TealSurfaceBrush}" Margin="0,0,12,0">
@@ -159,7 +188,7 @@
                            TextWrapping="Wrap" FontSize="12" />
               </StackPanel>
               <Button Grid.Column="2" Classes="icon-button top-bar-action" Command="{Binding OpenDeviceManagerCommand}"
-                      IsVisible="{Binding HasBleDeviceManager}" AutomationProperties.Name="Menedżer urządzeń HID"
+                      IsVisible="{Binding HasBleDeviceManager}" IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Menedżer urządzeń HID"
                       ToolTip.Tip="Menedżer urządzeń HID">
                 <Path Stroke="{Binding $parent[Button].Foreground}"
                       Data="M 12,8 A 4,4 0 1 0 12,16 A 4,4 0 1 0 12,8 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 20.92 A 2,2 0 1 1 10.08,20.92 V 20.83 A 1.65,1.65 0 0 0 8.99,19.32 A 1.65,1.65 0 0 0 7.17,19.65 L 7.11,19.71 A 2,2 0 1 1 4.28,16.88 L 4.34,16.82 A 1.65,1.65 0 0 0 4.67,15 A 1.65,1.65 0 0 0 3.16,14 H 3.08 A 2,2 0 1 1 3.08,10 H 3.16 A 1.65,1.65 0 0 0 4.67,8.91 A 1.65,1.65 0 0 0 4.34,7.09 L 4.28,7.03 A 2,2 0 1 1 7.11,4.2 L 7.17,4.26 A 1.65,1.65 0 0 0 8.99,4.59 A 1.65,1.65 0 0 0 10,3.08 V 3 A 2,2 0 1 1 14,3 V 3.08 A 1.65,1.65 0 0 0 15.09,4.59 A 1.65,1.65 0 0 0 16.91,4.26 L 16.97,4.2 A 2,2 0 1 1 19.8,7.03 L 19.74,7.09 A 1.65,1.65 0 0 0 19.41,8.91 A 1.65,1.65 0 0 0 20.92,10 H 21 A 2,2 0 1 1 21,14 H 20.92 A 1.65,1.65 0 0 0 19.4,15 Z" />
@@ -285,6 +314,126 @@
       </StackPanel>
     </ScrollViewer>
 
+    <Grid Height="{Binding DrawerHeight}" VerticalAlignment="Bottom" MaxWidth="720" HorizontalAlignment="Stretch"
+          Margin="0,0,0,8" RowDefinitions="36,8,*">
+      <Grid.RenderTransform>
+        <TranslateTransform Y="{Binding DrawerOffset}">
+          <TranslateTransform.Transitions>
+            <Transitions><DoubleTransition Property="Y" Duration="0:0:0.22" /></Transitions>
+          </TranslateTransform.Transitions>
+        </TranslateTransform>
+      </Grid.RenderTransform>
+      <Button Grid.Row="0" HorizontalAlignment="Center" Width="76" Height="36" Padding="0"
+              Background="{DynamicResource CardSurfaceBrush}" Foreground="{DynamicResource PrimaryBrush}"
+              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+              Click="ToggleTextDrawerClicked" AutomationProperties.Name="Otwórz lub zamknij szufladę tekstową">
+        <Path Width="18" Height="12" Data="M 1,9 L 9,1 L 17,9" Stretch="Uniform"
+              Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="2"
+              StrokeLineCap="Round" StrokeJoin="Round" RenderTransformOrigin="50%,50%"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Path.RenderTransform>
+            <RotateTransform Angle="{Binding DrawerArrowAngle}">
+              <RotateTransform.Transitions>
+                <Transitions><DoubleTransition Property="Angle" Duration="0:0:0.22" /></Transitions>
+              </RotateTransform.Transitions>
+            </RotateTransform>
+          </Path.RenderTransform>
+        </Path>
+      </Button>
+      <Border Grid.Row="2" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="16,16,0,0"
+              BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12">
+        <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="6">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+            <TextBlock Text="WYŚLIJ TEKST" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
+            <ToggleButton Grid.Column="1" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
+                          IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Interpretuj sekwencje klawiszowe"
+                          ToolTip.Tip="Interpretuj sekwencje klawiszowe">
+              <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Canvas Width="24" Height="24">
+                  <Path Width="24" Height="24" Stretch="None"
+                        Stroke="{Binding $parent[ToggleButton].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 8,3 C 5,3 5,5 5,7 V 9 C 5,11 4,12 2,12 C 4,12 5,13 5,15 V 17 C 5,19 5,21 8,21 M 16,3 C 19,3 19,5 19,7 V 9 C 19,11 20,12 22,12 C 20,12 19,13 19,15 V 17 C 19,19 19,21 16,21" />
+                </Canvas>
+              </Viewbox>
+            </ToggleButton>
+            <Button Grid.Column="2" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
+                    IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Pomoc sekwencji klawiszowych" ToolTip.Tip="Pomoc">
+              <TextBlock Text="?" FontWeight="Bold" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+          </Grid>
+          <TextBox x:Name="DrawerTextBox" Grid.Row="1" Text="{Binding DrawerText, Mode=TwoWay}"
+                   AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" IsReadOnly="{Binding TextSending}"
+                   VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   PlaceholderText="Wpisz lub wklej tekst" />
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
+            <Button Classes="icon-button" Click="ClearDrawerTextClicked" IsEnabled="{Binding CanInteract}"
+                    AutomationProperties.Name="Wyczyść tekst" ToolTip.Tip="Wyczyść">
+              <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Canvas Width="24" Height="24">
+                  <Path Width="24" Height="24" Stretch="None"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 3,5.5 H 21 M 8,5.5 V 3.5 H 16 V 5.5 M 19,5.5 L 18,20.5 H 6 L 5,5.5 M 10,10.5 V 16.5 M 14,10.5 V 16.5" />
+                </Canvas>
+              </Viewbox>
+            </Button>
+            <Button Grid.Column="1" Classes="icon-button" Click="PasteDrawerTextClicked" IsEnabled="{Binding CanInteract}"
+                    AutomationProperties.Name="Wklej tekst" ToolTip.Tip="Wklej">
+              <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Canvas Width="24" Height="24">
+                  <Path Canvas.Left="2.6666666666666665" Width="18.666666666666668" Height="24" Stretch="Uniform"
+                        Stroke="{Binding $parent[Button].Foreground}" Data="M 9,5 H 5 V 21 H 19 V 5 H 15 M 9,3 H 15 V 7 H 9 Z M 8,12 H 16 M 8,16 H 16" />
+                </Canvas>
+              </Viewbox>
+            </Button>
+            <Slider Grid.Column="2" Minimum="5" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
+                    Value="{Binding TextDelay, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
+                    AutomationProperties.Name="Opóźnienie między klawiszami" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="3" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
+            <Button Grid.Column="4" Classes="icon-button accent" Click="SendDrawerTextClicked" IsEnabled="{Binding CanSendText}"
+                    AutomationProperties.Name="Wyślij tekst" ToolTip.Tip="Wyślij">
+              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21" />
+            </Button>
+          </Grid>
+          <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+            <TextBlock Text="{Binding TextCount}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+            <Button Grid.Column="1" Classes="text-stop" IsVisible="{Binding TextSending}" Click="StopDrawerTextClicked"
+                    Width="56" Height="56" MinWidth="56" MinHeight="56" Padding="0"
+                    Background="{DynamicResource ErrorBrush}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    AutomationProperties.Name="Zatrzymaj wysyłanie" ToolTip.Tip="Stop">
+              <Border Width="20" Height="20" CornerRadius="2" Background="#291018"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+          </Grid>
+          <StackPanel Grid.Row="4" Spacing="4">
+            <TextBlock Text="Dongiel obsługuje co najmniej 10 ms." IsVisible="{Binding TextDelayUnsupported}"
+                       Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" FontSize="12" />
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding TextProgressPercent}" IsVisible="{Binding TextSending}" Height="6" />
+            <TextBlock Text="{Binding TextProgress}" IsVisible="{Binding TextSending}" FontSize="12" />
+            <TextBlock Text="{Binding TextTransferMessage}" TextWrapping="Wrap" FontSize="12"
+                       Foreground="{DynamicResource SecondaryTextBrush}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Grid IsVisible="{Binding TextShortcutsHelpOpen}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="520" MaxHeight="600" VerticalAlignment="Center">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
+          <TextBlock Text="Sekwencje klawiszowe" FontSize="20" FontWeight="Bold" />
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+              <TextBlock Text="W trybie { } użyj znaczników z prefiksem @SRT:. Bez tego prefiksu klamry i backslashe są zwykłym tekstem." TextWrapping="Wrap" />
+              <TextBlock Text="Przykłady: {{@SRT:ENTER}}, {{@SRT:TAB}}, {{@SRT:CTRL+SHIFT+ESC}}, {{@SRT:WIN+R}}, {{@SRT:DELAY:1000}}." TextWrapping="Wrap" />
+              <TextBlock Text="Nazwy nie rozróżniają wielkości liter. Można używać PAGEUP, PAGEDOWN, UP, DOWN, LEFT i RIGHT." TextWrapping="Wrap" />
+              <TextBlock Text="{Binding TextShortcutsHelp}" TextWrapping="Wrap" />
+            </StackPanel>
+          </ScrollViewer>
+          <Button Grid.Row="2" Content="Zamknij" Click="CloseTextShortcutsHelpClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+        </Grid>
+      </Border>
+    </Grid>
     <Grid IsVisible="{Binding DeviceManagerOpen}" Background="{DynamicResource DialogOverlayBrush}">
       <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
               MaxWidth="620" MaxHeight="760" VerticalAlignment="Center">

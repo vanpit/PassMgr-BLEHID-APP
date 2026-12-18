@@ -1,0 +1,136 @@
+using System.Text.Json;
+using PassMgr.Ble;
+
+namespace PassMgr.Tests;
+
+public class TextTransferTests
+{
+    private static IReadOnlyList<TextTransferChunk> Prepare(string text, int maxText = 256,
+        int maxActions = 32, int maxBytes = 480, int extension = 1) =>
+        TextTransfer.Prepare(text, extension, maxText, maxActions, maxBytes, true, true);
+
+    private static string Reconstruct(IEnumerable<TextTransferChunk> chunks) =>
+        string.Concat(chunks.SelectMany(c => c.Steps).Select(s =>
+            s.Type == QuickActionStepType.Text ? s.Text : s.Key == "TAB" ? "\t" : "\n"));
+
+    [Theory]
+    [InlineData(7, 1)]
+    [InlineData(20, 1)]
+    [InlineData(600, 30)]
+    public void SingleLinesPreserveTextAcrossChunkBoundaries(int length, int count)
+    {
+        var text = new string('x', length);
+        var chunks = Prepare(text);
+        Assert.Equal(count, chunks.Count);
+        Assert.Equal(text, Reconstruct(chunks));
+        Assert.Equal(length, chunks.Sum(c => c.SourceLength));
+    }
+
+    [Theory]
+    [InlineData(6, 1)]
+    [InlineData(7, 1)]
+    [InlineData(8, 2)]
+    public void RespectsAdvertisedTextFieldBoundary(int length, int count)
+    {
+        var text = new string('a', length);
+        var chunks = Prepare(text, maxText: 7);
+        Assert.Equal(count, chunks.Count);
+        Assert.Equal(text, Reconstruct(chunks));
+    }
+
+    [Fact]
+    public void AllPrintableAsciiIsPreserved()
+    {
+        var text = new string(Enumerable.Range(32, 95).Select(i => (char)i).ToArray());
+        Assert.Equal(text, Reconstruct(Prepare(text)));
+    }
+
+    [Theory]
+    [InlineData("  a\r\n\r\nb\r c\n", "  a\n\nb\n c\n")]
+    [InlineData("\r\n\r\n", "\n\n")]
+    [InlineData("a\rb\nc\r\nd", "a\nb\nc\nd")]
+    [InlineData("a\n", "a\n")]
+    [InlineData("a", "a")]
+    public void NewlinesBecomeExactlyOneEnter(string text, string expected)
+    {
+        var chunks = Prepare(text);
+        Assert.Equal(expected, Reconstruct(chunks));
+        Assert.Equal(text.Length, chunks.Sum(c => c.SourceLength));
+    }
+
+    [Theory]
+    [InlineData("\ttext")]
+    [InlineData("a\tb")]
+    [InlineData("text\t")]
+    [InlineData("\t\talpha\t\tbeta\t\t")]
+    [InlineData("\t\n\t\r\n\t")]
+    public void TabsRemainInOrderAndCountAsActions(string text)
+    {
+        var chunks = Prepare(text, maxActions: 2);
+        Assert.Equal(text.Replace("\r\n", "\n"), Reconstruct(chunks));
+        Assert.Equal(text.Count(c => c == '\t'),
+            chunks.SelectMany(c => c.Steps).Count(s => s.Key == "TAB"));
+        Assert.Equal(text.Length, chunks.Sum(c => c.SourceLength));
+        Assert.All(chunks, chunk => Assert.InRange(chunk.Steps.Count, 1, 2));
+    }
+
+    [Fact]
+    public void RejectsTabsWhenDongleDoesNotSupportThem()
+    {
+        Assert.Throws<ArgumentException>(() => TextTransfer.Prepare("a\tb", 2, 256, 32, 480, true, false));
+    }
+
+    [Fact]
+    public void RespectsLimitsIncludingEscapedSerializedBytesAndLegacyFields()
+    {
+        var text = new string('"', 35) + "\n\n" + new string('\\', 40);
+        foreach (var extension in new[] { 0, 1, 2 })
+        {
+            var chunks = Prepare(text, 7, 2, 100, extension);
+            Assert.Equal(text, Reconstruct(chunks));
+            foreach (var chunk in chunks)
+            {
+                Assert.InRange(chunk.Steps.Count, 1, 2);
+                Assert.All(chunk.Steps.Where(s => s.Type == QuickActionStepType.Text),
+                    s => Assert.InRange(s.Text.Length, 1, 7));
+                var bytes = Protocol.TextCommand(uint.MaxValue, chunk.Steps, extension);
+                Assert.InRange(bytes.Length, 1, 100);
+                using var json = JsonDocument.Parse(bytes);
+                if (chunk.Steps.Any(s => s.Type == QuickActionStepType.Text))
+                    Assert.True(json.RootElement.TryGetProperty(extension == 0 ? "password" : "customtext", out _));
+            }
+        }
+    }
+
+    [Fact]
+    public void RejectsAllUnsupportedCharactersBeforeProducingChunks()
+    {
+        var error = Assert.Throws<ArgumentException>(() => Prepare("ok\u0001ą😀"));
+        Assert.Contains("U+0001 (poz. 3)", error.Message);
+        Assert.Contains("„ą” U+0105 (poz. 4)", error.Message);
+        Assert.Contains("„😀” U+1F600 (poz. 5)", error.Message);
+    }
+
+    [Fact]
+    public async Task CancellationPreventsSendingNextChunkAndReportsOnlyCompleted()
+    {
+        var chunks = Prepare(new string('a', 50));
+        using var cts = new CancellationTokenSource();
+        var reports = new List<int>();
+        var calls = 0;
+        var progress = new InlineProgress<int>(reports.Add);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TextTransfer.SendAsync(chunks, chunk =>
+        {
+            calls++;
+            cts.Cancel();
+            return Task.CompletedTask;
+        }, progress, cts.Token));
+        Assert.Equal(1, calls);
+        Assert.Equal(new[] { 20 }, reports);
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+}

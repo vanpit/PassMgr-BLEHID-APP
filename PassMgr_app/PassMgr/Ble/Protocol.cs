@@ -158,6 +158,24 @@ public static class Protocol
         throw new ArgumentException("Nieznana operacja transferu.", nameof(operation));
     }
 
+    public static byte[] TextCommand(uint id, IReadOnlyList<QuickActionStep> steps, int extension)
+    {
+        var text = steps.FirstOrDefault(s => s.Type == QuickActionStepType.Text)?.Text;
+        var field = extension >= 1 ? "customtext" : "password";
+        var sequence = steps.Select(s => s.Type switch
+        {
+            QuickActionStepType.Text => (object)new { field },
+            QuickActionStepType.Key => new { key = s.Key },
+            QuickActionStepType.Shortcut => new { shortcut = new { modifiers = s.Modifiers, key = s.Key } },
+            QuickActionStepType.Delay => new { delay = s.DelayMs },
+            _ => throw new ArgumentException("Nieobsługiwany typ kroku.")
+        }).ToArray();
+        var request = new Dictionary<string, object> { ["v"] = 1, ["id"] = id, ["op"] = "type" };
+        if (text is not null) request[field] = text;
+        request["sequence"] = sequence;
+        return JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
+    }
+
     public static int MaximumChunkLength(uint id, int offset, string command, int maximumWriteBytes)
     {
         var low = 1;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.Threading;
 
 namespace PassMgr.Ble;
 
@@ -39,4 +40,7 @@ public interface IBleService
             ? TypeQuickActionAsync(steps)
             : Task.FromException<string>(new InvalidOperationException("Aktywne urządzenie uległo zmianie."));
     Task CancelTypingAsync();
+    string TextShortcutHelp => "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
+    Task SendTextAsync(ParsedTextTransfer text, int intervalMs, string expectedDeviceId, IProgress<int> progress, CancellationToken cancellationToken) =>
+        Task.FromException(new NotSupportedException("Wysyłanie tekstu jest niedostępne."));
 }

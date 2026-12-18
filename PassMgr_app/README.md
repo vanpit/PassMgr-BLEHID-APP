@@ -71,6 +71,37 @@ urządzenie bez rozszerzenia 1.1 nie obsługuje tekstu ani opóźnień w makrze.
 Zmiana w aplikacji nie zmienia hasła w serwisie: ustaw nowe hasło również tam.
 Przed potwierdzeniem ustaw fokus w docelowym oknie komputera. Nie zmieniaj
 fokusu aż do komunikatu o zakończeniu.
+
+Uchwyt u dołu ekranu otwiera szufladę wysyłania tekstu; przy otwarciu
+aplikacja pobiera tekst ze schowka. Pole zachowuje spacje i wcięcia, a CR,
+LF oraz CRLF wysyłane są jako ENTER, a tabulatory jako TAB, bez zamiany
+na spacje. Obsługiwane są drukowalne znaki ASCII i układ klawiatury US;
+pozostałe znaki są zgłaszane przed wysłaniem.
+Suwak oferuje 5–50 ms co 5 ms (domyślnie 10 ms), również wewnątrz tekstu.
+Firmware nie obsługuje 5 ms: minimalna wartość wynosi 10 ms i wysyłanie przy
+wyborze 5 ms jest zablokowane. Wartość suwaka nie jest zapisywana; wraca do
+10 ms po wklejeniu nowej treści lub wyczyszczeniu pola. Poprzednie ustawienie dongla jest przywracane po
+operacji, także przy ponownym połączeniu po rozłączeniu w jej trakcie.
+Tekst dzielony jest na potwierdzane fragmenty do 20 naciśnięć, dodatkowo
+ograniczone możliwościami dongla i rozmiarem BLE; granice fragmentów nie
+dodają ENTER. Stop wysyła żądanie anulowania, jeśli dongiel je obsługuje;
+w przeciwnym razie bieżący fragment może potrwać do około 1 s przy 50 ms
+na klawisz albo do 5 s dla osobnej akcji DELAY, plus opóźnienia komunikacji.
+Postęp obejmuje tylko fragmenty potwierdzone jako zakończone. Po zatrzymaniu lub błędzie część bieżącego
+fragmentu może być już wpisana — sprawdź komputer przed ponowieniem.
+Treść nie jest zapisywana w ustawieniach ani logach aplikacji.
+
+Przycisk `{ }` włącza lub wyłącza interpretację sekwencji klawiszowych;
+przy każdym otwarciu szuflady jest ona domyślnie włączona. Rozpoznawane są wyłącznie
+znaczniki z prefiksem `@SRT:`, np. `{{@SRT:ENTER}}`,
+`{{@SRT:CTRL+SHIFT+ESC}}`, `{{@SRT:WIN+R}}` i `{{@SRT:DELAY:1000}}`.
+Pozostałe klamry i backslashe są zwykłym tekstem; nazwy nie rozróżniają
+wielkości liter. DELAY wynosi od 1 do 5000 ms, niezależnie od suwaka.
+Pomoc w szufladzie pokazuje klawisze i modyfikatory zgłoszone przez
+połączony dongiel. Po naciśnięciu Wyślij aplikacja sprawdza cały tekst
+i możliwości dongla, a następnie natychmiast wykonuje akcje. Ustaw wcześniej
+fokus w docelowym oknie komputera. Skróty z modyfikatorami wymagają
+rozszerzenia protokołu 1.2.
 Po połączeniu porównaj identyfikator dongla w aplikacji z jego wyświetlaczem.
 W razie rozłączenia lub przekroczenia czasu wynik może być nieznany — sprawdź
 komputer przed ponowną próbą. Tekst jest ograniczony do drukowalnego ASCII i

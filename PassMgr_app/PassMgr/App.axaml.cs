@@ -10,6 +10,7 @@ namespace PassMgr;
 
 public partial class App : Application
 {
+    public static System.Func<bool>? CloseTextDrawer { get; set; }
     public static IBleService? BleService { get; set; }
     public static IBiometricUnlock? BiometricUnlock { get; set; }
     public override void Initialize()

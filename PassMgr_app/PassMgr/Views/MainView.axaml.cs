@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -30,6 +31,7 @@ public partial class MainView : UserControl
     {
         InitializeComponent();
         Loaded += MainViewLoaded;
+        App.CloseTextDrawer = () => DataContext is MainViewModel vm && vm.CloseTextDrawer();
     }
 
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)
@@ -39,7 +41,79 @@ public partial class MainView : UserControl
 
     private void ViewSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        if (DataContext is MainViewModel vm) vm.SetScreenWidth(e.NewSize.Width);
+        if (DataContext is MainViewModel vm)
+        {
+            vm.SetScreenWidth(e.NewSize.Width);
+            UpdateDrawerHeight(e.NewSize.Height);
+            Dispatcher.UIThread.Post(() => UpdateDrawerHeight(Bounds.Height));
+        }
+    }
+
+    private void MainScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel { TextDrawerOpen: true }) UpdateDrawerHeight(Bounds.Height);
+    }
+
+    private void UpdateDrawerHeight(double height)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var card = this.FindControl<Border>("DongleStatusCard");
+        var bottom = card?.TranslatePoint(new Point(0, card.Bounds.Height), this)?.Y ?? 0;
+        vm.SetDrawerHeight(height, Math.Clamp(bottom, 0, Math.Max(0, height - 60)));
+    }
+
+    private async void ToggleTextDrawerClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (vm.TextDrawerOpen) { vm.CloseTextDrawer(); return; }
+        if (vm.Busy) return;
+        UpdateDrawerHeight(Bounds.Height);
+        vm.TextDrawerOpen = true;
+        await PasteClipboardAsync(vm);
+    }
+
+    private void TextShortcutsHelpClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && !vm.Busy) vm.ShowTextShortcutsHelp();
+    }
+
+    private void CloseTextShortcutsHelpClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.TextShortcutsHelpOpen = false;
+    }
+
+    private async void PasteDrawerTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && !vm.Busy) await PasteClipboardAsync(vm);
+    }
+
+    private async Task PasteClipboardAsync(MainViewModel vm)
+    {
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
+                ?? throw new InvalidOperationException("Schowek jest niedostępny.");
+            var previousText = vm.DrawerText;
+            var text = await clipboard.TryGetTextAsync();
+            if (text is not null && vm.TextDrawerOpen && !vm.Busy && vm.DrawerText == previousText)
+                vm.ReplaceDrawerTextFromClipboard(text);
+        }
+        catch (Exception ex) { vm.TextTransferMessage = "Nie udało się odczytać schowka: " + ex.Message; }
+    }
+
+    private void ClearDrawerTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && !vm.Busy) vm.ClearDrawerText();
+    }
+
+    private async void SendDrawerTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.SendDrawerTextAsync();
+    }
+
+    private void StopDrawerTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.StopDrawerText();
     }
 
     private void QuickActionEditorSizeChanged(object? sender, SizeChangedEventArgs e)

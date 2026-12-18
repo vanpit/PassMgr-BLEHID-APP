@@ -4,6 +4,7 @@ using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -32,6 +33,8 @@ public partial class MainViewModel : ViewModelBase
     private string? _confirmedDeviceId;
     private string? _deviceToDeleteId;
     private string _lastActiveDeviceId = "";
+    private CancellationTokenSource? _textCancellation;
+    private double _drawerHeight = 400;
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
@@ -83,6 +86,24 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string RestoreMasterPassword { get; set; } = "";
     [ObservableProperty] public partial string RestoreFileName { get; set; } = "";
     [ObservableProperty] public partial string QuickActionConfirmationText { get; set; } = "";
+    [ObservableProperty] public partial bool TextDrawerOpen { get; set; }
+    [ObservableProperty] public partial bool TextSending { get; private set; }
+    [ObservableProperty] public partial bool InterpretTextShortcuts { get; set; } = true;
+    [ObservableProperty] public partial bool TextShortcutsHelpOpen { get; set; }
+    [ObservableProperty] public partial string DrawerText { get; set; } = "";
+    [ObservableProperty] public partial string TextTransferMessage { get; set; } = "";
+    [ObservableProperty] public partial int TextSent { get; private set; }
+    [ObservableProperty] public partial double TextDelay { get; set; } = 10;
+    public double DrawerHeight => _drawerHeight;
+    public double DrawerOffset => TextDrawerOpen ? 0 : Math.Max(0, _drawerHeight - 36);
+    public double DrawerArrowAngle => TextDrawerOpen ? 180 : 0;
+    public string TextShortcutsHelp => _ble?.TextShortcutHelp ?? "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
+    public bool CanSendText => CanType && DrawerText.Length > 0;
+    public string TextCount => $"{DrawerText.Length} znaków";
+    public string TextProgress => $"{TextSent} / {DrawerText.Length} znaków — {(DrawerText.Length == 0 ? 0 : TextSent * 100L / DrawerText.Length)}%";
+    public double TextProgressPercent => DrawerText.Length == 0 ? 0 : (double)TextSent * 100 / DrawerText.Length;
+    public string TextDelayLabel => $"{TextDelay:0} ms";
+    public bool TextDelayUnsupported => TextDelay < 10;
     public ObservableCollection<EntryViewModel> Entries { get; } = new();
     public ObservableCollection<QuickActionViewModel> QuickActions { get; } = new();
     public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
@@ -90,7 +111,7 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
     public bool Locked => !Unlocked;
     public bool CanInteract => !Busy;
-    public bool OtherBusy => Busy && !Unlocking;
+    public bool OtherBusy => Busy && !Unlocking && !TextSending;
     public bool CanType => Connected && _ble?.IsReady == true && !Busy;
     public bool QuickActionsDisconnected => !Connected;
     public bool HasBleDeviceManager => _ble is not null;
@@ -170,15 +191,18 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanInteract));
         OnPropertyChanged(nameof(OtherBusy));
         OnPropertyChanged(nameof(CanType));
+        OnPropertyChanged(nameof(CanSendText));
         OnPropertyChanged(nameof(CanSaveQuickAction));
         OnPropertyChanged(nameof(CanRestore));
         foreach (var entry in Entries) entry.RefreshCanType();
         foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnUnlockingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
+    partial void OnTextSendingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
     partial void OnConnectedChanged(bool value)
     {
         OnPropertyChanged(nameof(CanType));
+        OnPropertyChanged(nameof(CanSendText));
         OnPropertyChanged(nameof(QuickActionsDisconnected));
         foreach (var entry in Entries) entry.RefreshCanType();
         foreach (var action in QuickActions) action.RefreshButtonState();
@@ -193,6 +217,100 @@ public partial class MainViewModel : ViewModelBase
     partial void OnQuickActionLabelChanged(string value) => OnPropertyChanged(nameof(CanSaveQuickAction));
     partial void OnRestoreMasterPasswordChanged(string value) => OnPropertyChanged(nameof(CanRestore));
     partial void OnEditingQuickActionChanged(bool value) => OnPropertyChanged(nameof(CanSaveQuickAction));
+    partial void OnTextDrawerOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DrawerOffset));
+        OnPropertyChanged(nameof(DrawerArrowAngle));
+        if (value) InterpretTextShortcuts = true;
+    }
+    partial void OnDrawerTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(CanSendText));
+        OnPropertyChanged(nameof(TextCount));
+        OnPropertyChanged(nameof(TextProgress));
+        OnPropertyChanged(nameof(TextProgressPercent));
+    }
+    partial void OnTextSentChanged(int value)
+    {
+        OnPropertyChanged(nameof(TextProgress));
+        OnPropertyChanged(nameof(TextProgressPercent));
+    }
+    partial void OnTextDelayChanged(double value)
+    {
+        OnPropertyChanged(nameof(TextDelayLabel));
+        OnPropertyChanged(nameof(TextDelayUnsupported));
+        if (value >= 10 && TextTransferMessage == "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.")
+            TextTransferMessage = "";
+    }
+    public void ReplaceDrawerTextFromClipboard(string text)
+    {
+        if (DrawerText == text) return;
+        DrawerText = text;
+        TextDelay = 10;
+    }
+    public void ClearDrawerText()
+    {
+        DrawerText = "";
+        TextDelay = 10;
+    }
+    public void SetDrawerHeight(double height, double statusBottom = 0)
+    {
+        _drawerHeight = Math.Max(44, Math.Min(height * 2 / 3, height - statusBottom - 16));
+        OnPropertyChanged(nameof(DrawerHeight));
+        OnPropertyChanged(nameof(DrawerOffset));
+    }
+    public void ShowTextShortcutsHelp()
+    {
+        OnPropertyChanged(nameof(TextShortcutsHelp));
+        TextShortcutsHelpOpen = true;
+    }
+    public bool CloseTextDrawer()
+    {
+        if (TextShortcutsHelpOpen) { TextShortcutsHelpOpen = false; return true; }
+        if (!TextDrawerOpen) return false;
+        if (!TextSending) TextDrawerOpen = false;
+        return true;
+    }
+    public async Task SendDrawerTextAsync()
+    {
+        if (!CanSendText || _ble is null) return;
+        if (TextDelayUnsupported)
+        {
+            TextTransferMessage = "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.";
+            return;
+        }
+        var target = _ble.ActiveDeviceId;
+        var text = DrawerText;
+        var interpret = InterpretTextShortcuts;
+        TextTransferMessage = "";
+        TextSent = 0;
+        using var cancellation = new CancellationTokenSource();
+        _textCancellation = cancellation;
+        TextSending = true;
+        Busy = true;
+        try
+        {
+            var parsed = await Task.Run(() => TextShortcutParser.Parse(text, interpret, cancellation.Token), cancellation.Token);
+            await _ble.SendTextAsync(parsed, (int)TextDelay, target,
+                new Progress<int>(value => TextSent = value), cancellation.Token);
+            TextTransferMessage = "Wysyłanie zakończone.";
+        }
+        catch (OperationCanceledException)
+        {
+            TextTransferMessage = "Wysyłanie zatrzymano. Część bieżącego fragmentu mogła zostać wpisana.";
+        }
+        catch (Exception ex)
+        {
+            TextTransferMessage = "Nie udało się wysłać tekstu: " + ex.Message + " Sprawdź tekst na komputerze przed ponowieniem.";
+        }
+        finally
+        {
+            _textCancellation = null;
+            Busy = false;
+            TextSending = false;
+        }
+    }
+    public void StopDrawerText() => _textCancellation?.Cancel();
     partial void OnAutomaticSelectionChanged(bool value)
     {
         OnPropertyChanged(nameof(DeviceManagerModeText));
@@ -614,6 +732,7 @@ public partial class MainViewModel : ViewModelBase
         }
         OnPropertyChanged(nameof(DeviceManagerModeText));
         OnPropertyChanged(nameof(CanType));
+        OnPropertyChanged(nameof(CanSendText));
         foreach (var entry in Entries) entry.RefreshCanType();
         foreach (var action in QuickActions) action.RefreshButtonState();
     }

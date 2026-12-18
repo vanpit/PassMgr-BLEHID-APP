@@ -63,6 +63,21 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private HashSet<string> _operations = new(StringComparer.Ordinal);
     private HashSet<string> _fragmentationOperations = new(StringComparer.Ordinal);
     private int _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
+    private int _maxPasswordBytes = 256;
+    private int _keyIntervalMs = 50;
+
+    private ISharedPreferences TextPreferences =>
+        _context.GetSharedPreferences("passmgr_text", FileCreationMode.Private)
+        ?? throw new InvalidOperationException("Ustawienia wysyłania tekstu są niedostępne.");
+
+    private void SavePendingInterval(string deviceId, int? interval)
+    {
+        var editor = TextPreferences.Edit() ?? throw new InvalidOperationException("Nie można zapisać ustawień.");
+        var key = "restore_" + deviceId.ToUpperInvariant();
+        if (interval is int value) editor.PutInt(key, value);
+        else editor.Remove(key);
+        if (!editor.Commit()) throw new InvalidOperationException("Nie można zapisać ustawień przywracania opóźnienia.");
+    }
 
     public event Action<string, bool>? StateChanged;
     public event Action? DevicesChanged;
@@ -146,6 +161,12 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     public BleService(Context context)
     {
         _context = context;
+        if (TextPreferences.Contains("interval_ms"))
+        {
+            var editor = TextPreferences.Edit() ?? throw new InvalidOperationException("Nie można usunąć ustawienia opóźnienia.");
+            editor.Remove("interval_ms");
+            editor.Apply();
+        }
         var preferences = context.GetSharedPreferences("passmgr_hid_devices", FileCreationMode.Private);
         _deviceSettings = DeviceManagerSettings.Parse(preferences?.GetString("configuration", null));
     }
@@ -1006,6 +1027,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         _maxDelayMs = Math.Min(ReadInt(root, "maxDelayMs", 5000), 5000);
         _maxCustomTextBytes = Math.Min(ReadInt(root, "maxCustomTextBytes", QuickActionRules.MaximumTextBytes),
             QuickActionRules.MaximumTextBytes);
+        _maxPasswordBytes = Math.Min(ReadInt(root, "maxPasswordBytes", 256), 256);
+        _keyIntervalMs = ReadInt(root, "keyIntervalMs", 50);
         _supportsFragmentation = ReadBoolean(root, "supportsFragmentation");
         _operations = ReadStringSet(root, "operations");
         _supportsShortcuts = false;
@@ -1035,6 +1058,13 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             $"Negotiated extension=1.{_protocolExtensionMinor}, keys={_supportedKeys.Count}, " +
             $"modifiers={_supportedModifiers.Count}, shortcuts={_supportsShortcuts}, " +
             $"inlineText={_supportsInlineText}, fragmentation={_supportsFragmentation}, maxBytes={_maxAssembledCommandBytes}");
+        var restoreInterval = TextPreferences.GetInt("restore_" + identifier.ToUpperInvariant(), 0);
+        if (restoreInterval != 0)
+        {
+            if (_keyIntervalMs != restoreInterval)
+                await SetTypingIntervalAsync(gatt, command, callback, restoreInterval);
+            SavePendingInterval(identifier, null);
+        }
         return identifier;
     }
 
@@ -1357,6 +1387,142 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         using var document = JsonDocument.Parse(reply);
         return GetCode(document.RootElement);
+    }
+
+    public string TextShortcutHelp
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (!_ready) return "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
+                var keys = _protocolExtensionMinor >= 2 ? _supportedKeys.OrderBy(k => k, StringComparer.Ordinal) :
+                    new[] { "ENTER", "TAB" }.AsEnumerable();
+                var description = "Klawisze dongla: " + string.Join(", ", keys) + ".";
+                if (_protocolExtensionMinor >= 2 && _supportsShortcuts)
+                    description += "\nModyfikatory: " + string.Join(", ", _supportedModifiers.OrderBy(m => m, StringComparer.Ordinal)) + ".";
+                else description += "\nTen dongiel nie zgłasza obsługi kombinacji.";
+                if (_protocolExtensionMinor >= 1)
+                    description += $"\nDELAY: 1–{_maxDelayMs} ms.";
+                else description += "\nTen dongiel nie obsługuje DELAY.";
+                return description;
+            }
+        }
+    }
+
+    public async Task SendTextAsync(ParsedTextTransfer text, int intervalMs, string expectedDeviceId,
+        IProgress<int> progress, CancellationToken cancellationToken)
+    {
+        BluetoothGatt gatt;
+        BluetoothGattCharacteristic command;
+        GattCallbacks callback;
+        int previousInterval;
+        int extension;
+        int maxTextBytes;
+        int maxActions;
+        int maxBytes;
+        TextTransferCapabilities capabilities;
+        lock (_sync)
+        {
+            if (_sending || _gatt is null || _command is null || !_ready ||
+                !string.Equals(expectedDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Dongiel jest niedostępny albo trwa inna sekwencja.");
+            if (intervalMs is < 10 or > 50 || intervalMs % 5 != 0)
+                throw new ArgumentException("Dongiel obsługuje opóźnienie od 10 do 50 ms co 5 ms.");
+            if (!_operations.Contains("setConfig"))
+                throw new InvalidOperationException("Dongiel nie obsługuje regulacji opóźnienia.");
+            extension = _protocolExtensionMinor;
+            maxTextBytes = extension >= 1 ? _maxCustomTextBytes : _maxPasswordBytes;
+            maxActions = _maxSequenceActions;
+            maxBytes = Math.Min(_maxAssembledCommandBytes, Math.Min(_maxCommandBytes, _mtu - 3));
+            var keys = extension >= 2
+                ? new HashSet<string>(_supportedKeys, StringComparer.Ordinal)
+                : new HashSet<string>(new[] { "ENTER", "TAB" }, StringComparer.Ordinal);
+            capabilities = new TextTransferCapabilities(extension, maxTextBytes, maxActions, maxBytes, keys,
+                new HashSet<string>(_supportedModifiers, StringComparer.Ordinal), _supportsShortcuts, _maxDelayMs);
+            gatt = _gatt;
+            command = _command;
+            callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
+            previousInterval = _keyIntervalMs;
+            _sending = true;
+        }
+
+        var configChanged = false;
+        try
+        {
+            var chunks = await Task.Run(() => TextTransfer.Prepare(text, capabilities, cancellationToken), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (previousInterval != intervalMs)
+            {
+                configChanged = true;
+                SavePendingInterval(expectedDeviceId, previousInterval);
+                await SetTypingIntervalAsync(gatt, command, callback, intervalMs);
+            }
+            var firstChunk = true;
+            var previousWasDelay = false;
+            await TextTransfer.SendAsync(chunks, async chunk =>
+            {
+                if (!firstChunk && !previousWasDelay) await Task.Delay(intervalMs, cancellationToken);
+                firstChunk = false;
+                previousWasDelay = chunk.Steps.Count == 1 && chunk.Steps[0].Type == QuickActionStepType.Delay;
+                cancellationToken.ThrowIfCancellationRequested();
+                var id = NextRequestId();
+                var payload = Protocol.TextCommand(id, chunk.Steps, extension);
+                var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (_sync) { _replyId = id; _reply = reply; _activeTypeId = id; }
+                try
+                {
+                    await WriteAsync(gatt, command, callback, payload, CancellationToken.None);
+                    var cancellation = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    Exception? cancelError = null;
+                    if (await Task.WhenAny(reply.Task, cancellation) == cancellation && !reply.Task.IsCompleted &&
+                        _operations.Contains("cancel"))
+                    {
+                        try { await CancelTypingAsync(); }
+                        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+                        {
+                            cancelError = ex;
+                        }
+                    }
+                    var code = GetReplyCode(await reply.Task.WaitAsync(TimeSpan.FromSeconds(30)));
+                    if (cancelError is not null)
+                        throw new InvalidOperationException("Nie udało się wysłać anulowania bieżącego fragmentu.", cancelError);
+                    if (code is "cancelled" or "błąd: cancelled")
+                        throw new System.OperationCanceledException(cancellationToken);
+                    if (code != "completed")
+                        throw new InvalidOperationException($"Dongiel przerwał wpisywanie: {code}.");
+                }
+                finally
+                {
+                    Array.Clear(payload);
+                    lock (_sync) { if (_reply == reply) _reply = null; _activeTypeId = 0; }
+                }
+            }, progress, cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                if (configChanged && !callback.Disconnected.Task.IsCompleted)
+                {
+                    await SetTypingIntervalAsync(gatt, command, callback, previousInterval);
+                    SavePendingInterval(expectedDeviceId, null);
+                }
+            }
+            finally { lock (_sync) { _activeTypeId = 0; _sending = false; } }
+        }
+    }
+
+    private async Task SetTypingIntervalAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
+        GattCallbacks callback, int interval)
+    {
+        var id = NextRequestId();
+        var reply = await SendRequestAsync(gatt, command, callback, id,
+            JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "setConfig", keyIntervalMs = interval }),
+            CancellationToken.None);
+        var code = GetReplyCode(reply);
+        if (code != "config_updated") throw new InvalidOperationException($"Nie udało się ustawić opóźnienia: {code}.");
+        _keyIntervalMs = interval;
     }
 
     public async Task CancelTypingAsync()

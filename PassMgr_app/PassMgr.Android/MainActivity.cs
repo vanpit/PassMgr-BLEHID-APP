@@ -80,6 +80,12 @@ public class MainActivity : AvaloniaMainActivity
         base.OnPause();
     }
 
+    public override void OnBackPressed()
+    {
+        if (App.CloseTextDrawer?.Invoke() == true) return;
+        base.OnBackPressed();
+    }
+
     protected override void OnDestroy()
     {
         _ble?.Stop();
