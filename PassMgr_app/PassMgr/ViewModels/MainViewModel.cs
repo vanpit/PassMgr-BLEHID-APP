@@ -33,8 +33,10 @@ public partial class MainViewModel : ViewModelBase
     private string? _confirmedDeviceId;
     private string? _deviceToDeleteId;
     private string _lastActiveDeviceId = "";
+    private string? _pendingSavedContentDeleteName;
     private CancellationTokenSource? _textCancellation;
     private double _drawerHeight = 400;
+    private bool _drawerTextLoadedFromVault;
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
@@ -91,6 +93,12 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool InterpretTextShortcuts { get; set; } = true;
     [ObservableProperty] public partial bool TextShortcutsHelpOpen { get; set; }
     [ObservableProperty] public partial string DrawerText { get; set; } = "";
+    [ObservableProperty] public partial bool SavedContentsOpen { get; set; }
+    [ObservableProperty] public partial string SavedContentName { get; set; } = "";
+    [ObservableProperty] public partial string SavedContentMessage { get; private set; } = "";
+    [ObservableProperty] public partial bool SavedContentOverwriteConfirming { get; private set; }
+    [ObservableProperty] public partial bool SavedContentDeleteConfirming { get; private set; }
+    [ObservableProperty] public partial string SavedContentConfirmationText { get; private set; } = "";
     [ObservableProperty] public partial string TextTransferMessage { get; set; } = "";
     [ObservableProperty] public partial int TextSent { get; private set; }
     [ObservableProperty] public partial double TextDelay { get; set; } = 10;
@@ -107,6 +115,7 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<EntryViewModel> Entries { get; } = new();
     public ObservableCollection<QuickActionViewModel> QuickActions { get; } = new();
     public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
+    public ObservableCollection<SavedTextContent> SavedContents { get; } = new();
     public ObservableCollection<HidDeviceStatus> HidDevices { get; } = new();
     public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
     public bool Locked => !Unlocked;
@@ -118,6 +127,9 @@ public partial class MainViewModel : ViewModelBase
     public bool CanScanForDevices => !DeviceScanRunning;
     public bool CanChangeSelectionMode => !DeviceScanRunning;
     public bool HasNoDiscoveredHidDevices => DiscoveredHidDevices.Count == 0;
+    public bool HasSavedContents => SavedContents.Count > 0;
+    public bool SavedContentsEmpty => SavedContents.Count == 0;
+    public bool HasSavedContentMessage => SavedContentMessage.Length > 0;
     public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
     public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
@@ -125,6 +137,7 @@ public partial class MainViewModel : ViewModelBase
     public int QuickActionCount => QuickActions.Count;
     public bool CanAddQuickActionStep => QuickActionSteps.Count < QuickActionRules.MaximumSteps;
     public bool CanSaveQuickAction => !Busy && !string.IsNullOrWhiteSpace(QuickActionLabel) && QuickActionSteps.Count is > 0 and <= QuickActionRules.MaximumSteps;
+    public bool CanSaveTextContent => Unlocked && !Busy && !string.IsNullOrWhiteSpace(SavedContentName) && DrawerText.Length > 0;
     public bool CanRestore => !Busy && RestoreMasterPassword.Length > 0;
     public string UnlockTitle => Creating ? "Utwórz sejf" : "Odblokuj sejf";
     public string UnlockButton => Creating ? "Utwórz sejf" : "Odblokuj";
@@ -184,7 +197,24 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanConfigureBiometrics));
         OnPropertyChanged(nameof(CanUseBiometrics));
     }
-    partial void OnUnlockedChanged(bool value) => OnPropertyChanged(nameof(Locked));
+    partial void OnUnlockedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(Locked));
+        OnPropertyChanged(nameof(CanSaveTextContent));
+        if (!value)
+        {
+            if (_drawerTextLoadedFromVault || SavedContents.Any(item => item.Content == DrawerText))
+                DrawerText = "";
+            _drawerTextLoadedFromVault = false;
+            SavedContents.Clear();
+            OnPropertyChanged(nameof(HasSavedContents));
+            OnPropertyChanged(nameof(SavedContentsEmpty));
+            SavedContentsOpen = false;
+            SavedContentName = "";
+            SavedContentMessage = "";
+            CancelSavedContentConfirmation();
+        }
+    }
     partial void OnBusyChanged(bool value)
     {
         if (value) SetResult("");
@@ -193,6 +223,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanType));
         OnPropertyChanged(nameof(CanSendText));
         OnPropertyChanged(nameof(CanSaveQuickAction));
+        OnPropertyChanged(nameof(CanSaveTextContent));
         OnPropertyChanged(nameof(CanRestore));
         foreach (var entry in Entries) entry.RefreshCanType();
         foreach (var action in QuickActions) action.RefreshButtonState();
@@ -215,6 +246,12 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnSearchChanged(string value) { if (Unlocked) Refresh(); }
     partial void OnQuickActionLabelChanged(string value) => OnPropertyChanged(nameof(CanSaveQuickAction));
+    partial void OnSavedContentNameChanged(string value)
+    {
+        OnPropertyChanged(nameof(CanSaveTextContent));
+        SavedContentMessage = "";
+    }
+    partial void OnSavedContentMessageChanged(string value) => OnPropertyChanged(nameof(HasSavedContentMessage));
     partial void OnRestoreMasterPasswordChanged(string value) => OnPropertyChanged(nameof(CanRestore));
     partial void OnEditingQuickActionChanged(bool value) => OnPropertyChanged(nameof(CanSaveQuickAction));
     partial void OnTextDrawerOpenChanged(bool value)
@@ -226,6 +263,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnDrawerTextChanged(string value)
     {
         OnPropertyChanged(nameof(CanSendText));
+        OnPropertyChanged(nameof(CanSaveTextContent));
         OnPropertyChanged(nameof(TextCount));
         OnPropertyChanged(nameof(TextProgress));
         OnPropertyChanged(nameof(TextProgressPercent));
@@ -244,12 +282,14 @@ public partial class MainViewModel : ViewModelBase
     }
     public void ReplaceDrawerTextFromClipboard(string text)
     {
+        _drawerTextLoadedFromVault = false;
         if (DrawerText == text) return;
         DrawerText = text;
         TextDelay = 10;
     }
     public void ClearDrawerText()
     {
+        _drawerTextLoadedFromVault = false;
         DrawerText = "";
         TextDelay = 10;
     }
@@ -267,9 +307,104 @@ public partial class MainViewModel : ViewModelBase
     public bool CloseTextDrawer()
     {
         if (TextShortcutsHelpOpen) { TextShortcutsHelpOpen = false; return true; }
+        if (SavedContentOverwriteConfirming || SavedContentDeleteConfirming)
+        {
+            CancelSavedContentConfirmation();
+            return true;
+        }
+        if (SavedContentsOpen) { SavedContentsOpen = false; return true; }
         if (!TextDrawerOpen) return false;
         if (!TextSending) TextDrawerOpen = false;
         return true;
+    }
+
+    public void OpenSavedContents()
+    {
+        if (!Unlocked || Busy) return;
+        SavedContentMessage = "";
+        SavedContentsOpen = true;
+        try
+        {
+            RefreshSavedContents();
+        }
+        catch (Exception ex) { SavedContentMessage = "Nie udało się odczytać zapisanych treści: " + ex.Message; }
+    }
+
+    public void CloseSavedContents()
+    {
+        SavedContentsOpen = false;
+        CancelSavedContentConfirmation();
+    }
+
+    public async Task SaveSavedTextContentAsync()
+    {
+        if (!Unlocked || Busy || !SavedContentsOpen) return;
+        var name = SavedContentName;
+        var content = DrawerText;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SavedContentMessage = "Podaj nazwę treści.";
+            return;
+        }
+        if (content.Length == 0)
+        {
+            SavedContentMessage = "Nie można zapisać pustej treści.";
+            return;
+        }
+        if (SavedContents.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            SavedContentConfirmationText = $"Nadpisać treść „{name}”?";
+            SavedContentOverwriteConfirming = true;
+            return;
+        }
+        await PersistSavedTextContentAsync(name, content, false);
+    }
+
+    public async Task ConfirmSavedTextContentOverwriteAsync()
+    {
+        if (!SavedContentOverwriteConfirming || !Unlocked || Busy) return;
+        CancelSavedContentConfirmation();
+        await PersistSavedTextContentAsync(SavedContentName, DrawerText, true);
+    }
+
+    public void PrepareSavedTextContentDelete(SavedTextContent content)
+    {
+        if (!Unlocked || Busy || !SavedContentsOpen) return;
+        _pendingSavedContentDeleteName = content.Name;
+        SavedContentConfirmationText = $"Usunąć treść „{content.Name}”?";
+        SavedContentDeleteConfirming = true;
+    }
+
+    public async Task ConfirmSavedTextContentDeleteAsync()
+    {
+        var name = _pendingSavedContentDeleteName;
+        if (!SavedContentDeleteConfirming || name is null || !Unlocked || Busy) return;
+        CancelSavedContentConfirmation();
+        Busy = true;
+        try
+        {
+            await Task.Run(() => _vault.DeleteTextContent(name));
+            RefreshSavedContents();
+            SavedContentMessage = "Treść usunięto.";
+        }
+        catch (Exception ex) { SavedContentMessage = "Nie udało się usunąć treści: " + ex.Message; }
+        finally { Busy = false; }
+    }
+
+    public void CancelSavedContentConfirmation()
+    {
+        SavedContentOverwriteConfirming = false;
+        SavedContentDeleteConfirming = false;
+        _pendingSavedContentDeleteName = null;
+        SavedContentConfirmationText = "";
+    }
+
+    public void LoadSavedTextContent(SavedTextContent content)
+    {
+        if (!Unlocked || !SavedContentsOpen) return;
+        _drawerTextLoadedFromVault = true;
+        DrawerText = content.Content;
+        SavedContentsOpen = false;
     }
     public async Task SendDrawerTextAsync()
     {
@@ -1034,6 +1169,30 @@ public partial class MainViewModel : ViewModelBase
         foreach (var entry in filtered) Entries.Add(new EntryViewModel(this, entry));
         CountText = $"{Entries.Count} / {all.Count}";
         RefreshQuickActions();
+        RefreshSavedContents();
+    }
+
+    private void RefreshSavedContents()
+    {
+        var contents = _vault.SavedTextContents();
+        SavedContents.Clear();
+        foreach (var content in contents) SavedContents.Add(content);
+        OnPropertyChanged(nameof(HasSavedContents));
+        OnPropertyChanged(nameof(SavedContentsEmpty));
+    }
+
+    private async Task PersistSavedTextContentAsync(string name, string content, bool overwrite)
+    {
+        Busy = true;
+        try
+        {
+            await Task.Run(() => _vault.SaveTextContent(name, content, overwrite));
+            RefreshSavedContents();
+            SavedContentName = "";
+            SavedContentMessage = "Treść zapisana.";
+        }
+        catch (Exception ex) { SavedContentMessage = "Nie udało się zapisać treści: " + ex.Message; }
+        finally { Busy = false; }
     }
 
     private void RefreshQuickActions()

@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using PassMgr.Ble;
+using PassMgr.Vault;
 using PassMgr.ViewModels;
 using System;
 using System.Collections.Generic;
@@ -115,6 +116,50 @@ public partial class MainView : UserControl
     private void StopDrawerTextClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.StopDrawerText();
+    }
+
+    private void OpenSavedContentsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.OpenSavedContents();
+    }
+
+    private void CloseSavedContentsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CloseSavedContents();
+    }
+
+    private async void SaveSavedTextContentClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.SaveSavedTextContentAsync();
+    }
+
+    private async void ConfirmSavedTextContentOverwriteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.ConfirmSavedTextContentOverwriteAsync();
+    }
+
+    private void CancelSavedContentConfirmationClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CancelSavedContentConfirmation();
+    }
+
+    private async void ConfirmSavedTextContentDeleteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.ConfirmSavedTextContentDeleteAsync();
+    }
+
+    private void LoadSavedTextContentClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: SavedTextContent content } &&
+            DataContext is MainViewModel vm)
+            vm.LoadSavedTextContent(content);
+    }
+
+    private void PrepareSavedTextContentDeleteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: SavedTextContent content } &&
+            DataContext is MainViewModel vm)
+            vm.PrepareSavedTextContentDelete(content);
     }
 
     private void QuickActionEditorSizeChanged(object? sender, SizeChangedEventArgs e)

@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:PassMgr.ViewModels"
              xmlns:ble="using:PassMgr.Ble"
+             xmlns:vault="using:PassMgr.Vault"
              x:Class="PassMgr.Views.MainView"
              x:DataType="vm:MainViewModel"
              Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource PrimaryTextBrush}"
@@ -366,7 +367,7 @@
                    AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" IsReadOnly="{Binding TextSending}"
                    VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto"
                    PlaceholderText="Wpisz lub wklej tekst" />
-          <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
             <Button Classes="icon-button" Click="ClearDrawerTextClicked" IsEnabled="{Binding CanInteract}"
                     AutomationProperties.Name="Wyczyść tekst" ToolTip.Tip="Wyczyść">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -386,11 +387,21 @@
                 </Canvas>
               </Viewbox>
             </Button>
-            <Slider Grid.Column="2" Minimum="5" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
+            <Button Grid.Column="2" Classes="icon-button" Click="OpenSavedContentsClicked" IsEnabled="{Binding CanInteract}"
+                    Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    AutomationProperties.Name="Zapisane treści" ToolTip.Tip="Zapisane treści">
+              <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path Width="24" Height="24" Stretch="None"
+                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      Data="M 3,5 H 9 L 11,7 H 21 V 19 H 3 Z M 3,10 H 21" />
+              </Canvas>
+            </Button>
+            <Slider Grid.Column="3" Minimum="5" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
                     Value="{Binding TextDelay, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
                     AutomationProperties.Name="Opóźnienie między klawiszami" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="3" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
-            <Button Grid.Column="4" Classes="icon-button accent" Click="SendDrawerTextClicked" IsEnabled="{Binding CanSendText}"
+            <TextBlock Grid.Column="4" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
+            <Button Grid.Column="5" Classes="icon-button accent" Click="SendDrawerTextClicked" IsEnabled="{Binding CanSendText}"
                     AutomationProperties.Name="Wyślij tekst" ToolTip.Tip="Wyślij">
               <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -437,6 +448,120 @@
           </ScrollViewer>
           <Button Grid.Row="2" Content="Zamknij" Click="CloseTextShortcutsHelpClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding SavedContentsOpen}" Background="{DynamicResource DialogOverlayBrush}">
+      <InputPaneAwareDecorator Behavior="Resize">
+        <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+                MaxWidth="620" VerticalAlignment="Stretch" SizeChanged="QuickActionEditorSizeChanged">
+          <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="Zapisane treści" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="icon-button top-bar-action" Click="CloseSavedContentsClicked"
+                      Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      AutomationProperties.Name="Zamknij zapisane treści">
+                <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Path Width="24" Height="24" Stretch="None"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+                </Canvas>
+              </Button>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox Text="{Binding SavedContentName, Mode=TwoWay}" PlaceholderText="Nazwa treści"
+                       Height="48" Padding="12,0" VerticalContentAlignment="Center"
+                       GotFocus="EditorInputGotFocus" LostFocus="EditorInputLostFocus" />
+              <Button Grid.Column="1" Classes="accent" Click="SaveSavedTextContentClicked"
+                      IsEnabled="{Binding CanSaveTextContent}" Height="48" MinWidth="104"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <Path Width="20" Height="20" Stretch="Uniform"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 4,3 H 18 L 21,6 V 21 H 3 V 3 Z M 7,3 V 9 H 17 V 3 M 7,21 V 14 H 17 V 21" />
+                  <TextBlock Text="Zapisz" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </Grid>
+            <Border Grid.Row="2" Height="1" Background="{DynamicResource BorderBrush}" Opacity="0.7" />
+            <TextBlock Grid.Row="3" Text="{Binding SavedContentMessage}" IsVisible="{Binding HasSavedContentMessage}"
+                       Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+            <Grid Grid.Row="4">
+              <TextBlock Text="Brak zapisanych treści" IsVisible="{Binding SavedContentsEmpty}"
+                         Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Center"
+                         VerticalAlignment="Center" />
+              <ScrollViewer IsVisible="{Binding HasSavedContents}" VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="True">
+                <ItemsControl ItemsSource="{Binding SavedContents}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><StackPanel Spacing="6" /></ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vault:SavedTextContent">
+                      <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="8">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="2">
+                          <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Preview}" Foreground="{DynamicResource SecondaryTextBrush}"
+                                       FontSize="12" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <Button Grid.Column="1" Classes="icon-button" Click="LoadSavedTextContentClicked"
+                                  Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                  AutomationProperties.Name="Wczytaj treść">
+                            <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                              <Path Width="24" Height="24" Stretch="None"
+                                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                                    StrokeLineCap="Round" StrokeJoin="Round"
+                                    Data="M 12,3 V 15 M 7,10 L 12,15 L 17,10 M 4,17 V 21 H 20 V 17" />
+                            </Canvas>
+                          </Button>
+                          <Button Grid.Column="2" Classes="icon-button destructive" Click="PrepareSavedTextContentDeleteClicked"
+                                  Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                  AutomationProperties.Name="Usuń zapisaną treść">
+                            <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                              <Path Width="24" Height="24" Stretch="None"
+                                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                                    StrokeLineCap="Round" StrokeJoin="Round"
+                                    Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,10 V 17 M 14,10 V 17" />
+                            </Canvas>
+                          </Button>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Grid>
+          </Grid>
+        </Border>
+      </InputPaneAwareDecorator>
+    </Grid>
+    <Grid IsVisible="{Binding SavedContentOverwriteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Nadpisać treść?" FontSize="20" FontWeight="Bold" />
+          <TextBlock Text="{Binding SavedContentConfirmationText}" TextWrapping="Wrap" />
+          <Button Classes="accent" Content="Nadpisz" Click="ConfirmSavedTextContentOverwriteClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelSavedContentConfirmationClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding SavedContentDeleteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Usuń zapisaną treść?" FontSize="20" FontWeight="Bold" />
+          <TextBlock Text="{Binding SavedContentConfirmationText}" TextWrapping="Wrap" />
+          <Button Classes="destructive" Content="Usuń" Click="ConfirmSavedTextContentDeleteClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelSavedContentConfirmationClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+        </StackPanel>
       </Border>
     </Grid>
     <Grid IsVisible="{Binding DeviceManagerOpen}" Background="{DynamicResource DialogOverlayBrush}">

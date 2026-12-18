@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using KeePassLib;
 using KeePassLib.Cryptography.Cipher;
 using KeePassLib.Cryptography.KeyDerivation;
@@ -14,13 +15,22 @@ using PassMgr.Ble;
 namespace PassMgr.Vault;
 
 public sealed record VaultEntry(PwUuid Id, string Title, string Username, bool HasPreviousPassword);
+public sealed record SavedTextContent(string Name, string Content)
+{
+    [JsonIgnore]
+    public string Preview => Content.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ')
+        .Replace('\t', ' ').Replace('\v', ' ').Replace('\f', ' ')
+        .Replace('\u0085', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ');
+}
 
 public sealed class VaultStore : IDisposable
 {
     private const string PreviousPasswordField = "PassMgr.PreviousPassword";
     private const string EntryTypeField = "PassMgr.EntryType";
     private const string QuickActionDataField = "PassMgr.QuickAction";
+    private const string SavedTextContentDataField = "PassMgr.SavedTextContent";
     private const string QuickActionEntryType = "QuickAction";
+    private const string SavedTextContentEntryType = "SavedTextContent";
     private readonly string _path;
     private PwDatabase? _database;
 
@@ -73,7 +83,7 @@ public sealed class VaultStore : IDisposable
     }
 
     public IReadOnlyList<VaultEntry> Entries() => Database.RootGroup.GetEntries(true)
-        .Where(e => e.Strings.ReadSafe(EntryTypeField) != QuickActionEntryType)
+        .Where(e => !IsQuickActionEntry(e) && !IsSavedTextContentEntry(e))
         .Select(e => new VaultEntry(e.Uuid, e.Strings.ReadSafe(PwDefs.TitleField),
             e.Strings.ReadSafe(PwDefs.UserNameField), e.Strings.Get(PreviousPasswordField)?.Length > 0))
         .OrderBy(e => e.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
@@ -85,6 +95,61 @@ public sealed class VaultStore : IDisposable
             .Select(ReadQuickAction)
             .OrderBy(action => action.Order)
             .ToArray();
+    }
+
+    public IReadOnlyList<SavedTextContent> SavedTextContents()
+    {
+        return Database.RootGroup.GetEntries(true)
+            .Where(IsSavedTextContentEntry)
+            .Select(ReadSavedTextContent)
+            .OrderBy(content => content.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(content => content.Name, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    public void SaveTextContent(string name, string content, bool overwrite = false)
+    {
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Podaj nazwę treści.");
+        if (string.IsNullOrEmpty(content)) throw new ArgumentException("Treść nie może być pusta.");
+        var db = Database;
+        var existing = db.RootGroup.GetEntries(true).Where(IsSavedTextContentEntry)
+            .Select(entry => (Entry: entry, Content: ReadSavedTextContent(entry)))
+            .FirstOrDefault(item => string.Equals(item.Content.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (existing.Entry is not null && !overwrite)
+            throw new InvalidOperationException("Treść o tej nazwie już istnieje.");
+
+        var entry = existing.Entry ?? new PwEntry(true, true);
+        var snapshot = existing.Entry?.CloneDeep();
+        try
+        {
+            entry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "PassMgr Saved Text"));
+            entry.Strings.Set(PwDefs.UserNameField, new ProtectedString(false, ""));
+            entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, ""));
+            entry.Strings.Set(EntryTypeField, new ProtectedString(false, SavedTextContentEntryType));
+            entry.Strings.Set(SavedTextContentDataField,
+                new ProtectedString(true, JsonSerializer.Serialize(new SavedTextContent(name, content))));
+            if (existing.Entry is null) db.RootGroup.AddEntry(entry, true);
+            else entry.Touch(true, false);
+            Save(db, true);
+        }
+        catch
+        {
+            if (snapshot is null) db.RootGroup.Entries.Remove(entry);
+            else entry.AssignProperties(snapshot, false, true, true);
+            throw;
+        }
+    }
+
+    public void DeleteTextContent(string name)
+    {
+        var db = Database;
+        var entry = db.RootGroup.GetEntries(true).Where(IsSavedTextContentEntry)
+            .FirstOrDefault(item => string.Equals(ReadSavedTextContent(item).Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("Nie znaleziono zapisanej treści.");
+        var group = entry.ParentGroup!;
+        if (!group.Entries.Remove(entry)) throw new InvalidOperationException("Nie znaleziono zapisanej treści.");
+        try { Save(db, true); }
+        catch { group.AddEntry(entry, true); throw; }
     }
 
     public void SaveQuickActions(IReadOnlyList<QuickAction> actions)
@@ -275,6 +340,8 @@ public sealed class VaultStore : IDisposable
     private PwEntry Find(PwUuid id) => Database.RootGroup.FindEntry(id, true) ?? throw new InvalidOperationException("Nie znaleziono wpisu.");
     private static bool IsQuickActionEntry(PwEntry entry) =>
         entry.Strings.ReadSafe(EntryTypeField) == QuickActionEntryType;
+    private static bool IsSavedTextContentEntry(PwEntry entry) =>
+        entry.Strings.ReadSafe(EntryTypeField) == SavedTextContentEntryType;
 
     private static QuickAction ReadQuickAction(PwEntry entry)
     {
@@ -284,6 +351,17 @@ public sealed class VaultStore : IDisposable
             ?? throw new InvalidOperationException("Nieprawidłowa definicja szybkiej akcji.");
         QuickActionRules.Validate(action);
         return action;
+    }
+
+    private static SavedTextContent ReadSavedTextContent(PwEntry entry)
+    {
+        var value = entry.Strings.Get(SavedTextContentDataField)
+            ?? throw new InvalidOperationException("Brak szyfrowanej definicji zapisanej treści.");
+        var content = JsonSerializer.Deserialize<SavedTextContent>(value.ReadString())
+            ?? throw new InvalidOperationException("Nieprawidłowa definicja zapisanej treści.");
+        if (string.IsNullOrWhiteSpace(content.Name) || string.IsNullOrEmpty(content.Content))
+            throw new InvalidOperationException("Zapisana treść zawiera nieprawidłowe dane.");
+        return content;
     }
 
     private static void ValidateQuickActions(PwDatabase database)
