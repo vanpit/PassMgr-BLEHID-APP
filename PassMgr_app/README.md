@@ -72,41 +72,73 @@ Zmiana w aplikacji nie zmienia hasła w serwisie: ustaw nowe hasło również ta
 Przed potwierdzeniem ustaw fokus w docelowym oknie komputera. Nie zmieniaj
 fokusu aż do komunikatu o zakończeniu.
 
-Uchwyt u dołu ekranu otwiera szufladę wysyłania tekstu; przy otwarciu
-aplikacja pobiera tekst ze schowka. Pole zachowuje spacje i wcięcia, a CR,
-LF oraz CRLF wysyłane są jako ENTER, a tabulatory jako TAB, bez zamiany
-na spacje. Obsługiwane są drukowalne znaki ASCII i układ klawiatury US;
-pozostałe znaki są zgłaszane przed wysłaniem.
-Suwak oferuje 5–50 ms co 5 ms (domyślnie 10 ms), również wewnątrz tekstu.
-Firmware nie obsługuje 5 ms: minimalna wartość wynosi 10 ms i wysyłanie przy
-wyborze 5 ms jest zablokowane. Wartość suwaka nie jest zapisywana; wraca do
-10 ms po wklejeniu nowej treści lub wyczyszczeniu pola. Poprzednie ustawienie dongla jest przywracane po
-operacji, także przy ponownym połączeniu po rozłączeniu w jej trakcie.
-Tekst dzielony jest na potwierdzane fragmenty do 20 naciśnięć, dodatkowo
-ograniczone możliwościami dongla i rozmiarem BLE; granice fragmentów nie
-dodają ENTER. Stop wysyła żądanie anulowania, jeśli dongiel je obsługuje;
-w przeciwnym razie bieżący fragment może potrwać do około 1 s przy 50 ms
-na klawisz albo do 5 s dla osobnej akcji DELAY, plus opóźnienia komunikacji.
-Postęp obejmuje tylko fragmenty potwierdzone jako zakończone. Po zatrzymaniu lub błędzie część bieżącego
-fragmentu może być już wpisana — sprawdź komputer przed ponowieniem.
-Treść nie jest zapisywana w ustawieniach ani logach aplikacji.
-
-Przycisk `{ }` włącza lub wyłącza interpretację sekwencji klawiszowych;
-przy każdym otwarciu szuflady jest ona domyślnie włączona. Rozpoznawane są wyłącznie
-znaczniki z prefiksem `@SRT:`, np. `{{@SRT:ENTER}}`,
-`{{@SRT:CTRL+SHIFT+ESC}}`, `{{@SRT:WIN+R}}` i `{{@SRT:DELAY:1000}}`.
-Pozostałe klamry i backslashe są zwykłym tekstem; nazwy nie rozróżniają
-wielkości liter. DELAY wynosi od 1 do 5000 ms, niezależnie od suwaka.
-Pomoc w szufladzie pokazuje klawisze i modyfikatory zgłoszone przez
-połączony dongiel. Po naciśnięciu Wyślij aplikacja sprawdza cały tekst
-i możliwości dongla, a następnie natychmiast wykonuje akcje. Ustaw wcześniej
-fokus w docelowym oknie komputera. Skróty z modyfikatorami wymagają
-rozszerzenia protokołu 1.2.
 Po połączeniu porównaj identyfikator dongla w aplikacji z jego wyświetlaczem.
 W razie rozłączenia lub przekroczenia czasu wynik może być nieznany — sprawdź
 komputer przed ponowną próbą. Tekst jest ograniczony do drukowalnego ASCII i
 komputer musi używać układu klawiatury US. Login i hasło muszą mieścić się
 w limitach protokołu, w tym łącznym limicie długości polecenia BLE.
+
+## Wyślij tekst
+
+**[Pełna specyfikacja formatu `{{@SRT:...}}`, klawisze i przykłady (PL / EN)](./shortcuts.md)**
+
+1. Połącz dongiel i sprawdź jego identyfikator. Dotknij wyśrodkowanego
+   uchwytu na dole ekranu, aby otworzyć szufladę. Ponowne dotknięcie lub
+   systemowy przycisk Back ją zamyka, ale nie podczas transmisji.
+2. Przy otwarciu aplikacja próbuje pobrać tekst ze schowka. Jeśli jest
+   dostępny, zastępuje nim pole; w przeciwnym razie istniejący tekst
+   pozostaje. Pole można edytować i przewijać. Ikona kosza czyści pole,
+   a ikona schowka wkleja jego aktualną zawartość, zastępując tekst.
+   Samo otwarcie lub wklejenie nie wysyła danych.
+3. Przycisk `{ }` włącza lub wyłącza interpretację znaczników, np.
+   `{{@SRT:ENTER}}` lub `{{@SRT:WIN+R}}`. Przy każdym otwarciu szuflady
+   interpretacja jest **włączona**; edycja i wklejanie nie zmieniają
+   przełącznika. Po wyłączeniu znaczniki są wysyłane jako tekst. Przycisk
+   `?` pokazuje klawisze, modyfikatory i DELAY dostępne w połączonym donglu.
+4. Suwak ustawia odstęp między naciśnięciami, także wewnątrz tekstu:
+   5–50 ms co 5 ms, domyślnie 10 ms. Firmware akceptuje minimum 10 ms,
+   więc wybór 5 ms blokuje wysyłanie i wyświetla komunikat. Ustawienie
+   suwaka nie jest trwale zapisywane. Wraca do 10 ms po pobraniu lub
+   wklejeniu **innej** treści ze schowka albo po wyczyszczeniu pola.
+   Edycja, wklejenie tej samej treści, zakończenie, STOP i ponowne wysłanie
+   zachowują wybraną wartość. Poprzedni interwał dongla jest przywracany
+   po operacji; po rozłączeniu aplikacja próbuje go przywrócić po ponownym
+   połączeniu.
+5. Ustaw fokus w docelowym oknie na komputerze i nie zmieniaj go do końca
+   operacji. Po dotknięciu **Wyślij** aplikacja sprawdza całą zawartość i
+   możliwości dongla, po czym natychmiast rozpoczyna wysyłanie — nie ma
+   dodatkowego potwierdzenia. Przycisk wymaga niepustego tekstu i połączenia.
+   CR, LF i CRLF stają się ENTER, a TAB klawiszem TAB; spacje, wcięcia i
+   puste linie pozostają. Dopuszczalne są drukowalne ASCII, CR, LF i TAB;
+   komputer musi używać układu US.
+6. Pasek, procent i licznik pokazują postęp potwierdzonych fragmentów,
+   liczony według długości tekstu źródłowego, także znaczników `@SRT`.
+   **STOP** zatrzymuje wysyłanie kolejnych fragmentów i wysyła anulowanie,
+   jeśli dongiel je obsługuje; bieżący fragment może już częściowo zostać
+   wpisany. Podczas transmisji edycja, przełączanie dongla i inne operacje
+   wysyłania są zablokowane. Po zakończeniu, zatrzymaniu lub błędzie tekst
+   pozostaje w polu.
+
+Długie teksty są dzielone bez dodawania ENTER między fragmentami.
+Niedozwolony znak lub błędna sekwencja blokuje transmisję i powoduje
+komunikat z pozycją; niezgodność możliwości dongla również jest zgłaszana.
+Jeśli przez 30 sekund po wysłaniu fragmentu nie nadejdzie odpowiedź,
+aplikacja przerywa operację i zgłasza timeout. Po rozłączeniu, STOP lub
+błędzie wynik bieżącego fragmentu może być nieznany — **sprawdź komputer
+przed ponowieniem**. Aplikacja nie wznawia ani nie powtarza transmisji
+automatycznie; wysyłany tekst nie jest zapisywany w ustawieniach ani logach.
+
+### Przykład z ChatGPT
+
+Poproś ChatGPT o wygenerowanie tekstu lub makra według
+[instrukcji dla modeli LLM](./shortcuts.md#instrukcja-dla-modeli-llm).
+Na przykład poproś o tekst ASCII do Notatnika Windows wraz z jego otwarciem
+przez WIN+R. Skopiuj odpowiedź do schowka, otwórz szufladę, sprawdź
+zawartość i włączony `{ }`, a następnie ustaw fokus na pulpicie Windows
+i dotknij **Wyślij**. Zweryfikuj wygenerowane polecenia przed wykonaniem;
+nie wklejaj do usług LLM haseł ani innych poufnych danych.
+
+## Sejf i bezpieczeństwo
 
 Sejf jest lokalnym plikiem KDBX 4 (ChaCha20, AES-KDF, 600 000 rund)
 zabezpieczonym hasłem głównym. Zapis odbywa się przez plik tymczasowy i jego

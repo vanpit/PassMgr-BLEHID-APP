@@ -27,6 +27,10 @@ oknie komputera.
   niezweryfikowanymi urządzeniami.
 - Wpisywanie loginu i hasła albo samego hasła. Protokół obsługuje wyłącznie
   drukowalne znaki ASCII, a komputer docelowy musi używać układu klawiatury US.
+- Szuflada **Wyślij tekst** w aktualnej aplikacji pozwala wpisać dłuższy tekst i wykonać makra
+  klawiaturowe `{{@SRT:...}}`, zależnie od możliwości dongla. Zobacz
+  [instrukcję aplikacji](./PassMgr_app/README.md#wyślij-tekst) i
+  [pełną specyfikację formatu](./PassMgr_app/shortcuts.md#polski).
 - Automatyczna blokada sejfu po przejściu aplikacji w tło nie jest jeszcze
   zaimplementowana. Odinstalowanie aplikacji usuwa lokalny sejf; wcześniej
   wyeksportuj kopię i zachowaj hasło główne.
@@ -145,6 +149,10 @@ password into the computer's active window.
   first PassMgr dongle found; do not use it around multiple unverified devices.
 - Type a username and password or just a password. The protocol supports
   printable ASCII only, and the target computer must use a US keyboard layout.
+- The **Send text** drawer in the current app types longer text and executes `{{@SRT:...}}`
+  keyboard macros, subject to dongle capabilities. See the
+  [app instructions](./PassMgr_app/README.md#wyślij-tekst) (Polish) and the
+  [full format specification](./PassMgr_app/shortcuts.md#english).
 - Automatic vault locking when the app goes into the background is not yet
   implemented. Uninstalling the app deletes the local vault; export a backup
   and keep the master password first.
