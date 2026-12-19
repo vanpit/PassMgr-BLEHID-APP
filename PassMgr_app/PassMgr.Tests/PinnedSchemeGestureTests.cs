@@ -40,6 +40,55 @@ public class PinnedSchemeGestureTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Fact]
+    public Task SchemeActionOverlayClosesOnDownwardHeaderGesture() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Item.OpenActionCommand.Execute(null);
+        Assert.True(fixture.Vm.SchemeActionOverlayOpen);
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        var header = fixture.Window.GetVisualDescendants().OfType<Border>()
+            .Single(border => border.Name == "SchemeActionDismissHandle");
+        var start = header.TranslatePoint(new Rect(header.Bounds.Size).Center, fixture.Window)!.Value;
+        var end = start + new Vector(0, 120);
+        using var pointer = fixture.Window.TouchBegin(start);
+        fixture.Window.TouchMove(pointer, end);
+        fixture.Window.TouchEnd(pointer, end);
+        Assert.False(fixture.Vm.SchemeActionOverlayOpen);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task SchemeActionOverlayClosesOnSystemBackRequest() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Item.OpenActionCommand.Execute(null);
+        Assert.True(App.CloseTextDrawer?.Invoke());
+        Assert.False(fixture.Vm.SchemeActionOverlayOpen);
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(0, 40)]
+    [InlineData(120, 120)]
+    public Task SchemeActionOverlayIgnoresNonDismissalGestures(double x, double y) => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Item.OpenActionCommand.Execute(null);
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        var header = fixture.Window.GetVisualDescendants().OfType<Border>()
+            .Single(border => border.Name == "SchemeActionDismissHandle");
+        var start = header.TranslatePoint(new Rect(header.Bounds.Size).Center, fixture.Window)!.Value;
+        var end = start + new Vector(x, y);
+        using var pointer = fixture.Window.TouchBegin(start);
+        fixture.Window.TouchMove(pointer, end);
+        fixture.Window.TouchEnd(pointer, end);
+        Assert.True(fixture.Vm.SchemeActionOverlayOpen);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
     public Task QuickActionCancelUsesDrawerStopColors() => _session.Dispatch(async () =>
     {
         using var fixture = await Fixture.CreateAsync(true);

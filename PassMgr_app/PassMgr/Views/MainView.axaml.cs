@@ -32,6 +32,8 @@ public partial class MainView : UserControl
     private IPointer? _generatePointer;
     private bool _generatePressCancelled;
     private bool _generateLongPressTriggered;
+    private IPointer? _schemeActionDismissPointer;
+    private Point _schemeActionDismissStart;
 
     public MainView()
     {
@@ -47,6 +49,11 @@ public partial class MainView : UserControl
         App.CloseTextDrawer = () =>
         {
             if (DataContext is not MainViewModel vm) return false;
+            if (vm.SchemeActionOverlayOpen)
+            {
+                vm.CloseSchemeAction();
+                return true;
+            }
             if (vm.GeneratorSettingsOpen)
             {
                 vm.CancelGeneratorSettingsCommand.Execute(null);
@@ -162,6 +169,39 @@ public partial class MainView : UserControl
     private void CloseSchemeActionClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.CloseSchemeAction();
+    }
+
+    private void SchemeActionDismissPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control header || _schemeActionDismissPointer is not null ||
+            e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(header).Properties.IsLeftButtonPressed) return;
+        _schemeActionDismissPointer = e.Pointer;
+        _schemeActionDismissStart = e.GetPosition(header);
+        e.Pointer.Capture(header);
+    }
+
+    private void SchemeActionDismissMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Control header || e.Pointer != _schemeActionDismissPointer) return;
+        var delta = e.GetPosition(header) - _schemeActionDismissStart;
+        if (Math.Abs(delta.X) > 8 || Math.Abs(delta.Y) > 8) e.PreventGestureRecognition();
+    }
+
+    private void SchemeActionDismissReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not Control header || e.Pointer != _schemeActionDismissPointer) return;
+        var delta = e.GetPosition(header) - _schemeActionDismissStart;
+        _schemeActionDismissPointer = null;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+        if (delta.Y >= 80 && delta.Y > Math.Abs(delta.X) &&
+            DataContext is MainViewModel vm)
+            vm.CloseSchemeAction();
+    }
+
+    private void SchemeActionDismissCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (e.Pointer == _schemeActionDismissPointer) _schemeActionDismissPointer = null;
     }
 
     private void SchemeActionSelectedClicked(object? sender, RoutedEventArgs e)
