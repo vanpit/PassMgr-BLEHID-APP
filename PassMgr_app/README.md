@@ -65,7 +65,10 @@ albo wygeneruj hasło 20-znakowe. Krótkie naciśnięcie przycisku generatora
 używa ustawień bieżącego wpisu; przytrzymanie przez około 600 ms otwiera
 konfigurację długości i puli znaków. Ustawienia są zapisywane przy wpisie
 w szyfrowanej bazie dopiero po zapisaniu formularza; brak własnych ustawień
-oznacza konfigurację domyślną. Wyszukiwarka filtruje nazwę i login.
+oznacza konfigurację domyślną. Jeśli ustawienia wpisu są uszkodzone, aplikacja
+informuje o tym przy otwarciu sejfu i używa domyślnych ustawień bez zmiany
+oryginalnego pola. Aby je zastąpić, zatwierdź ustawienia generatora i zapisz
+formularz wpisu. Wyszukiwarka filtruje nazwę i login.
 Rozwiń kartę, aby usunąć wpis lub wybrać przypisany schemat wpisywania.
 Każdemu wpisowi można przypisać do pięciu schematów; panel **Akcja**
 udostępnia cały katalog, również schematy **Login** i **Login + ENTER**.

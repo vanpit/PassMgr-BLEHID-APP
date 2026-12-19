@@ -27,6 +27,7 @@ public partial class MainViewModel : ViewModelBase
     private TypingMode _typingMode;
     private VaultEntry? _editingEntry;
     private PasswordGeneratorSettings? _formGeneratorSettings;
+    private bool _generatorSettingsConfirmed;
     private bool _generatedReplacement;
     private bool _blockScreenCaptures;
     private bool _startupBiometricsRequested;
@@ -606,7 +607,7 @@ public partial class MainViewModel : ViewModelBase
             await Task.Run(() => { if (Creating) _vault.Create(password); else _vault.Open(password); });
             Unlocked = true;
             Creating = false;
-            Refresh();
+            var invalidGeneratorSettings = Refresh();
             Unlocking = false;
             if (enableBiometrics && _biometric is not null)
             {
@@ -622,8 +623,14 @@ public partial class MainViewModel : ViewModelBase
                     SetResult("Sejf jest otwarty, ale nie udało się włączyć biometrii: " + ex.Message, OperationMessageKind.Warning);
                 }
             }
+            if (invalidGeneratorSettings) ShowInvalidGeneratorSettingsWarning();
         }
-        catch (Exception ex) { SetResult("Nie udało się otworzyć sejfu: " + ex.Message); Creating = !_vault.Exists; }
+        catch (Exception ex)
+        {
+            if (_vault.IsOpen || Unlocked) LockCore();
+            SetResult("Nie udało się otworzyć sejfu: " + ex.Message);
+            Creating = !_vault.Exists;
+        }
         finally { Unlocking = false; Busy = false; }
     }
 
@@ -639,10 +646,11 @@ public partial class MainViewModel : ViewModelBase
             Unlocking = true;
             await Task.Run(() => _vault.Open(password));
             Unlocked = true;
-            Refresh();
+            if (Refresh()) ShowInvalidGeneratorSettingsWarning();
         }
         catch (Exception ex)
         {
+            if (_vault.IsOpen || Unlocked) LockCore();
             SetResult("Nie udało się odblokować biometrycznie: " + ex.Message
                 + " Użyj hasła głównego; w razie potrzeby wyłącz i ponownie włącz biometrię.");
         }
@@ -670,6 +678,11 @@ public partial class MainViewModel : ViewModelBase
     private void Lock()
     {
         if (Busy) return;
+        LockCore();
+    }
+
+    private void LockCore()
+    {
         _vault.Lock();
         Unlocked = false;
         Entries.Clear();
@@ -747,6 +760,7 @@ public partial class MainViewModel : ViewModelBase
         var settings = CreateGeneratorSettings();
         if (PasswordGenerator.GetValidationError(settings) is not null) return;
         FormGeneratorSettings = settings.IsDefault ? null : settings;
+        _generatorSettingsConfirmed = true;
         Generate();
         GeneratorSettingsOpen = false;
     }
@@ -778,6 +792,7 @@ public partial class MainViewModel : ViewModelBase
             var password = NewPassword;
             var entry = _editingEntry;
             var generatorSettings = _formGeneratorSettings;
+            var generatorSettingsConfirmed = _generatorSettingsConfirmed;
             var preservePrevious = _generatedReplacement;
             var availableIds = InputSchemeSelections.Select(selection => selection.Scheme.Id).ToHashSet();
             var selectedIds = InputSchemeSelections.Where(selection => selection.Selected)
@@ -788,7 +803,9 @@ public partial class MainViewModel : ViewModelBase
             await Task.Run(() =>
             {
                 if (entry is null) _vault.Add(title, username, password, schemeIds, generatorSettings);
-                else _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds, generatorSettings);
+                else if (generatorSettingsConfirmed)
+                    _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds, generatorSettings);
+                else _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds);
             });
             Adding = false;
             ClearForm();
@@ -1421,6 +1438,7 @@ public partial class MainViewModel : ViewModelBase
         Editing = false;
         _editingEntry = null;
         FormGeneratorSettings = null;
+        _generatorSettingsConfirmed = false;
         _generatedReplacement = false;
         _initialSchemeIds = Array.Empty<Guid>();
     }
@@ -1441,7 +1459,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanGenerateConfiguredPassword));
     }
 
-    private void Refresh()
+    private bool Refresh()
     {
         var all = _vault.Entries();
         var filtered = all.Where(e => e.Title.Contains(Search, StringComparison.CurrentCultureIgnoreCase)
@@ -1452,6 +1470,13 @@ public partial class MainViewModel : ViewModelBase
         CountText = $"{Entries.Count} / {all.Count}";
         RefreshQuickActions();
         RefreshSavedContents();
+        return all.Any(entry => entry.GeneratorSettingsInvalid);
+    }
+
+    private void ShowInvalidGeneratorSettingsWarning()
+    {
+        const string warning = "Nie udało się odczytać ustawień generatora dla części wpisów. Zastosowano ustawienia domyślne.";
+        SetResult(string.IsNullOrEmpty(Result) ? warning : Result + " " + warning, OperationMessageKind.Warning);
     }
 
     private void RefreshInputSchemes()
