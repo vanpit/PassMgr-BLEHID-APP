@@ -38,6 +38,9 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Button.icon-button.auto-paste-active">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
     <Style Selector="Button.confirm-send, Button.unlock-action, Button.quick-action-cancel">
       <Setter Property="Height" Value="61.5" />
       <Setter Property="UseLayoutRounding" Value="False" />
@@ -560,8 +563,11 @@
                 </Canvas>
               </Viewbox>
             </Button>
-            <Button Grid.Column="1" Classes="icon-button" Click="PasteDrawerTextClicked" IsEnabled="{Binding CanInteract}"
-                    AutomationProperties.Name="Wklej tekst" ToolTip.Tip="Wklej">
+            <Button x:Name="PasteDrawerTextButton" Grid.Column="1" Classes="icon-button"
+                    Click="PasteDrawerTextClicked"
+                    Classes.auto-paste-active="{Binding AutoPasteOnDrawerOpen}" IsEnabled="{Binding CanInteract}"
+                    AutomationProperties.Name="Wklej tekst; przytrzymaj, aby przełączyć automatyczne wklejanie"
+                    ToolTip.Tip="Wklej; przytrzymaj, aby przełączyć automatyczne wklejanie">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Canvas Width="24" Height="24">
                   <Path Canvas.Left="2.6666666666666665" Width="18.666666666666668" Height="24" Stretch="Uniform"

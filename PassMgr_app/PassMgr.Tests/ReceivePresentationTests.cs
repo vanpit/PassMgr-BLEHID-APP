@@ -163,7 +163,8 @@ public sealed class ReceivePresentationTests : IDisposable
     {
         using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
         var ble = new ReceiveBle();
-        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, TextDrawerOpen = true };
+        var vm = new MainViewModel(vault, ble, null)
+            { Unlocked = true, TextDrawerOpen = true, DrawerText = "typing" };
         var view = new MainView { DataContext = vm };
         var window = new Window { Width = 360, Height = 750, Content = view };
         try
@@ -178,6 +179,28 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.True(vm.ReceivedDataOpen);
             Assert.False(vm.ReceiveActive);
             vm.CloseReceivedData();
+            ble.TextSendCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sending = vm.SendDrawerTextAsync();
+            await ble.TextSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(vm.TextSending);
+            window.UpdateLayout();
+            using (window.CaptureRenderedFrame()) { }
+            using (var touch = window.TouchBegin(point)) window.TouchEnd(touch, point);
+            Assert.True(vm.ReceivedDataOpen);
+            Assert.False(vm.ReceiveActive);
+            vm.CloseReceivedData();
+            window.UpdateLayout();
+            using (window.CaptureRenderedFrame()) { }
+            using (var touch = window.TouchBegin(point))
+            {
+                await Task.Delay(600);
+                window.TouchEnd(touch, point);
+            }
+            Assert.False(vm.ReceivedDataOpen);
+            Assert.False(vm.ReceiveActive);
+            ble.TextSendCompletion.TrySetResult();
+            await sending;
+            Assert.False(vm.TextSending);
             window.UpdateLayout();
             using (window.CaptureRenderedFrame()) { }
             using (var touch = window.TouchBegin(point))
@@ -192,6 +215,116 @@ public sealed class ReceivePresentationTests : IDisposable
         finally { window.Close(); }
     }, CancellationToken.None);
 
+    [Fact]
+    public Task ClipboardButtonTapAndHoldToggleAutoPasteWithoutDoubleAction() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new ReceiveBle();
+        var settings = new MemoryAutoPasteSettings();
+        var vm = new MainViewModel(vault, ble, null, autoPasteSettings: settings)
+        {
+            Unlocked = true,
+            DrawerText = "initial"
+        };
+        var previousFallback = App.ClipboardTextFallback;
+        var previousClipboardCheck = App.ClipboardTextIsOwn;
+        var clipboardReads = 0;
+        App.ClipboardTextFallback = () => $"clipboard-{++clipboardReads}";
+        App.ClipboardTextIsOwn = _ => false;
+        var view = new MainView { DataContext = vm };
+        var window = new Window { Width = 360, Height = 750, Content = view };
+        try
+        {
+            window.Show();
+            await Task.Delay(300);
+            await window.Clipboard!.ClearAsync();
+            window.UpdateLayout();
+            using (window.CaptureRenderedFrame()) { }
+
+            var drawerHandle = window.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Otwórz lub zamknij szufladę tekstową");
+            var paste = view.FindControl<Button>("PasteDrawerTextButton")!;
+            var icon = paste.GetVisualDescendants().OfType<Path>().Single();
+            var initialSize = paste.Bounds.Size;
+            var iconPosition = icon.TranslatePoint(new Point(0, 0), paste)!.Value;
+            Assert.Contains("auto-paste-active", paste.Classes);
+            var enabledIconColor = ((ISolidColorBrush)icon.Stroke!).Color;
+
+            async Task Tap(Control control)
+            {
+                window.UpdateLayout();
+                var location = control.TranslatePoint(new Rect(control.Bounds.Size).Center, window)!.Value;
+                using (var touch = window.TouchBegin(location)) window.TouchEnd(touch, location);
+                await Task.Delay(250);
+            }
+
+            async Task Hold(Control control)
+            {
+                window.UpdateLayout();
+                var location = control.TranslatePoint(new Rect(control.Bounds.Size).Center, window)!.Value;
+                using (var touch = window.TouchBegin(location))
+                {
+                    await Task.Delay(600);
+                    window.TouchEnd(touch, location);
+                }
+                await Task.Delay(100);
+            }
+
+            await Tap(drawerHandle);
+            Assert.Equal(1, clipboardReads);
+            Assert.Equal("clipboard-1", vm.DrawerText);
+
+            vm.DrawerText = "preserved while disabled";
+            await Hold(paste);
+            Assert.False(vm.AutoPasteOnDrawerOpen);
+            Assert.False(settings.AutoPasteOnDrawerOpen);
+            Assert.DoesNotContain("auto-paste-active", paste.Classes);
+            var disabledIconColor = ((ISolidColorBrush)icon.Stroke!).Color;
+            Assert.NotEqual(enabledIconColor, disabledIconColor);
+            Assert.Equal(1, clipboardReads);
+            Assert.Equal(initialSize, paste.Bounds.Size);
+            var disabledIconPosition = icon.TranslatePoint(new Point(0, 0), paste)!.Value;
+            Assert.Equal(iconPosition, disabledIconPosition);
+
+            await Tap(drawerHandle);
+            await Tap(drawerHandle);
+            Assert.Equal(1, clipboardReads);
+            Assert.Equal("preserved while disabled", vm.DrawerText);
+            await Tap(paste);
+            Assert.Equal(2, clipboardReads);
+            Assert.Equal("clipboard-2", vm.DrawerText);
+
+            await Hold(paste);
+            Assert.True(vm.AutoPasteOnDrawerOpen);
+            Assert.True(settings.AutoPasteOnDrawerOpen);
+            Assert.Contains("auto-paste-active", paste.Classes);
+            Assert.Equal(2, clipboardReads);
+
+            ble.TextSendCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var send = vm.SendDrawerTextAsync();
+            await ble.TextSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(paste.IsEnabled);
+            await Tap(paste);
+            await Hold(paste);
+            Assert.True(vm.AutoPasteOnDrawerOpen);
+            Assert.Equal(2, clipboardReads);
+            ble.TextSendCompletion.TrySetResult();
+            await send;
+
+            await Tap(drawerHandle);
+            await Tap(drawerHandle);
+            Assert.Equal(3, clipboardReads);
+            Assert.Equal("clipboard-3", vm.DrawerText);
+            return true;
+        }
+        finally
+        {
+            App.ClipboardTextFallback = previousFallback;
+            App.ClipboardTextIsOwn = previousClipboardCheck;
+            window.Close();
+        }
+    }, CancellationToken.None);
+
     private sealed class MemoryStore : IReceivedDataStore
     {
         public string Text { get; set; } = "";
@@ -200,9 +333,17 @@ public sealed class ReceivePresentationTests : IDisposable
         public void Clear() => Text = "";
     }
 
+    private sealed class MemoryAutoPasteSettings : IAutoPasteSettings
+    {
+        public bool AutoPasteOnDrawerOpen { get; private set; } = true;
+        public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
+    }
+
     private sealed class ReceiveBle : IBleService
     {
         public readonly byte[] Bytes = Encoding.UTF8.GetBytes("dane");
+        public TaskCompletionSource TextSendStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? TextSendCompletion { get; set; }
         public event Action<string, bool>? StateChanged { add { } remove { } }
         public event Action<RxEvent>? RxEventReceived;
         public string Status => "Gotowy";
@@ -220,5 +361,11 @@ public sealed class ReceivePresentationTests : IDisposable
         public Task CancelTypingAsync() => Task.CompletedTask;
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("");
         public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("");
+        public Task SendTextAsync(ParsedTextTransfer text, int intervalMs, string expectedDeviceId,
+            IProgress<int> progress, CancellationToken cancellationToken)
+        {
+            TextSendStarted.TrySetResult();
+            return TextSendCompletion?.Task.WaitAsync(cancellationToken) ?? Task.CompletedTask;
+        }
     }
 }

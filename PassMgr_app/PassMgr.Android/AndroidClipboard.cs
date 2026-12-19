@@ -28,9 +28,7 @@ internal static class AndroidClipboard
         var preferences = activity.GetSharedPreferences(HmacPreferencesName, FileCreationMode.Private);
         var saved = preferences?.GetString("hmac", null);
         if (string.IsNullOrEmpty(saved)) return false;
-        byte[] actual;
-        try { actual = CreateHmac(text); }
-        catch { return false; }
+        var actual = CreateHmac(text);
         var equal = CryptographicOperations.FixedTimeEquals(
             Convert.FromBase64String(saved), actual);
         if (!equal) preferences?.Edit()?.Remove("hmac")?.Commit();
@@ -39,19 +37,26 @@ internal static class AndroidClipboard
 
     private static byte[] CreateHmac(string text)
     {
-        var keyStore = KeyStore.GetInstance("AndroidKeyStore");
+        var keyStore = KeyStore.GetInstance("AndroidKeyStore")
+            ?? throw new CryptographicException("Android Keystore jest niedostępny.");
         keyStore.Load(null);
         if (!keyStore.ContainsAlias(HmacKeyName))
         {
-            var generator = KeyGenerator.GetInstance("HmacSHA256", "AndroidKeyStore");
+            var generator = KeyGenerator.GetInstance("HmacSHA256", "AndroidKeyStore")
+                ?? throw new CryptographicException("Nie można utworzyć klucza HMAC-SHA256.");
             generator.Init(new KeyGenParameterSpec.Builder(HmacKeyName,
                 KeyStorePurpose.Sign).Build());
             generator.GenerateKey();
         }
-        var entry = (Java.Security.KeyStore.SecretKeyEntry)keyStore.GetEntry(HmacKeyName, null)!;
-        var mac = Mac.GetInstance("HmacSHA256");
-        mac.Init(entry.SecretKey);
-        return mac.DoFinal(Encoding.UTF8.GetBytes(text));
+        if (keyStore.GetEntry(HmacKeyName, null) is not Java.Security.KeyStore.SecretKeyEntry entry)
+            throw new CryptographicException("Nie można odczytać klucza HMAC-SHA256 z Android Keystore.");
+        var secretKey = entry.SecretKey
+            ?? throw new CryptographicException("Klucz HMAC-SHA256 w Android Keystore jest pusty.");
+        var mac = Mac.GetInstance("HmacSHA256")
+            ?? throw new CryptographicException("Implementacja HMAC-SHA256 jest niedostępna.");
+        mac.Init(secretKey);
+        return mac.DoFinal(Encoding.UTF8.GetBytes(text))
+            ?? throw new CryptographicException("Nie udało się obliczyć HMAC-SHA256.");
     }
 
     public static string? ReadText(Activity activity)

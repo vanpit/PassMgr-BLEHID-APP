@@ -4,7 +4,9 @@
 #include <NimBLEDevice.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <esp_heap_caps.h>
 #include <esp_random.h>
+#include <esp_system.h>
 
 #include <atomic>
 #include <cstddef>
@@ -409,12 +411,45 @@ void sendResponse(uint32_t requestId, bool ok, const char* code) {
   sendJson(response);
 }
 
+void logUsbRxDiagnostic(const char* stage, char phase) {
+  const unsigned long stack = uxTaskGetStackHighWaterMark(nullptr);
+  const unsigned long heap = esp_get_free_heap_size();
+  const unsigned long largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  char line[128];
+  const int length = snprintf(line, sizeof(line),
+                              "RX %s%c %s s=%lu h=%lu b=%lu r=%d\n",
+                              stage, phase, pcTaskGetName(nullptr), stack, heap,
+                              largest, static_cast<int>(esp_reset_reason()));
+  if (length > 0 && static_cast<size_t>(length) < sizeof(line) &&
+      Serial.availableForWrite() >= length) {
+    Serial.write(reinterpret_cast<const uint8_t*>(line), length);
+  }
+}
+
+class UsbRxDiagnosticScope {
+ public:
+  explicit UsbRxDiagnosticScope(const char* stage) : stage_(stage) {
+    if (stage_ != nullptr) {
+      logUsbRxDiagnostic(stage_, '+');
+    }
+  }
+  ~UsbRxDiagnosticScope() {
+    if (stage_ != nullptr) {
+      logUsbRxDiagnostic(stage_, '-');
+    }
+  }
+
+ private:
+  const char* stage_;
+};
+
 bool rxNotificationReady() {
   return connected.load() && authenticated.load() && eventsSubscribed.load() &&
          eventCharacteristic != nullptr;
 }
 
 void sendUsbRxJson(JsonDocument& document) {
+  UsbRxDiagnosticScope diagnostic("json");
   if (!rxNotificationReady()) {
     return;
   }
@@ -434,6 +469,8 @@ void sendUsbRxJson(JsonDocument& document) {
 void sendUsbRxEvent(const char* type, const char* errorCode = nullptr,
                     uint32_t transferId = 0, size_t totalBytes = 0,
                     uint32_t crc32 = 0) {
+  UsbRxDiagnosticScope diagnostic(
+      strcmp(type, "rxReceiving") == 0 || strcmp(type, "rxReady") == 0 ? type : nullptr);
   if (!rxNotificationReady()) {
     return;
   }
@@ -573,6 +610,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
     clearUsbRxParserLocked();
     xSemaphoreGive(usbRxMutex);
     Serial.print("PASSMGR-PONG 1.3\n");
+    logUsbRxDiagnostic("ping", '+');
     return;
   }
   if (usbRxParserState == UsbRxParserState::Header) {
@@ -819,6 +857,7 @@ void handleUsbRxStatus(uint32_t requestId) {
 }
 
 void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
+  UsbRxDiagnosticScope diagnostic("rxRead");
   JsonVariantConst transferValue = request["transferId"];
   JsonVariantConst offsetValue = request["offset"];
   if (!transferValue.is<uint32_t>() || !offsetValue.is<uint32_t>()) {
@@ -827,8 +866,6 @@ void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
   }
   const uint32_t transferId = transferValue.as<uint32_t>();
   const size_t offset = offsetValue.as<uint32_t>();
-  uint8_t raw[kUsbRxMaxChunkBytes]{};
-  size_t remaining = 0;
   size_t totalBytes = 0;
   xSemaphoreTake(usbRxMutex, portMAX_DELAY);
   if (!usbRxPending || usbRxPendingTransferId != transferId) {
@@ -842,21 +879,12 @@ void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
     sendResponse(requestId, false, "invalid_offset");
     return;
   }
-  remaining = totalBytes - offset;
-  const size_t copyBytes = remaining < sizeof(raw) ? remaining : sizeof(raw);
-  if (copyBytes != 0) {
-    memcpy(raw, usbRxBuffer + offset, copyBytes);
-  }
   xSemaphoreGive(usbRxMutex);
 
+  const size_t remaining = totalBytes - offset;
   const uint16_t mtu = negotiatedMtu.load();
   const size_t maxNotificationBytes = mtu > 3 ? mtu - 3 : 0;
-  const size_t upper = remaining < sizeof(raw) ? remaining : sizeof(raw);
-  size_t low = 0;
-  size_t high = upper;
-  size_t best = 0;
-  char encoded[481]{};
-  char payload[512]{};
+  const size_t upper = remaining < kUsbRxMaxChunkBytes ? remaining : kUsbRxMaxChunkBytes;
   SecureJsonAllocator allocator;
   JsonDocument response(&allocator);
   response["v"] = 1;
@@ -869,42 +897,55 @@ void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
   response["eof"] = false;
   response["data"] = "";
 
-  while (low <= high) {
-    const size_t candidate = low + (high - low) / 2;
-    size_t encodedLength = 0;
-    for (size_t i = 0; i < candidate; i += 3) {
-      const size_t left = candidate - i;
-      const uint32_t value = (static_cast<uint32_t>(raw[i]) << 16) |
-                             (left > 1 ? static_cast<uint32_t>(raw[i + 1]) << 8 : 0) |
-                             (left > 2 ? static_cast<uint32_t>(raw[i + 2]) : 0);
-      constexpr char alphabet[] =
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-      encoded[encodedLength++] = alphabet[(value >> 18) & 0x3f];
-      encoded[encodedLength++] = alphabet[(value >> 12) & 0x3f];
-      encoded[encodedLength++] = left > 1 ? alphabet[(value >> 6) & 0x3f] : '=';
-      encoded[encodedLength++] = left > 2 ? alphabet[value & 0x3f] : '=';
-    }
-    encoded[encodedLength] = '\0';
-    response["data"] = encoded;
+  if (response.overflowed()) {
+    sendResponse(requestId, false, "insufficient_memory");
+    return;
+  }
+  const auto fits = [&](size_t candidate) {
     response["nextOffset"] = offset + candidate;
     response["eof"] = offset + candidate == totalBytes;
-    const size_t length = serializeJson(response, payload, sizeof(payload));
-    if (length != 0 && length < sizeof(payload) && length <= maxNotificationBytes) {
-      best = candidate;
-      low = candidate + 1;
-    } else {
-      if (candidate == 0) {
-        break;
+    const size_t length = measureJson(response) + 4 * ((candidate + 2) / 3);
+    return length < 512 && length <= maxNotificationBytes;
+  };
+
+  size_t best = 0;
+  if (fits(upper)) {
+    best = upper;
+  } else if (upper != 0) {
+    size_t low = 0;
+    size_t high = upper - 1;
+    while (low <= high) {
+      const size_t candidate = low + (high - low) / 2;
+      if (fits(candidate)) {
+        best = candidate;
+        low = candidate + 1;
+      } else {
+        if (candidate == 0) {
+          break;
+        }
+        high = candidate - 1;
       }
-      high = candidate - 1;
     }
   }
-
-  if (best == 0 && remaining != 0) {
+  if ((best == 0 && remaining != 0) || !fits(best)) {
     sendResponse(requestId, false, "mtu_too_small");
-    wipeMemory(encoded, sizeof(encoded));
-    wipeMemory(payload, sizeof(payload));
-    wipeMemory(raw, sizeof(raw));
+    return;
+  }
+
+  const size_t encodedCapacity = 4 * ((best + 2) / 3) + 1;
+  char* encoded = static_cast<char*>(malloc(encodedCapacity));
+  if (encoded == nullptr) {
+    sendResponse(requestId, false, "insufficient_memory");
+    return;
+  }
+
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  if (!usbRxPending || usbRxPendingTransferId != transferId ||
+      usbRxPendingBytes != totalBytes) {
+    xSemaphoreGive(usbRxMutex);
+    wipeMemory(encoded, encodedCapacity);
+    free(encoded);
+    sendResponse(requestId, false, "transfer_not_found");
     return;
   }
 
@@ -913,25 +954,27 @@ void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   for (size_t i = 0; i < best; i += 3) {
     const size_t left = best - i;
-    const uint32_t value = (static_cast<uint32_t>(raw[i]) << 16) |
-                           (left > 1 ? static_cast<uint32_t>(raw[i + 1]) << 8 : 0) |
-                           (left > 2 ? static_cast<uint32_t>(raw[i + 2]) : 0);
+    const uint32_t value = (static_cast<uint32_t>(usbRxBuffer[offset + i]) << 16) |
+                           (left > 1 ? static_cast<uint32_t>(usbRxBuffer[offset + i + 1]) << 8 : 0) |
+                           (left > 2 ? static_cast<uint32_t>(usbRxBuffer[offset + i + 2]) : 0);
     encoded[encodedLength++] = alphabet[(value >> 18) & 0x3f];
     encoded[encodedLength++] = alphabet[(value >> 12) & 0x3f];
     encoded[encodedLength++] = left > 1 ? alphabet[(value >> 6) & 0x3f] : '=';
     encoded[encodedLength++] = left > 2 ? alphabet[value & 0x3f] : '=';
   }
+  xSemaphoreGive(usbRxMutex);
   encoded[encodedLength] = '\0';
-  response["data"] = encoded;
+  response["data"] = JsonString(encoded, encodedLength, true);
   response["nextOffset"] = offset + best;
   response["eof"] = offset + best == totalBytes;
   sendUsbRxJson(response);
-  wipeMemory(encoded, sizeof(encoded));
-  wipeMemory(payload, sizeof(payload));
-  wipeMemory(raw, sizeof(raw));
+  response["data"] = "";
+  wipeMemory(encoded, encodedCapacity);
+  free(encoded);
 }
 
 void handleUsbRxCommit(JsonDocument& request, uint32_t requestId) {
+  UsbRxDiagnosticScope diagnostic("rxCommit");
   JsonVariantConst transferValue = request["transferId"];
   JsonVariantConst totalValue = request["totalBytes"];
   JsonVariantConst crcValue = request["crc32"];

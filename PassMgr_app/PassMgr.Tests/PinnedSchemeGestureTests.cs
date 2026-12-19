@@ -86,7 +86,7 @@ public class PinnedSchemeGestureTests : IDisposable
             App.ClipboardTextFallback = () => ++calls == 1 ? "pierwszy\ntekst" : "drugi 😀";
             var buttons = fixture.Window.GetVisualDescendants().OfType<Button>().ToArray();
             var toggle = buttons.Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Otwórz lub zamknij szufladę tekstową");
-            var paste = buttons.Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Wklej tekst");
+            var paste = buttons.Single(b => b.Name == "PasteDrawerTextButton");
 
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(fixture.Vm.TextDrawerOpen);

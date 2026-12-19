@@ -139,11 +139,17 @@ odblokowania.
 1. Połącz dongiel i sprawdź jego identyfikator. Dotknij wyśrodkowanego
    uchwytu na dole ekranu, aby otworzyć szufladę. Ponowne dotknięcie lub
    systemowy przycisk Back ją zamyka, ale nie podczas transmisji.
-2. Przy otwarciu aplikacja próbuje pobrać tekst ze schowka. Jeśli jest
-   dostępny, zastępuje nim pole; w przeciwnym razie istniejący tekst
-   pozostaje. Pole można edytować i przewijać. Ikona kosza czyści pole,
-   a ikona schowka wkleja jego aktualną zawartość, zastępując tekst.
-   Samo otwarcie lub wklejenie nie wysyła danych.
+2. Przy otwarciu aplikacja domyślnie próbuje pobrać tekst ze schowka.
+   Stan automatycznego wklejania jest zapamiętywany po ponownym uruchomieniu
+   aplikacji i telefonu; długie, około półsekundowe przytrzymanie ikony
+   schowka włącza lub wyłącza tę funkcję (akcentowy kolor oznacza, że jest
+   włączona). Długie przytrzymanie nie wkleja tekstu. Gdy funkcja jest
+   wyłączona, otwarcie szuflady nie odczytuje schowka i pozostawia pole bez
+   zmian. Krótkie kliknięcie ikony zawsze ręcznie wkleja bieżącą zawartość.
+   Import tekstu przez Androidowe **Udostępnij** pozostaje niezależny od tego
+   ustawienia. Samo otwarcie lub wklejenie nie wysyła danych.
+   Automatyczny import nie nadpisuje treści skopiowanej z bufora odbiorczego
+   (jest rozpoznawana przez HMAC) ani tekstu zmienionego podczas odczytu.
    Jeśli odczyt Avalonia nie zwróci tekstu, Android próbuje odczytu natywnego.
    Diagnostyka tej próby w logcat (`PassMgr.Clipboard`) podaje fokus okna,
    dostępność schowka, liczbę elementów, typy MIME i wynik bez treści tekstu.

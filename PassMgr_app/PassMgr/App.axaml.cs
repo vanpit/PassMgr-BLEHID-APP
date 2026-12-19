@@ -26,6 +26,7 @@ public partial class App : Application
     public static IBleService? BleService { get; set; }
     public static IBiometricUnlock? BiometricUnlock { get; set; }
     public static IScreenCaptureProtection? ScreenCaptureProtection { get; set; }
+    public static IAutoPasteSettings? AutoPasteSettings { get; set; }
     public static System.Func<string?>? ClipboardTextFallback { get; set; }
     public static PassMgr.Ble.IReceivedDataStore? ReceivedDataStore { get; set; }
     public static System.Func<string, bool>? ShareReceivedText { get; set; }

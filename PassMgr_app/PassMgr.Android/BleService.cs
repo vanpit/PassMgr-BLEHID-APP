@@ -50,8 +50,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private bool _addingDevice;
     private bool _switchRequested;
     private string? _recoveryError;
-    private TaskCompletionSource<string>? _reply;
-    private uint _replyId;
+    private readonly Dictionary<uint, TaskCompletionSource<string>> _pendingReplies = new();
     private uint _activeTypeId;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private int _protocolExtensionMinor;
@@ -296,7 +295,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 _callbacks?.Descriptor.TrySetException(interrupted);
                 _callbacks?.Write.TrySetException(interrupted);
                 _callbacks?.Disconnected.TrySetResult(true);
-                _reply?.TrySetException(interrupted);
+                FailPendingRepliesLocked(interrupted);
             }
         }
         TaskCompletionSource<bool>? completion = null;
@@ -632,7 +631,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
 
     private void CloseConnection()
     {
-        _reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
+        FailPendingRepliesLocked(new InvalidOperationException("Połączenie przerwane; wynik operacji może być nieznany."));
         _command = null;
         _ready = false;
         IsConnected = false;
@@ -1336,6 +1335,28 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
+    private TaskCompletionSource<string> RegisterReplyLocked(uint id)
+    {
+        if (id == 0 || _pendingReplies.ContainsKey(id))
+            throw new InvalidOperationException("Identyfikator żądania BLE jest już aktywny.");
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingReplies.Add(id, reply);
+        return reply;
+    }
+
+    private void UnregisterReplyLocked(uint id, TaskCompletionSource<string> reply)
+    {
+        if (_pendingReplies.TryGetValue(id, out var current) && ReferenceEquals(current, reply))
+            _pendingReplies.Remove(id);
+    }
+
+    private void FailPendingRepliesLocked(Exception error)
+    {
+        foreach (var reply in _pendingReplies.Values)
+            reply.TrySetException(error);
+        _pendingReplies.Clear();
+    }
+
     private async Task<string> SendOperationAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
         GattCallbacks callback, string operation, CancellationToken token)
     {
@@ -1448,18 +1469,17 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         GattCallbacks callback, uint id, byte[] payload, CancellationToken token,
         CancellationToken startToken = default, bool foregroundOnly = false)
     {
-        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<string> reply;
         lock (_sync)
         {
-            _replyId = id;
-            _reply = reply;
+            reply = RegisterReplyLocked(id);
         }
         try
         {
             await WriteAsync(gatt, command, callback, payload, token, startToken, foregroundOnly);
             return await reply.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
         }
-        finally { lock (_sync) { if (_reply == reply) _reply = null; } }
+        finally { lock (_sync) UnregisterReplyLocked(id, reply); }
     }
 
     private static string GetCode(JsonElement root)
@@ -1569,6 +1589,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         GattCallbacks callback;
         CancellationToken foregroundToken;
         TaskCompletionSource<string> reply;
+        uint id;
         byte[] payload;
         lock (_sync)
         {
@@ -1580,11 +1601,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             command = _command;
             callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
             foregroundToken = _run.Token;
-            var id = ++_nextId;
+            id = ++_nextId;
             if (id == 0) id = ++_nextId;
             payload = Protocol.TypeCommand(id, username, password, _mtu, passwordOnly);
-            _replyId = id;
-            _reply = reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            reply = RegisterReplyLocked(id);
             _sending = true;
         }
         try
@@ -1605,7 +1625,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         finally
         {
             Array.Clear(payload);
-            lock (_sync) { if (_reply == reply) _reply = null; _sending = false; }
+            lock (_sync) { UnregisterReplyLocked(id, reply); _sending = false; }
         }
     }
 
@@ -1715,14 +1735,14 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private async Task<string> SendFinalTypeAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
         GattCallbacks callback, uint id, byte[] payload, TimeSpan timeout, CancellationToken foregroundToken)
     {
-        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_sync) { _replyId = id; _reply = reply; }
+        TaskCompletionSource<string> reply;
+        lock (_sync) reply = RegisterReplyLocked(id);
         try
         {
             await WriteAsync(gatt, command, callback, payload, CancellationToken.None, foregroundToken, foregroundOnly: true);
             return await reply.Task.WaitAsync(timeout);
         }
-        finally { lock (_sync) { if (_reply == reply) _reply = null; } }
+        finally { lock (_sync) UnregisterReplyLocked(id, reply); }
     }
 
     private static TimeSpan GetActionTimeout(IReadOnlyList<QuickActionStep> steps)
@@ -1819,8 +1839,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 cancellationToken.ThrowIfCancellationRequested();
                 var id = NextRequestId();
                 var payload = Protocol.TextCommand(id, chunk.Steps, extension);
-                var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                lock (_sync) { _replyId = id; _reply = reply; _activeTypeId = id; }
+                TaskCompletionSource<string> reply;
+                lock (_sync) { reply = RegisterReplyLocked(id); _activeTypeId = id; }
                 try
                 {
                     await WriteAsync(gatt, command, callback, payload, CancellationToken.None, cancellationToken, foregroundOnly: true);
@@ -1845,7 +1865,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 finally
                 {
                     Array.Clear(payload);
-                    lock (_sync) { if (_reply == reply) _reply = null; _activeTypeId = 0; }
+                    lock (_sync) { UnregisterReplyLocked(id, reply); _activeTypeId = 0; }
                 }
             }, progress, cancellationToken);
         }
@@ -1934,14 +1954,16 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 $"Reply id={requestId}, ok={ok.ValueKind == JsonValueKind.True}, code={code}");
             if (code is null || (ok.ValueKind == JsonValueKind.True && code == "accepted")) return;
             lock (_sync)
-                if (ReferenceEquals(_callbacks, callbacks) && requestId == _replyId)
-                    _reply?.TrySetResult(root.GetRawText());
+                if (ReferenceEquals(_callbacks, callbacks) &&
+                    _pendingReplies.TryGetValue(requestId, out var reply))
+                    reply.TrySetResult(root.GetRawText());
         }
         catch (JsonException)
         {
             lock (_sync)
                 if (ReferenceEquals(_callbacks, callbacks))
-                    _reply?.TrySetException(new InvalidOperationException("Nieprawidłowa odpowiedź dongla; wynik pisania może być nieznany."));
+                    FailPendingRepliesLocked(new InvalidOperationException(
+                        "Nieprawidłowa odpowiedź dongla; wynik operacji może być nieznany."));
         }
     }
 
@@ -2098,7 +2120,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 _owner.IsConnected = false;
                 _owner.Status = "Ponowne łączenie…";
                 pairingInProgress = _owner._addingDevice;
-                _owner._reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
+                _owner.FailPendingRepliesLocked(new InvalidOperationException("Połączenie przerwane; wynik operacji może być nieznany."));
                 Disconnected.TrySetResult(true);
             }
             if (!pairingInProgress) _owner.StateChanged?.Invoke("Ponowne łączenie…", false);

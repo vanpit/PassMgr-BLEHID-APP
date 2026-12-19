@@ -443,6 +443,63 @@ void testUsbRxPingAndFraming() {
   assert(events.back() == "rx_committed");
 }
 
+void testUsbRxReadSizing() {
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 160\n" + std::string(160, 'A'));
+  serviceUsbSerialRx();
+  assert(usbRxPending);
+  JsonDocument request;
+  request["transferId"] = usbRxPendingTransferId;
+  request["offset"] = 0;
+  handleUsbRxRead(request, 42);
+  JsonDocument full = readJson(lastJson);
+  assert(full["nextOffset"].as<size_t>() == 160);
+  assert(full["eof"].as<bool>());
+  const std::string encoded = full["data"].as<const char*>();
+  std::string expected;
+  for (size_t i = 0; i < 53; ++i) expected += "QUFB";
+  expected += "QQ==";
+  assert(encoded == expected);
+  assert(lastJson.size() <= 511);
+  const std::string firstRead = lastJson;
+  handleUsbRxRead(request, 42);
+  assert(lastJson == firstRead);
+  request["offset"] = 160;
+  handleUsbRxRead(request, 43);
+  JsonDocument empty = readJson(lastJson);
+  assert(empty["nextOffset"].as<size_t>() == 160);
+  assert(empty["eof"].as<bool>());
+  assert(strcmp(empty["data"].as<const char*>(), "") == 0);
+
+  handleUsbRxCancel(44);
+  feedAndService("PASSMGR-RX 1 158\n" + std::string(158, 'A'));
+  serviceUsbSerialRx();
+  request["transferId"] = usbRxPendingTransferId;
+  request["offset"] = 0;
+  JsonDocument envelope;
+  envelope["v"] = 1;
+  envelope["id"] = 45;
+  envelope["ok"] = true;
+  envelope["code"] = "rx_chunk";
+  envelope["transferId"] = usbRxPendingTransferId;
+  envelope["offset"] = 0;
+  envelope["nextOffset"] = 158;
+  envelope["eof"] = true;
+  envelope["data"] = std::string(212, 'Q');
+  negotiatedMtu.store(static_cast<uint16_t>(measureJson(envelope) + 3));
+  handleUsbRxRead(request, 45);
+  JsonDocument boundary = readJson(lastJson);
+  assert(boundary["nextOffset"].as<size_t>() == 158);
+  assert(boundary["eof"].as<bool>());
+  assert(lastJson.size() == negotiatedMtu.load() - 3);
+
+  negotiatedMtu.store(23);
+  handleUsbRxRead(request, 46);
+  assert(events.back() == "mtu_too_small");
+  assert(usbRxPending);
+}
+
 void testUsbRxInvalidLengthTimeoutAndDisconnect() {
   reset();
   enableUsbRx();
@@ -505,6 +562,7 @@ int main() {
   testCancellation();
   testResponseLimits();
   testUsbRxPingAndFraming();
+  testUsbRxReadSizing();
   testUsbRxInvalidLengthTimeoutAndDisconnect();
   testUsbRxBusyBufferAndPingIsolation();
   testUsbRxDiscardAcrossEnable();

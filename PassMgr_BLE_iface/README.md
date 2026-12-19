@@ -113,3 +113,20 @@ The tests execute the firmware's parser, USB RX framing/CRC/read lifecycle,
 transfer, and typing code with mocked BLE, Serial, and USB HID; they do not
 replace testing on the physical device.
 
+### USB RX restart diagnostics
+
+Monitor the application CDC port continuously with DTR enabled and RTS
+disabled while reproducing a transfer. `RX` lines mark entry (`+`) and exit
+(`-`) for `rxReceiving`, `rxReady`, `rxRead`, `rxCommit` and RX JSON
+notifications. They include the task name, minimum free task stack `s`,
+current free heap `h`, largest free 8-bit heap block `b` (all in bytes), and
+the numeric `esp_reset_reason()` value `r`. `PASSMGR-PING` also emits a
+diagnostic line with the last reset reason after the PONG, so it can be read
+after reconnecting the CDC port. Lines never include the message contents.
+
+Diagnostics are dropped if there is insufficient space in the CDC transmit
+buffer, so a missing line alone does not establish where a restart occurred.
+Compare the reset reason and captured lines with the BLE and CDC timeline,
+including port closure. A stack high-water mark is the minimum observed since
+the task started, not the current free stack.
+

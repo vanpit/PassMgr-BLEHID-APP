@@ -40,6 +40,10 @@ public partial class MainView : UserControl
     private CancellationTokenSource? _receiveHold;
     private IPointer? _receivePointer;
     private bool _receiveLongPressTriggered;
+    private bool _receivePressStartedWhileSending;
+    private CancellationTokenSource? _clipboardPasteHold;
+    private IPointer? _clipboardPastePointer;
+    private bool _clipboardPasteLongPressTriggered;
 
     public MainView()
     {
@@ -55,6 +59,12 @@ public partial class MainView : UserControl
         receiveButton.AddHandler(PointerMovedEvent, ReceiveMoved, RoutingStrategies.Tunnel, true);
         receiveButton.AddHandler(PointerReleasedEvent, ReceiveReleased, RoutingStrategies.Tunnel, true);
         receiveButton.AddHandler(PointerCaptureLostEvent, ReceiveCaptureLost,
+            RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
+        var clipboardPasteButton = this.FindControl<Button>("PasteDrawerTextButton")!;
+        clipboardPasteButton.AddHandler(PointerPressedEvent, ClipboardPastePressed, RoutingStrategies.Tunnel, true);
+        clipboardPasteButton.AddHandler(PointerMovedEvent, ClipboardPasteMoved, RoutingStrategies.Tunnel, true);
+        clipboardPasteButton.AddHandler(PointerReleasedEvent, ClipboardPasteReleased, RoutingStrategies.Tunnel, true);
+        clipboardPasteButton.AddHandler(PointerCaptureLostEvent, ClipboardPasteCaptureLost,
             RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
         Loaded += MainViewLoaded;
         Unloaded += MainViewUnloaded;
@@ -83,6 +93,7 @@ public partial class MainView : UserControl
             e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
         _receivePointer = e.Pointer;
         _receiveLongPressTriggered = false;
+        _receivePressStartedWhileSending = vm.TextSending;
         var hold = _receiveHold = new CancellationTokenSource();
         e.Pointer.Capture(button);
         _ = ReceiveHoldAsync(vm, hold.Token);
@@ -96,7 +107,8 @@ public partial class MainView : UserControl
             if (!token.IsCancellationRequested)
             {
                 _receiveLongPressTriggered = true;
-                await vm.ToggleReceiveAsync();
+                if (!_receivePressStartedWhileSending && !vm.TextSending)
+                    await vm.ToggleReceiveAsync();
             }
         }
         catch (OperationCanceledException) { }
@@ -136,6 +148,67 @@ public partial class MainView : UserControl
         }
     }
 
+    private void ClipboardPastePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not MainViewModel vm || vm.Busy || vm.TextSending ||
+            (e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed))
+            return;
+        _clipboardPastePointer = e.Pointer;
+        _clipboardPasteLongPressTriggered = false;
+        var hold = _clipboardPasteHold = new CancellationTokenSource();
+        e.Pointer.Capture(button);
+        _ = ClipboardPasteHoldAsync(vm, hold.Token);
+    }
+
+    private async Task ClipboardPasteHoldAsync(MainViewModel vm, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(500, token);
+            if (!token.IsCancellationRequested)
+            {
+                _clipboardPasteLongPressTriggered = true;
+                if (!vm.Busy && !vm.TextSending)
+                    vm.ToggleAutoPasteOnDrawerOpen();
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void ClipboardPasteMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Button button || e.Pointer != _clipboardPastePointer) return;
+        var point = e.GetPosition(button);
+        if (point.X < 0 || point.Y < 0 || point.X > button.Bounds.Width || point.Y > button.Bounds.Height)
+        {
+            _clipboardPasteHold?.Cancel();
+            _clipboardPastePointer = null;
+            e.Pointer.Capture(null);
+        }
+    }
+
+    private async void ClipboardPasteReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != _clipboardPastePointer) return;
+        var wasLongPress = _clipboardPasteLongPressTriggered;
+        _clipboardPasteHold?.Cancel();
+        _clipboardPasteHold = null;
+        _clipboardPastePointer = null;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+        if (!wasLongPress && DataContext is MainViewModel vm && !vm.Busy && !vm.TextSending)
+            await PasteClipboardAsync(vm);
+    }
+
+    private void ClipboardPasteCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (e.Pointer == _clipboardPastePointer)
+        {
+            _clipboardPasteHold?.Cancel();
+            _clipboardPastePointer = null;
+        }
+    }
+
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)
     {
         _viewLoaded = true;
@@ -160,6 +233,9 @@ public partial class MainView : UserControl
         _receiveHold?.Cancel();
         _receiveHold = null;
         _receivePointer = null;
+        _clipboardPasteHold?.Cancel();
+        _clipboardPasteHold = null;
+        _clipboardPastePointer = null;
     }
 
     private void ViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -260,7 +336,8 @@ public partial class MainView : UserControl
             return;
         }
         vm.TextDrawerOpen = true;
-        await PasteClipboardAsync(vm);
+        if (vm.AutoPasteOnDrawerOpen)
+            await PasteClipboardAsync(vm, automatic: true);
     }
 
     private void ConfirmSharedTextClicked(object? sender, RoutedEventArgs e) =>
@@ -282,18 +359,13 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm) vm.TextShortcutsHelpOpen = false;
     }
 
-    private async void PasteDrawerTextClicked(object? sender, RoutedEventArgs e)
-    {
-        if (DataContext is MainViewModel vm && !vm.Busy) await PasteClipboardAsync(vm);
-    }
-
-    private async Task PasteClipboardAsync(MainViewModel vm)
+    private async Task PasteClipboardAsync(MainViewModel vm, bool automatic = false)
     {
         try
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
                 ?? throw new InvalidOperationException("Schowek jest niedostępny.");
-            await vm.PasteDrawerTextAsync(clipboard.TryGetTextAsync, App.ClipboardTextFallback);
+            await vm.PasteDrawerTextAsync(clipboard.TryGetTextAsync, App.ClipboardTextFallback, automatic);
         }
         catch (Exception ex) { vm.TextTransferMessage = "Nie udało się odczytać schowka: " + ex.Message; }
     }
@@ -301,6 +373,12 @@ public partial class MainView : UserControl
     private void ClearDrawerTextClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm && !vm.Busy) vm.ClearDrawerText();
+    }
+
+    private async void PasteDrawerTextClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && !vm.Busy && !vm.TextSending)
+            await PasteClipboardAsync(vm);
     }
 
     private async void SendDrawerTextClicked(object? sender, RoutedEventArgs e)

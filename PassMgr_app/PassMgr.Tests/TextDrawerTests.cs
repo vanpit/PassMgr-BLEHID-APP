@@ -162,6 +162,38 @@ public class TextDrawerTests
     }
 
     [Fact]
+    public async Task ReceiveToggleIsBlockedUntilTextSendingFinishes()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeBle { Completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var vm = new MainViewModel(vault, ble, null)
+        {
+            TextDrawerOpen = true,
+            DrawerText = "typing",
+            Unlocked = true
+        };
+
+        await vm.ToggleReceiveAsync();
+        Assert.True(vm.ReceiveActive);
+        var send = vm.SendDrawerTextAsync();
+        await ble.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(vm.TextSending);
+        Assert.False(vm.CanToggleReceive);
+        await vm.ToggleReceiveAsync();
+        Assert.True(vm.ReceiveActive);
+        Assert.Equal(0, ble.DisableCount);
+
+        ble.Completion!.TrySetResult();
+        await send;
+        Assert.False(vm.TextSending);
+        Assert.True(vm.CanToggleReceive);
+        await vm.ToggleReceiveAsync();
+        Assert.False(vm.ReceiveActive);
+        Assert.Equal(1, ble.DisableCount);
+    }
+
+    [Fact]
     public void OtherOperationsStillUseGlobalOverlay()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
@@ -297,6 +329,89 @@ public class TextDrawerTests
     }
 
     [Fact]
+    public async Task AutoPastePreferencePersistsAndOnlyCancelsAutomaticReads()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var settings = new MemoryAutoPasteSettings();
+        var vm = new MainViewModel(vault, new FakeBle(), null, autoPasteSettings: settings)
+        {
+            Unlocked = true,
+            TextDrawerOpen = true,
+            DrawerText = "preserved"
+        };
+        Assert.True(vm.AutoPasteOnDrawerOpen);
+
+        var automaticRead = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var automaticPaste = vm.PasteDrawerTextAsync(() => automaticRead.Task, null, automatic: true);
+        vm.ToggleAutoPasteOnDrawerOpen();
+        Assert.False(vm.AutoPasteOnDrawerOpen);
+        Assert.False(settings.AutoPasteOnDrawerOpen);
+        Assert.Equal("Automatyczne wklejanie wyłączone", vm.Result);
+        automaticRead.SetResult("automatic clipboard");
+        await automaticPaste;
+        Assert.Equal("preserved", vm.DrawerText);
+
+        var manualRead = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manualPaste = vm.PasteDrawerTextAsync(() => manualRead.Task, null);
+        manualRead.SetResult("manual clipboard");
+        await manualPaste;
+        Assert.Equal("manual clipboard", vm.DrawerText);
+
+        var restartedWhileDisabled = new MainViewModel(vault, new FakeBle(), null, autoPasteSettings: settings);
+        Assert.False(restartedWhileDisabled.AutoPasteOnDrawerOpen);
+        vm.ToggleAutoPasteOnDrawerOpen();
+        Assert.True(vm.AutoPasteOnDrawerOpen);
+        Assert.True(settings.AutoPasteOnDrawerOpen);
+        var restarted = new MainViewModel(vault, new FakeBle(), null, autoPasteSettings: settings);
+        Assert.True(restarted.AutoPasteOnDrawerOpen);
+    }
+
+    [Fact]
+    public void SharedTextStillImportsWhenAutomaticClipboardPasteIsDisabled()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = new PendingShareService();
+        shares.SetReady(true);
+        var settings = new MemoryAutoPasteSettings { AutoPasteOnDrawerOpen = false };
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares, autoPasteSettings: settings)
+        {
+            Unlocked = true
+        };
+
+        shares.Enqueue("shared through Android ACTION_SEND");
+        vm.ProcessPendingShare();
+
+        Assert.False(vm.AutoPasteOnDrawerOpen);
+        Assert.True(vm.TextDrawerOpen);
+        Assert.Equal("shared through Android ACTION_SEND", vm.DrawerText);
+    }
+
+    [Fact]
+    public async Task AutomaticPasteStillRejectsClipboardTextMarkedAsReceivedData()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var previousCheck = App.ClipboardTextIsOwn;
+        try
+        {
+            const string receivedText = "received-buffer-content";
+            App.ClipboardTextIsOwn = text => text == receivedText;
+            var vm = new MainViewModel(vault, new FakeBle(), null)
+            {
+                TextDrawerOpen = true,
+                DrawerText = "keep"
+            };
+
+            await vm.PasteDrawerTextAsync(() => Task.FromResult<string?>(receivedText), null, automatic: true);
+
+            Assert.Equal("keep", vm.DrawerText);
+        }
+        finally
+        {
+            App.ClipboardTextIsOwn = previousCheck;
+        }
+    }
+
+    [Fact]
     public async Task SelectedDelaySurvivesSendingAndResending()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
@@ -329,13 +444,21 @@ public class TextDrawerTests
         public List<int> Intervals { get; } = new();
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource? Completion { get; init; }
+        public int DisableCount { get; private set; }
         public event Action<string, bool>? StateChanged { add { } remove { } }
         public string Status => "Gotowy";
         public bool IsConnected => true;
+        public bool SupportsUsbRx => true;
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("OK");
         public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
         public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("OK");
         public Task CancelTypingAsync() => Task.CompletedTask;
+        public Task<string> EnableUsbRxAsync(CancellationToken cancellationToken) => Task.FromResult("rx_enabled");
+        public Task<string> DisableUsbRxAsync(CancellationToken cancellationToken)
+        {
+            DisableCount++;
+            return Task.FromResult("rx_disabled");
+        }
         public Task SendTextAsync(ParsedTextTransfer text, int intervalMs, string expectedDeviceId,
             IProgress<int> progress, CancellationToken cancellationToken)
         {
@@ -344,5 +467,12 @@ public class TextDrawerTests
             Started.TrySetResult();
             return Completion?.Task.WaitAsync(cancellationToken) ?? Task.CompletedTask;
         }
+
+    }
+
+    private sealed class MemoryAutoPasteSettings : IAutoPasteSettings
+    {
+        public bool AutoPasteOnDrawerOpen { get; set; } = true;
+        public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
     }
 }

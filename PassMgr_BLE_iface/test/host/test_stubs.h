@@ -70,6 +70,11 @@ int xSemaphoreTake(int, int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
 int usbRxMutex = 0;
 int usbRxMutexStorage = 0;
+void logUsbRxDiagnostic(const char*, char) {}
+class UsbRxDiagnosticScope {
+ public:
+  explicit UsbRxDiagnosticScope(const char*) {}
+};
 extern std::string lastJson;
 struct SerialMock {
   std::vector<uint8_t> input;

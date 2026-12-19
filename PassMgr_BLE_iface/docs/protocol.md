@@ -512,19 +512,39 @@ occupies the slot), `insufficient_memory`, and `timeout`. BLE operation errors
 include `invalid_offset`, `transfer_not_found`, `invalid_commit`, and
 `mtu_too_small`. `rxCancel` and `rxDisable` are safe when no message is active.
 
-To send a sample UTF-8 message, run the supplied PowerShell helper from the
-firmware directory. It discovers CDC interfaces with VID/PID `303A:82C1` and
-the CDC interface ID, verifies the device with the PING/PONG exchange, rejects
-ambiguous matches, then sends a Polish multi-line sample:
+On Windows, the supplied `scripts/send_usb_rx.ps1` helper automatically finds
+and verifies the dongle; a COM number must not be hard-coded. It enumerates
+currently present serial devices with
+`Get-PnpDevice -Class Ports -PresentOnly`, then filters their
+`DEVPKEY_Device_HardwareIds` for Espressif VID `303A`, PID `1001` or `82C1`,
+and CDC interface `MI_01`. It extracts `(COMn)` from the matching device's
+`FriendlyName`. The COM number can differ between computers and can change
+after the dongle is reprogrammed.
+
+The helper opens the port with `System.IO.Ports.SerialPort` at 115200 baud,
+`DtrEnable = $true` and `RtsEnable = $false`, then waits about 500 ms. It sends
+`PASSMGR-PING` terminated by LF and waits up to 1800 ms for the exact line
+`PASSMGR-PONG 1.3`. Other boot or diagnostic lines on the same port are ignored.
+No matching dongle, a busy/inaccessible port, a missing PONG/timeout, and
+multiple matching dongles are reported as errors. It deliberately refuses to
+choose arbitrarily when more than one matching device is present. The port is
+disposed in `finally`, including when probing or sending fails.
+
+Run the helper from the firmware directory. The default sample is multi-line
+UTF-8; a custom multi-line message can be sent like this:
 
 ```powershell
 .\scripts\send_usb_rx.ps1
+.\scripts\send_usb_rx.ps1 -Text "Pierwsza linia.`r`nDruga linia: zażółć gęślą jaźń."
 ```
 
-Pass a different body using `-Text`; no COM number is required. The helper
-uses built-in Windows PowerShell/CIM and serial APIs, needs no administrator
-privileges or extra installation, and does not switch the dongle to a
-bootloader or assert DTR/RTS.
+The helper frames the message as the ASCII header
+`PASSMGR-RX 1 <totalBytes>` plus LF, immediately followed by exactly
+`totalBytes` bytes of UTF-8 body. `totalBytes` is the encoded byte length, not
+the number of characters (for example, Polish letters use multiple UTF-8
+bytes). The helper sends the combined frame as bytes and supports up to 32768
+body bytes. It uses Windows PnP and .NET serial APIs and does not require
+administrator privileges or extra installation.
 
 ### `cancel`
 

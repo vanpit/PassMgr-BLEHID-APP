@@ -41,6 +41,8 @@ public class MainActivity : AvaloniaMainActivity
             ?? new ScreenCaptureProtection(ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));
         _screenCaptureProtection.AttachWindow(Window ?? throw new InvalidOperationException("Okno aplikacji jest niedostępne."));
         App.ScreenCaptureProtection = _screenCaptureProtection;
+        App.AutoPasteSettings = new AutoPasteSettings(
+            ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));
         _ble = new BleService(this);
         _bleCoordinator = new BleResumeCoordinator(
             reason => _ble?.Start(reason), reason => _ble?.Stop(reason));

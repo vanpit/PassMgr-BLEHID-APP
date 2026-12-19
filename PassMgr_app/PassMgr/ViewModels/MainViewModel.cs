@@ -25,6 +25,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IScreenCaptureProtection? _screenCaptureProtection;
     private readonly Action<bool>? _onVaultStateChanged;
     private readonly PendingShareService? _pendingShares;
+    private readonly IAutoPasteSettings? _autoPasteSettings;
     private VaultEntry? _selected;
     private TypingMode _typingMode;
     private VaultEntry? _editingEntry;
@@ -47,12 +48,15 @@ public partial class MainViewModel : ViewModelBase
     private bool _drawerTextLoadedFromVault;
     private bool _drawerTextFromShare;
     private long _clipboardReadVersion;
+    private long _automaticClipboardReadVersion;
+    private bool _autoPasteOnDrawerOpen = true;
     private InputScheme? _pendingScheme;
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
     private readonly IReceivedDataStore? _receivedDataStore;
     private readonly ReceiveBuffer _receiveBuffer;
     private readonly object _receiveSync = new();
+    private readonly SemaphoreSlim _sendReceiveGate = new(1, 1);
     private uint? _receiveTransferId;
     private readonly HashSet<uint> _receivedTransferIds = new();
     private readonly HashSet<uint> _readingTransferIds = new();
@@ -116,6 +120,11 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string RestoreFileName { get; set; } = "";
     [ObservableProperty] public partial string QuickActionConfirmationText { get; set; } = "";
     [ObservableProperty] public partial bool TextDrawerOpen { get; set; }
+    public bool AutoPasteOnDrawerOpen
+    {
+        get => _autoPasteOnDrawerOpen;
+        private set => SetProperty(ref _autoPasteOnDrawerOpen, value);
+    }
     [ObservableProperty] public partial bool TextSending { get; private set; }
     [ObservableProperty] public partial bool InterpretTextShortcuts { get; set; } = true;
     [ObservableProperty] public partial bool TextShortcutsHelpOpen { get; set; }
@@ -152,7 +161,7 @@ public partial class MainViewModel : ViewModelBase
     public bool CanSendText => CanType && DrawerText.Length > 0;
     public bool CanReceiveClipboardActions => ReceivedText.Length > 0 && Unlocked;
     public bool SupportsUsbRx => _ble?.SupportsUsbRx == true;
-    public bool CanToggleReceive => !ReceiveBusy && Unlocked;
+    public bool CanToggleReceive => !ReceiveBusy && !TextSending && Unlocked;
     public bool ReceiveHasData => ReceivedText.Length > 0;
     public bool ReceiveIndicatorError => ReceiveError;
     public bool ReceiveIndicatorReceiving => !ReceiveError && ReceiveReceiving;
@@ -254,14 +263,15 @@ public partial class MainViewModel : ViewModelBase
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
         App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection, App.PendingShares,
-        App.ReceivedDataStore)
+        App.ReceivedDataStore, App.AutoPasteSettings)
     {
         App.ReportVaultState(false);
     }
 
     public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
         Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null,
-        PendingShareService? pendingShares = null, IReceivedDataStore? receivedDataStore = null)
+        PendingShareService? pendingShares = null, IReceivedDataStore? receivedDataStore = null,
+        IAutoPasteSettings? autoPasteSettings = null)
     {
         _vault = vault;
         _ble = ble;
@@ -271,6 +281,8 @@ public partial class MainViewModel : ViewModelBase
         _onVaultStateChanged = onVaultStateChanged;
         _pendingShares = pendingShares;
         _receivedDataStore = receivedDataStore;
+        _autoPasteSettings = autoPasteSettings;
+        _autoPasteOnDrawerOpen = autoPasteSettings?.AutoPasteOnDrawerOpen ?? true;
         _receiveBuffer = new ReceiveBuffer();
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
@@ -403,7 +415,11 @@ public partial class MainViewModel : ViewModelBase
         foreach (var action in QuickActions) action.RefreshButtonState();
     }
     partial void OnUnlockingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
-    partial void OnTextSendingChanged(bool value) => OnPropertyChanged(nameof(OtherBusy));
+    partial void OnTextSendingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(OtherBusy));
+        OnPropertyChanged(nameof(CanToggleReceive));
+    }
     partial void OnConnectedChanged(bool value)
     {
         if (!value) SchemeActionOverlayOpen = false;
@@ -479,18 +495,47 @@ public partial class MainViewModel : ViewModelBase
         if (value >= 10 && TextTransferMessage == "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.")
             TextTransferMessage = "";
     }
-    public async Task PasteDrawerTextAsync(Func<Task<string?>> readTextAsync, Func<string?>? fallback)
+    public async Task PasteDrawerTextAsync(Func<Task<string?>> readTextAsync, Func<string?>? fallback,
+        bool automatic = false)
     {
         var previousText = DrawerText;
         var version = _clipboardReadVersion;
+        var automaticVersion = _automaticClipboardReadVersion;
         var text = await readTextAsync();
-        if (version != _clipboardReadVersion) return;
+        if (!IsClipboardReadCurrent(version, automatic, automaticVersion)) return;
         if (string.IsNullOrEmpty(text) && fallback is not null)
             text = fallback() ?? text;
+        if (!IsClipboardReadCurrent(version, automatic, automaticVersion)) return;
         if (text is not null && App.ClipboardTextIsOwn?.Invoke(text) == true)
             return;
-        if (text is not null && version == _clipboardReadVersion && TextDrawerOpen && !Busy && DrawerText == previousText)
+        if (text is not null && IsClipboardReadCurrent(version, automatic, automaticVersion) &&
+            TextDrawerOpen && !Busy && DrawerText == previousText)
             ReplaceDrawerTextFromClipboard(text);
+    }
+
+    private bool IsClipboardReadCurrent(long version, bool automatic, long automaticVersion) =>
+        version == _clipboardReadVersion &&
+        (!automatic || AutoPasteOnDrawerOpen && automaticVersion == _automaticClipboardReadVersion);
+
+    public void ToggleAutoPasteOnDrawerOpen()
+    {
+        if (Busy || TextSending) return;
+        var enabled = !AutoPasteOnDrawerOpen;
+        try
+        {
+            _autoPasteSettings?.SetAutoPasteOnDrawerOpen(enabled);
+        }
+        catch (Exception ex)
+        {
+            SetResult("Nie udało się zapisać ustawienia automatycznego wklejania: " + ex.Message,
+                OperationMessageKind.Warning);
+            return;
+        }
+
+        AutoPasteOnDrawerOpen = enabled;
+        if (!enabled) _automaticClipboardReadVersion++;
+        SetResult(enabled ? "Automatyczne wklejanie włączone" : "Automatyczne wklejanie wyłączone",
+            OperationMessageKind.Success);
     }
 
     public void ReplaceDrawerTextFromClipboard(string text)
@@ -529,10 +574,17 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task ToggleReceiveAsync()
     {
-        if (!Unlocked || ReceiveBusy || _ble is null) return;
+        if (!CanToggleReceive || _ble is null) return;
+        if (!await _sendReceiveGate.WaitAsync(0)) return;
+        if (!CanToggleReceive)
+        {
+            _sendReceiveGate.Release();
+            return;
+        }
         if (!SupportsUsbRx)
         {
             SetReceiveError("Ten dongiel nie obsługuje kanału odbiorczego USB.");
+            _sendReceiveGate.Release();
             return;
         }
         ReceiveBusy = true;
@@ -573,6 +625,7 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             ReceiveBusy = false;
+            _sendReceiveGate.Release();
         }
     }
 
@@ -860,6 +913,12 @@ public partial class MainViewModel : ViewModelBase
             TextTransferMessage = "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.";
             return;
         }
+        await _sendReceiveGate.WaitAsync();
+        if (!CanSendText || TextSending)
+        {
+            _sendReceiveGate.Release();
+            return;
+        }
         var target = _ble.ActiveDeviceId;
         var text = DrawerText;
         var interpret = InterpretTextShortcuts;
@@ -889,6 +948,7 @@ public partial class MainViewModel : ViewModelBase
             _textCancellation = null;
             Busy = false;
             TextSending = false;
+            _sendReceiveGate.Release();
         }
     }
     public void StopDrawerText() => _textCancellation?.Cancel();
