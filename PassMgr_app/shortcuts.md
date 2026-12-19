@@ -62,8 +62,9 @@ kombinacji. Litery oznaczają fizyczne klawisze US, bez domyślnego SHIFT.
 
 Składnia to `{{@SRT:MODYFIKATOR[+MODYFIKATOR...]+KLAWISZ}}`.
 Dozwolony jest jeden lub więcej różnych modyfikatorów z tabeli, w dowolnej
-kolejności, oraz jeden klawisz główny z tabeli klawiszy, także `WIN`.
-Powtórzenie modyfikatora jest błędem. `CTRL`, `ALT` i `SHIFT` nie są
+kolejności, oraz jeden klawisz główny z tabeli klawiszy, także `WIN`;
+bieżący firmware dopuszcza najwyżej cztery modyfikatory w kombinacji.
+Powtórzenie modyfikatora jest błędem. `CTRL`, `ALT`, `SHIFT` i `RALT` nie są
 samodzielnymi klawiszami głównymi; `WIN` może nim być. Niedostępne są
 niezależne key-down/key-up ani przytrzymanie modyfikatora między akcjami.
 Firmware wysyła kombinację jednocześnie, po czym zwalnia wszystkie klawisze.
@@ -71,7 +72,9 @@ Efekt zależy od systemu i aktywnej aplikacji.
 
 Przykłady: `{{@SRT:CTRL+A}}`, `{{@SRT:CTRL+C}}`, `{{@SRT:CTRL+V}}`,
 `{{@SRT:CTRL+SHIFT+ESC}}`, `{{@SRT:ALT+TAB}}`, `{{@SRT:ALT+F4}}`,
-`{{@SRT:WIN+R}}`, `{{@SRT:WIN+E}}`, `{{@SRT:SHIFT+TAB}}`.
+`{{@SRT:WIN+R}}`, `{{@SRT:WIN+E}}`, `{{@SRT:SHIFT+TAB}}`,
+`{{@SRT:RALT+A}}` (ą w układzie Polski programisty) i
+`{{@SRT:RALT+SHIFT+A}}` (Ą w tym układzie).
 Są dostępne tylko wtedy, gdy dongiel zgłasza odpowiednie klawisze i modyfikatory.
 
 ### Opóźnienia, tekst i walidacja
@@ -87,14 +90,15 @@ Są dostępne tylko wtedy, gdy dongiel zgłasza odpowiednie klawisze i modyfikat
   tabulatory, spacje, wcięcia oraz końcowy znak nowej linii są zachowane.
   Nie jest dodawany końcowy ENTER, którego nie ma w źródle.
 - Tekst może zawierać drukowalne ASCII `0x20`–`0x7E` oraz CR, LF i TAB.
-  Polskie litery ą, ć, ę, ł, ń, ó, ś, ź i ż (  także wielkie oraz zapisane w postaci dekomponowanej) są automatycznie
-  wysyłane jako skróty z `RALT`, niezależnie
-  od ustawienia interpretacji. Wielkie litery dodają `SHIFT`. Wymagają
+  Polskie litery ą, ć, ę, ł, ń, ó, ś, ź i ż (także wielkie oraz zapisane
+  w postaci dekomponowanej) są automatycznie wysyłane jako skróty z `RALT`,
+  niezależnie od ustawienia interpretacji. Wielkie litery dodają `SHIFT`. Wymagają
   firmware obsługującego `RALT`; przy braku tej możliwości aplikacja blokuje
   całą transmisję i prosi o aktualizację firmware. Inne znaki spoza ASCII,
   emoji i nieobsługiwane znaki sterujące są odrzucane — nic nie jest
-  transliterowane ani usuwane. Komputer musi mieć układ klawiatury zgodny
-  z US HID; inne układy mogą dać inne znaki.
+  transliterowane ani usuwane. Dla ASCII komputer musi mieć układ zgodny
+  z US HID, a dla polskich liter dodatkowo obsługujący ich kombinacje z
+  prawym Alt, np. Polski programisty. Inne układy mogą dać inne znaki.
 - Cała zawartość jest sprawdzana przed pierwszym fragmentem, również przy
   wyłączonej interpretacji. Nieobsługiwane znaki są zgłaszane z pozycjami;
   nieznana nazwa, powtórzony lub nieznany modyfikator, błędny DELAY,
@@ -167,15 +171,16 @@ Generuj wyłącznie zawartość do wklejenia w **Wyślij tekst** PassMgr, bez
 ogrodzeń Markdown i objaśnień w wyniku. Używaj drukowalnego ASCII, polskich
 liter, CR/LF i TAB; polskie litery są automatycznie mapowane przez `RALT`
 również przy wyłączonej interpretacji. Dongiel musi zgłaszać obsługę `RALT`.
-Komputer docelowy musi używać układu US. Przy włączonej interpretacji
+Komputer docelowy musi używać układu zgodnego z US HID, a dla polskich
+liter np. układu Polski programisty. Przy włączonej interpretacji
 zapisuj akcje jako `{{@SRT:NAZWA}}`, `{{@SRT:MODYFIKATOR+KLAWISZ}}` lub
 `{{@SRT:DELAY:liczba_ms}}`. Nazwy nie rozróżniają wielkości liter; spacje
 wokół `+` są dozwolone. Klawisze: `A`–`Z`, `0`–`9`, `F1`–`F12`, `ENTER`,
 `TAB`, `ESC`, `BACKSPACE`, `SPACE`, `DELETE`, `INSERT`, `HOME`, `END`,
 `PAGE_UP`/`PAGEUP`, `PAGE_DOWN`/`PAGEDOWN`, `ARROW_UP`/`UP`,
 `ARROW_DOWN`/`DOWN`, `ARROW_LEFT`/`LEFT`, `ARROW_RIGHT`/`RIGHT`, `WIN`.
-Modyfikatory to `CTRL`, `ALT`, `SHIFT`, `WIN`: jeden lub więcej różnych,
-po nich jeden klawisz. DELAY przyjmuje cyfry `1`–`5000` ms, bez spacji po
+Modyfikatory to `CTRL`, `ALT`, `SHIFT`, `WIN`, `RALT`: od jednego do
+czterech różnych, po nich jeden klawisz. DELAY przyjmuje cyfry `1`–`5000` ms, bez spacji po
 dwukropku. Nie używaj starego `{{ENTER}}` ani backslasha jako escape'u;
 dosłowny prefiks `{{@SRT:` wymaga wyłączenia interpretacji. Każdy
 rzeczywisty koniec wiersza lub TAB wykonuje ENTER lub TAB: nie dodawaj ich
@@ -241,7 +246,8 @@ combination. Letters denote physical US keys and do not imply SHIFT.
 
 Use `{{@SRT:MODIFIER[+MODIFIER...]+KEY}}`: one or more distinct modifiers
 from the table, in any order, followed by one main key from the key table,
-including `WIN`. Duplicate modifiers are invalid. `CTRL`, `ALT`, and `SHIFT`
+including `WIN`; current firmware permits at most four modifiers per combination.
+Duplicate modifiers are invalid. `CTRL`, `ALT`, `SHIFT`, and `RALT`
 cannot be standalone main keys; `WIN` can. There are no independent
 key-down/key-up actions or held modifiers across actions. Firmware sends a
 combination simultaneously and then releases all keys. The target OS and
@@ -249,7 +255,9 @@ active application determine its effect.
 
 Examples: `{{@SRT:CTRL+A}}`, `{{@SRT:CTRL+C}}`, `{{@SRT:CTRL+V}}`,
 `{{@SRT:CTRL+SHIFT+ESC}}`, `{{@SRT:ALT+TAB}}`, `{{@SRT:ALT+F4}}`,
-`{{@SRT:WIN+R}}`, `{{@SRT:WIN+E}}`, `{{@SRT:SHIFT+TAB}}`.
+`{{@SRT:WIN+R}}`, `{{@SRT:WIN+E}}`, `{{@SRT:SHIFT+TAB}}`,
+`{{@SRT:RALT+A}}` (ą with the Polish programmers' layout), and
+`{{@SRT:RALT+SHIFT+A}}` (Ą with that layout).
 They require the dongle to report the corresponding keys and modifiers.
 
 ### Delays, text, and validation
@@ -270,8 +278,10 @@ They require the dongle to report the corresponding keys and modifiers.
   uppercase letters add `SHIFT`. Firmware must support `RALT`; otherwise the
   app blocks the entire transfer and asks for a firmware update. Other
   non-ASCII characters, emoji, and unsupported controls are rejected, not
-  transliterated or removed. The target computer must use a US-compatible HID
-  keyboard layout; another layout may produce different characters.
+  transliterated or removed. The target must use a US-compatible HID layout
+  for ASCII and one that also supports the corresponding right Alt combinations
+  for Polish letters, such as Polish programmers'. Other layouts may produce
+  different characters.
 - The entire input is validated before the first chunk, even with
   interpretation disabled. Unsupported characters are reported with
   positions. Unknown keys, unknown or duplicate modifiers, invalid DELAY,
@@ -341,15 +351,16 @@ Generate only content to paste into PassMgr **Send text**, without Markdown
 fences or explanations in the output. Use printable ASCII, Polish letters,
 CR/LF and TAB; Polish letters are automatically mapped using `RALT` even
 when interpretation is disabled, so the dongle must report `RALT` support.
-The target uses a US keyboard layout. With interpretation enabled, use
+The target uses a US-compatible HID layout and, for Polish letters, a layout
+such as Polish programmers'. With interpretation enabled, use
 `{{@SRT:NAME}}`, `{{@SRT:MODIFIER+KEY}}`, or
 `{{@SRT:DELAY:milliseconds}}`. Names are case-insensitive; spaces around
 `+` are allowed. Keys: `A`–`Z`, `0`–`9`, `F1`–`F12`, `ENTER`, `TAB`, `ESC`,
 `BACKSPACE`, `SPACE`, `DELETE`, `INSERT`, `HOME`, `END`, `PAGE_UP`/`PAGEUP`,
 `PAGE_DOWN`/`PAGEDOWN`, `ARROW_UP`/`UP`, `ARROW_DOWN`/`DOWN`,
 `ARROW_LEFT`/`LEFT`, `ARROW_RIGHT`/`RIGHT`, `WIN`. Modifiers are `CTRL`,
-`ALT`, `SHIFT`, `WIN`: use one or more distinct modifiers followed by one
-key. DELAY accepts digits `1`–`5000` ms with no space after the colon.
+`ALT`, `SHIFT`, `WIN`, `RALT`: use one to four distinct modifiers followed by
+one key. DELAY accepts digits `1`–`5000` ms with no space after the colon.
 Do not use legacy `{{ENTER}}` or backslash escaping; a literal `{{@SRT:`
 prefix requires interpretation to be disabled. Every actual line break or
 TAB executes ENTER or TAB: do not add one accidentally, especially at the

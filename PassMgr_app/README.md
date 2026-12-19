@@ -159,8 +159,11 @@ w limitach protokołu, w tym łącznym limicie długości polecenia BLE.
    możliwości dongla, po czym natychmiast rozpoczyna wysyłanie — nie ma
    dodatkowego potwierdzenia. Przycisk wymaga niepustego tekstu i połączenia.
    CR, LF i CRLF stają się ENTER, a TAB klawiszem TAB; spacje, wcięcia i
-   puste linie pozostają. Dopuszczalne są drukowalne ASCII, CR, LF i TAB;
-   komputer musi używać układu US.
+   puste linie pozostają. Dopuszczalne są drukowalne ASCII, CR, LF, TAB oraz
+   polskie litery, wysyłane jako skróty z `RALT` (dla wielkich także `SHIFT`),
+   również przy wyłączonej interpretacji. Dongiel musi obsługiwać `RALT`;
+   komputer musi używać układu zgodnego z US HID, a dla polskich liter
+   obsługującego odpowiednie kombinacje z prawym Alt, np. Polski programisty.
 6. Pasek, procent i licznik pokazują postęp potwierdzonych fragmentów,
    liczony według długości tekstu źródłowego, także znaczników `@SRT`.
    **STOP** zatrzymuje wysyłanie kolejnych fragmentów i wysyła anulowanie,
