@@ -36,6 +36,11 @@ oddzielone od uwierzytelnienia i negocjacji GATT. Urządzenie już sparowane nie
 jest parowane ponownie. Podczas ręcznego dodawania automatyczne przełączanie
 zostaje wstrzymane; przejściowe błędy transportu GATT ponawiają połączenie bez
 kończenia operacji jako błąd, natomiast niezgodny `deviceId` kończy ją od razu.
+Karta aktywnego połączenia pokazuje wersje protokołu otrzymane od dongla.
+
+Wersja aplikacji jest określona w `Directory.Build.props`. Android VersionCode
+jest wyliczany jako `major * 10000 + minor * 100 + patch` (minor i patch
+poniżej 100) i musi rosnąć z każdą aktualizacją.
 
 Lista i tryb wyboru są przechowywane lokalnie w preferencjach aplikacji;
 klucze parowania pozostają w Androidzie, a ustawienie `allowBackup=false`

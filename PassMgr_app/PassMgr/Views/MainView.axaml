@@ -267,7 +267,11 @@
               <Path Classes.icon-glyph="True" Stroke="{DynamicResource PrimaryBrush}"
                     Data="M 12,2 L 22,12 L 12,22 L 2,12 Z M 12,7 L 17,12 L 12,17 L 7,12 Z"
                     VerticalAlignment="Center" />
-              <TextBlock Text="PassMgr" FontSize="26" FontWeight="Bold" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="PassMgr" FontSize="26" FontWeight="Bold" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding ApplicationVersion}" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"
+                           VerticalAlignment="Bottom" Margin="0,0,0,3" />
+              </StackPanel>
             </StackPanel>
           </Viewbox>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
@@ -856,7 +860,8 @@
                       <ProgressBar Minimum="0" Maximum="100" Value="{Binding SignalStrength}"
                                    Height="4" IsVisible="{Binding Available}" />
                       <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
-                        <Border />
+                        <TextBlock Text="{Binding ProtocolDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
+                                   FontSize="11" VerticalAlignment="Bottom" TextWrapping="Wrap" />
                         <Button Grid.Column="1" Classes="icon-button subtle" Click="SelectHidDeviceClicked"
                                 IsEnabled="{Binding CanSelect}" AutomationProperties.Name="Ustaw urządzenie jako aktywne"
                                 ToolTip.Tip="Ustaw jako aktywne">

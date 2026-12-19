@@ -5,6 +5,20 @@ namespace PassMgr.Tests;
 
 public class ProtocolTests
 {
+    [Theory]
+    [InlineData("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.03"}""", "Protocol 1.0 · Ext. 1.03")]
+    [InlineData("""{"protocolVersion":"1.0"}""", "Protocol 1.0")]
+    [InlineData("""{"protocolVersion":"1.4","protocolExtensionVersion":null}""", "Protocol 1.4")]
+    public void InfoVersionsPreserveDongleStrings(string json, string expected)
+    {
+        using var info = JsonDocument.Parse(json);
+        var versions = DongleProtocolVersions.FromInfo(info.RootElement);
+        var active = new HidDeviceStatus("A", "A", -50, true, true) { ProtocolVersions = versions };
+        Assert.Equal(expected, active.ProtocolDisplay);
+        Assert.Null((active with { Active = false }).ProtocolDisplay);
+        Assert.Null((active with { ProtocolVersions = null }).ProtocolDisplay);
+    }
+
     public static IEnumerable<object[]> ExecutionSequences()
     {
         var key = new QuickActionStep(QuickActionStepType.Key, "A");

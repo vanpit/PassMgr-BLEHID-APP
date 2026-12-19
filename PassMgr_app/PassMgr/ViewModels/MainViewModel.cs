@@ -19,6 +19,8 @@ public enum OperationMessageKind { Information, Success, Warning, Error }
 
 public partial class MainViewModel : ViewModelBase
 {
+    public string ApplicationVersion => typeof(MainViewModel).Assembly.GetName().Version!.ToString(3);
+
     private readonly IBleService? _ble;
     private readonly VaultStore _vault;
     private readonly IBiometricUnlock? _biometric;

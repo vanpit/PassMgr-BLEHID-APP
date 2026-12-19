@@ -44,6 +44,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private bool _sending;
     private bool _ready;
     private string _activeDeviceId = "";
+    private DongleProtocolVersions? _protocolVersions;
     private int? _activeRssi;
     private string? _requestedBluetoothAddress;
     private TaskCompletionSource<bool>? _pendingAdd;
@@ -160,7 +161,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                             ? lastSignal.Rssi : null);
                     var active = string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase);
                     return new HidDeviceStatus(device.DeviceId, device.Name, active && _ready && _activeRssi is not null
-                        ? _activeRssi : rssi, active && _ready || rssi is not null, active);
+                        ? _activeRssi : rssi, active && _ready || rssi is not null, active)
+                    {
+                        ProtocolVersions = active && _ready ? _protocolVersions : null
+                    };
                 }).ToArray();
             }
         }
@@ -197,6 +201,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             Status = status;
             IsConnected = connected;
             _ready = connected;
+            if (!connected) _protocolVersions = null;
         }
         StateChanged?.Invoke(status, connected);
         DevicesChanged?.Invoke();
@@ -263,6 +268,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         if (!_sending)
         {
             _ready = false;
+            _protocolVersions = null;
             IsConnected = false;
             Status = "Przełączanie aktywnego dongla...";
             _callbacks?.Disconnected.TrySetResult(true);
@@ -634,6 +640,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         FailPendingRepliesLocked(new InvalidOperationException("Połączenie przerwane; wynik operacji może być nieznany."));
         _command = null;
         _ready = false;
+        _protocolVersions = null;
         IsConnected = false;
         var callbacks = _callbacks;
         var gatt = _gatt;
@@ -803,7 +810,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             await callbacks.Descriptor.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
             lock (_sync) { token.ThrowIfCancellationRequested(); _command = command; }
             if (addingThisDevice) ReportDeviceOperation("Weryfikacja urządzenia…");
-            var deviceId = await ReadInfoAsync(gatt, command, callbacks, token);
+            var (deviceId, protocolVersions) = await ReadInfoAsync(gatt, command, callbacks, token);
             lock (_sync)
                 if (_switchRequested && !_sending &&
                     !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
@@ -817,7 +824,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter);
                 anotherSelectionRequested = _switchRequested && !_sending;
                 if (!anotherSelectionRequested)
+                {
+                    _protocolVersions = protocolVersions;
                     SetWorkerStatus(token, $"Połączono z {activeName}. Skieruj fokus na właściwe okno komputera.", true);
+                }
             }
             lock (_sync)
             {
@@ -1202,7 +1212,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
-    private async Task<string> ReadInfoAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback, CancellationToken token)
+    private async Task<(string DeviceId, DongleProtocolVersions Versions)> ReadInfoAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback, CancellationToken token)
     {
         var id = NextRequestId();
         var info = await SendRequestAsync(gatt, command, callback, id,
@@ -1290,7 +1300,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 await SetTypingIntervalAsync(gatt, command, callback, restoreInterval, token);
             SavePendingInterval(identifier, null);
         }
-        return identifier;
+        return (identifier, DongleProtocolVersions.FromInfo(root));
     }
 
     private async Task WriteAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback,
@@ -2117,6 +2127,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 if (!_owner._switchRequested && gatt?.Device?.Address is { } address)
                     _owner.InvalidateAdvertisementLocked(address);
                 _owner._ready = false;
+                _owner._protocolVersions = null;
                 _owner.IsConnected = false;
                 _owner.Status = "Ponowne łączenie…";
                 pairingInProgress = _owner._addingDevice;

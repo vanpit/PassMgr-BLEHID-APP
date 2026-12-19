@@ -9,6 +9,18 @@ public sealed record SavedHidDevice(string DeviceId, string BluetoothAddress, st
 
 public sealed record HidDeviceSignal(string DeviceId, int Rssi, DateTimeOffset ObservedAt);
 
+public sealed record DongleProtocolVersions(string ProtocolVersion, string? ExtensionVersion)
+{
+    public static DongleProtocolVersions FromInfo(JsonElement info) =>
+        new(info.GetProperty("protocolVersion").GetString()!,
+            info.TryGetProperty("protocolExtensionVersion", out var extension) &&
+            extension.ValueKind == JsonValueKind.String ? extension.GetString() : null);
+
+    public string Display => string.IsNullOrEmpty(ExtensionVersion)
+        ? $"Protocol {ProtocolVersion}"
+        : $"Protocol {ProtocolVersion} · Ext. {ExtensionVersion}";
+}
+
 public sealed record HidDeviceStatus(
     string DeviceId,
     string Name,
@@ -16,6 +28,8 @@ public sealed record HidDeviceStatus(
     bool Available,
     bool Active)
 {
+    public DongleProtocolVersions? ProtocolVersions { get; init; }
+    public string? ProtocolDisplay => Active ? ProtocolVersions?.Display : null;
     public int SignalStrength => Rssi is null ? 0 : Math.Clamp(Rssi.Value + 100, 0, 70) * 100 / 70;
     public string RssiDisplay => Rssi is int rssi ? $"{rssi} dBm" : Available ? "RSSI: —" : "Poza zasięgiem";
     public bool CanSelect => Available && !Active;

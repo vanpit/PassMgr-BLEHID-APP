@@ -31,6 +31,92 @@ public sealed class ReceivePresentationTests : IDisposable
     [InlineData(320, true)]
     [InlineData(360, false)]
     [InlineData(360, true)]
+    public Task ApplicationVersionFitsHeader(double width, bool light) => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, null, null) { Unlocked = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window
+        {
+            Width = width, Height = 750, Content = view,
+            RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark
+        };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
+            var title = texts.Single(text => text.Text == "PassMgr");
+            var version = texts.Single(text => text.Text == "0.8.0");
+            var header = Assert.IsType<StackPanel>(title.Parent);
+            Assert.Equal(11, version.FontSize);
+            Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);
+            Assert.InRange(version.Bounds.X - title.Bounds.Right, 0, 5);
+            Assert.InRange(title.Bounds.Bottom - version.Bounds.Bottom, 0, 5);
+            var firstButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Eksport bazy");
+            var versionPosition = version.TranslatePoint(new Point(version.Bounds.Width, 0), window)!.Value;
+            var buttonPosition = firstButton.TranslatePoint(new Point(), window)!.Value;
+            Assert.InRange(versionPosition.X, 0, buttonPosition.X);
+            var headerHeight = header.Bounds.Height;
+            var titleBounds = title.Bounds;
+            version.IsVisible = false;
+            window.UpdateLayout();
+            Assert.Equal(headerHeight, header.Bounds.Height);
+            Assert.Equal(titleBounds, title.Bounds);
+            var lastButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Zablokuj aplikację");
+            var position = lastButton.TranslatePoint(new Point(), window)!.Value;
+            Assert.InRange(position.X + lastButton.Bounds.Width, 0, width);
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task DeviceManagerShowsOnlyCurrentConnectionVersions() => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new DeviceVersionBle();
+        var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window { Width = 320, Height = 750, Content = view };
+        try
+        {
+            window.Show();
+            void ShowState(string? id, DongleProtocolVersions? versions)
+            {
+                ble.SetConnection(id, versions);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+            string[] VersionTexts() => view.GetVisualDescendants().OfType<TextBlock>()
+                .Where(text => text.Text?.StartsWith("Protocol ", StringComparison.Ordinal) == true)
+                .Select(text => text.Text!).ToArray();
+
+            ShowState(null, null);
+            Assert.Empty(VersionTexts());
+            ShowState("A", null);
+            var cardHeight = view.GetVisualDescendants().OfType<Border>()
+                .First(border => border.Classes.Contains("hid-device-card")).Bounds.Height;
+            ShowState("A", new DongleProtocolVersions("1.0", "1.03"));
+            Assert.Equal(new[] { "Protocol 1.0 · Ext. 1.03" }, VersionTexts());
+            Assert.Equal(cardHeight, view.GetVisualDescendants().OfType<Border>()
+                .First(border => border.Classes.Contains("hid-device-card")).Bounds.Height);
+            ShowState(null, null);
+            Assert.Empty(VersionTexts());
+            ShowState("B", new DongleProtocolVersions("1.2", null));
+            Assert.Equal(new[] { "Protocol 1.2" }, VersionTexts());
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(320, false)]
+    [InlineData(320, true)]
+    [InlineData(360, false)]
+    [InlineData(360, true)]
     public Task DrawerHeaderKeepsButtonsCenteredAndVisible(double width, bool light) => _session.Dispatch(() =>
     {
         using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
@@ -378,6 +464,33 @@ public sealed class ReceivePresentationTests : IDisposable
             window.Close();
         }
     }, CancellationToken.None);
+
+    private sealed class DeviceVersionBle : IBleService
+    {
+        private string? _id;
+        private DongleProtocolVersions? _versions;
+        public event Action<string, bool>? StateChanged;
+        public event Action? DevicesChanged;
+        public string Status => "Gotowy";
+        public bool IsConnected => _id is not null;
+        public string ActiveDeviceId => _id ?? "";
+        public IReadOnlyList<HidDeviceStatus> Devices => new[] { "A", "B" }
+            .Select(id => new HidDeviceStatus(id, id, -50, true, id == _id)
+            {
+                ProtocolVersions = id == _id ? _versions : null
+            }).ToArray();
+        public void SetConnection(string? id, DongleProtocolVersions? versions)
+        {
+            _id = id;
+            _versions = versions;
+            StateChanged?.Invoke(Status, IsConnected);
+            DevicesChanged?.Invoke();
+        }
+        public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
+        public Task CancelTypingAsync() => Task.CompletedTask;
+        public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("");
+        public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("");
+    }
 
     private sealed class MemoryStore : IReceivedDataStore
     {
