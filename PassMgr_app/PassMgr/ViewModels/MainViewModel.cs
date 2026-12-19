@@ -21,11 +21,14 @@ public partial class MainViewModel : ViewModelBase
     private readonly IBleService? _ble;
     private readonly VaultStore _vault;
     private readonly IBiometricUnlock? _biometric;
+    private readonly IScreenCaptureProtection? _screenCaptureProtection;
     private readonly Action<bool>? _onVaultStateChanged;
     private VaultEntry? _selected;
     private TypingMode _typingMode;
     private VaultEntry? _editingEntry;
+    private PasswordGeneratorSettings? _formGeneratorSettings;
     private bool _generatedReplacement;
+    private bool _blockScreenCaptures;
     private bool _startupBiometricsRequested;
     private QuickAction? _contextQuickAction;
     private QuickAction? _editingQuickAction;
@@ -52,6 +55,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool DeviceManagerOpen { get; set; }
     [ObservableProperty] public partial bool DeviceScanRunning { get; private set; }
     [ObservableProperty] public partial bool DeviceSearchCompleted { get; private set; }
+    [ObservableProperty] public partial string ScreenCaptureSettingsError { get; private set; } = "";
     [ObservableProperty] public partial bool EditingDeviceName { get; private set; }
     [ObservableProperty] public partial bool ConfirmingDeviceDelete { get; private set; }
     [ObservableProperty] public partial string DeviceNameEdit { get; set; } = "";
@@ -74,6 +78,13 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string Search { get; set; } = "";
     [ObservableProperty] public partial bool Adding { get; set; }
     [ObservableProperty] public partial bool Editing { get; set; }
+    [ObservableProperty] public partial bool GeneratorSettingsOpen { get; set; }
+    [ObservableProperty] public partial bool GeneratorIncludeLowercase { get; set; } = true;
+    [ObservableProperty] public partial bool GeneratorIncludeUppercase { get; set; } = true;
+    [ObservableProperty] public partial bool GeneratorIncludeDigits { get; set; } = true;
+    [ObservableProperty] public partial bool GeneratorIncludeSpecial { get; set; } = true;
+    [ObservableProperty] public partial string GeneratorCustomCharacters { get; set; } = "";
+    [ObservableProperty] public partial double GeneratorLength { get; set; } = 20;
     [ObservableProperty] public partial string NewTitle { get; set; } = "";
     [ObservableProperty] public partial string NewUsername { get; set; } = "";
     [ObservableProperty] public partial string NewPassword { get; set; } = "";
@@ -144,7 +155,7 @@ public partial class MainViewModel : ViewModelBase
     public bool SavedContentsEmpty => SavedContents.Count == 0;
     public bool HasSavedContentMessage => SavedContentMessage.Length > 0;
     public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
-    public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór" : "Ręczny wybór";
+    public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór dongla" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
     public double InputSchemeButtonSize => Math.Max(44, (Math.Min(Math.Max(_screenWidth - 56, 240), 720) - 32) / 5);
     public bool CanAddQuickAction => QuickActions.Count < QuickActionRules.MaximumActions;
@@ -157,24 +168,69 @@ public partial class MainViewModel : ViewModelBase
     public string UnlockButton => Creating ? "Utwórz sejf" : "Odblokuj";
     public string UnlockProgressText => Creating ? "Tworzenie sejfu..." : "Odblokowywanie sejfu...";
     public string EntryDialogTitle => Editing ? "Edytuj wpis" : "Nowy wpis";
-    public string GenerateButtonText => Editing ? "Zmień hasło — generuj nowe" : "Generuj hasło — 20 znaków";
+    private PasswordGeneratorSettings? FormGeneratorSettings
+    {
+        get => _formGeneratorSettings;
+        set
+        {
+            if (SetProperty(ref _formGeneratorSettings, value))
+                OnPropertyChanged(nameof(GenerateButtonText));
+        }
+    }
+
+    private PasswordGeneratorSettings EffectiveGeneratorSettings => FormGeneratorSettings ?? PasswordGeneratorSettings.Default;
+
+    public string GenerateButtonText
+    {
+        get
+        {
+            var length = EffectiveGeneratorSettings.Length;
+            var unit = length % 10 is >= 2 and <= 4 && length % 100 is not (>= 12 and <= 14) ? "znaki" : "znaków";
+            return $"Generuj hasło — {length} {unit}";
+        }
+    }
+    public string GeneratorSettingsError => PasswordGenerator.GetValidationError(CreateGeneratorSettings()) ?? "";
+    public bool CanGenerateConfiguredPassword => GeneratorSettingsError.Length == 0;
     public char PasswordMask => ShowPassword ? '\0' : '●';
     public bool CanConfigureBiometrics => _biometric?.IsSupported == true && !BiometricsEnabled;
     public bool CanUseBiometrics => _biometric?.IsSupported == true && !Creating && BiometricsEnabled;
+    public bool CanConfigureScreenCaptureProtection => _screenCaptureProtection is not null;
+    public bool BlockScreenCaptures
+    {
+        get => _blockScreenCaptures;
+        set
+        {
+            if (_screenCaptureProtection is null || _blockScreenCaptures == value) return;
+            try
+            {
+                _screenCaptureProtection.SetEnabled(value);
+                SetProperty(ref _blockScreenCaptures, value);
+                ScreenCaptureSettingsError = "";
+            }
+            catch (Exception ex)
+            {
+                OnPropertyChanged();
+                ScreenCaptureSettingsError = "Nie udało się zapisać ustawienia: " + ex.Message;
+                SetResult(ScreenCaptureSettingsError, OperationMessageKind.Warning);
+            }
+        }
+    }
 
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
-        App.BleService, App.BiometricUnlock, App.ReportVaultState)
+        App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection)
     {
         App.ReportVaultState(false);
     }
 
     public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
-        Action<bool>? onVaultStateChanged = null)
+        Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null)
     {
         _vault = vault;
         _ble = ble;
         _biometric = biometric;
+        _screenCaptureProtection = screenCaptureProtection;
+        _blockScreenCaptures = screenCaptureProtection?.IsEnabled ?? true;
         _onVaultStateChanged = onVaultStateChanged;
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
@@ -219,6 +275,7 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnUnlockedChanged(bool value)
     {
+        BlockScreenCaptures = true;
         _onVaultStateChanged?.Invoke(value);
         OnPropertyChanged(nameof(Locked));
         OnPropertyChanged(nameof(CanSaveTextContent));
@@ -272,8 +329,13 @@ public partial class MainViewModel : ViewModelBase
     partial void OnEditingChanged(bool value)
     {
         OnPropertyChanged(nameof(EntryDialogTitle));
-        OnPropertyChanged(nameof(GenerateButtonText));
     }
+    partial void OnGeneratorIncludeLowercaseChanged(bool value) => RefreshGeneratorSettingsState();
+    partial void OnGeneratorIncludeUppercaseChanged(bool value) => RefreshGeneratorSettingsState();
+    partial void OnGeneratorIncludeDigitsChanged(bool value) => RefreshGeneratorSettingsState();
+    partial void OnGeneratorIncludeSpecialChanged(bool value) => RefreshGeneratorSettingsState();
+    partial void OnGeneratorCustomCharactersChanged(string value) => RefreshGeneratorSettingsState();
+    partial void OnGeneratorLengthChanged(double value) => RefreshGeneratorSettingsState();
     partial void OnSearchChanged(string value) { if (Unlocked) Refresh(); }
     partial void OnQuickActionLabelChanged(string value) => OnPropertyChanged(nameof(CanSaveQuickAction));
     partial void OnSavedContentNameChanged(string value)
@@ -633,6 +695,19 @@ public partial class MainViewModel : ViewModelBase
         Adding = true;
     }
 
+    public void OpenGeneratorSettings()
+    {
+        if (!Adding || Busy) return;
+        var settings = EffectiveGeneratorSettings;
+        GeneratorIncludeLowercase = settings.IncludeLowercase;
+        GeneratorIncludeUppercase = settings.IncludeUppercase;
+        GeneratorIncludeDigits = settings.IncludeDigits;
+        GeneratorIncludeSpecial = settings.IncludeSpecial;
+        GeneratorCustomCharacters = settings.CustomCharacters;
+        GeneratorLength = settings.Length;
+        GeneratorSettingsOpen = true;
+    }
+
     public void BeginEdit(VaultEntry entry)
     {
         if (!Unlocked || Busy) return;
@@ -642,18 +717,45 @@ public partial class MainViewModel : ViewModelBase
         NewTitle = entry.Title;
         NewUsername = entry.Username;
         NewPassword = _vault.Password(entry.Id);
+        FormGeneratorSettings = entry.GeneratorSettings;
         PrepareSchemeSelections(entry.InputSchemeIds);
         SetResult("");
         Adding = true;
     }
 
     [RelayCommand]
-    private void CancelAdd() { Adding = false; ClearForm(); }
+    private void CancelAdd() { GeneratorSettingsOpen = false; Adding = false; ClearForm(); }
+
+    [RelayCommand]
+    private void ResetGeneratorSettings()
+    {
+        var settings = PasswordGeneratorSettings.Default;
+        GeneratorIncludeLowercase = settings.IncludeLowercase;
+        GeneratorIncludeUppercase = settings.IncludeUppercase;
+        GeneratorIncludeDigits = settings.IncludeDigits;
+        GeneratorIncludeSpecial = settings.IncludeSpecial;
+        GeneratorCustomCharacters = settings.CustomCharacters;
+        GeneratorLength = settings.Length;
+    }
+
+    [RelayCommand]
+    private void CancelGeneratorSettings() => GeneratorSettingsOpen = false;
+
+    [RelayCommand]
+    private void ConfirmGeneratorSettings()
+    {
+        var settings = CreateGeneratorSettings();
+        if (PasswordGenerator.GetValidationError(settings) is not null) return;
+        FormGeneratorSettings = settings.IsDefault ? null : settings;
+        Generate();
+        GeneratorSettingsOpen = false;
+    }
 
     [RelayCommand]
     private void Generate()
     {
-        NewPassword = PasswordGenerator.Generate();
+        if (!Adding || Busy) return;
+        NewPassword = PasswordGenerator.Generate(EffectiveGeneratorSettings);
         if (Editing)
         {
             _generatedReplacement = true;
@@ -675,6 +777,7 @@ public partial class MainViewModel : ViewModelBase
             var username = NewUsername;
             var password = NewPassword;
             var entry = _editingEntry;
+            var generatorSettings = _formGeneratorSettings;
             var preservePrevious = _generatedReplacement;
             var availableIds = InputSchemeSelections.Select(selection => selection.Scheme.Id).ToHashSet();
             var selectedIds = InputSchemeSelections.Where(selection => selection.Selected)
@@ -684,8 +787,8 @@ public partial class MainViewModel : ViewModelBase
                 .Distinct().ToArray();
             await Task.Run(() =>
             {
-                if (entry is null) _vault.Add(title, username, password, schemeIds);
-                else _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds);
+                if (entry is null) _vault.Add(title, username, password, schemeIds, generatorSettings);
+                else _vault.Update(entry.Id, title, username, password, preservePrevious, schemeIds, generatorSettings);
             });
             Adding = false;
             ClearForm();
@@ -1314,10 +1417,28 @@ public partial class MainViewModel : ViewModelBase
     {
         NewTitle = NewUsername = NewPassword = "";
         ShowPassword = false;
+        GeneratorSettingsOpen = false;
         Editing = false;
         _editingEntry = null;
+        FormGeneratorSettings = null;
         _generatedReplacement = false;
         _initialSchemeIds = Array.Empty<Guid>();
+    }
+
+    private PasswordGeneratorSettings CreateGeneratorSettings() => new()
+    {
+        IncludeLowercase = GeneratorIncludeLowercase,
+        IncludeUppercase = GeneratorIncludeUppercase,
+        IncludeDigits = GeneratorIncludeDigits,
+        IncludeSpecial = GeneratorIncludeSpecial,
+        CustomCharacters = GeneratorCustomCharacters,
+        Length = (int)Math.Round(GeneratorLength)
+    };
+
+    private void RefreshGeneratorSettingsState()
+    {
+        OnPropertyChanged(nameof(GeneratorSettingsError));
+        OnPropertyChanged(nameof(CanGenerateConfiguredPassword));
     }
 
     private void Refresh()

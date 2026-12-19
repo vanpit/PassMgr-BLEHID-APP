@@ -43,6 +43,11 @@ wyklucza je z backupów aplikacji. Usunięcie dongla w aplikacji nie usuwa
 systemowego powiązania Bluetooth — w razie potrzeby usuń je ręcznie w
 ustawieniach Bluetooth Androida.
 
+W menedżerze pod kołem zębatym można włączyć lub wyłączyć blokowanie zrzutów
+i nagrywania ekranu. Ochrona jest domyślnie włączona, dotyczy całej aplikacji
+i jest zapamiętywana w lokalnych preferencjach Androida niezależnie od bazy.
+Każde zablokowanie i pomyślne odblokowanie sejfu ponownie włącza ochronę.
+
 Górny pasek udostępnia eksport bazy (strzałka w górę), przywracanie backupu
 (strzałka w dół) i blokowanie sejfu (kłódka) jako przyciski ikonowe.
 Przyciski mają opisy dostępności i podpowiedzi.
@@ -56,7 +61,11 @@ Fluent2 w `PassMgr/Themes/Fluent2MidnightResources.axaml`.
 Przy pierwszym uruchomieniu utwórz sejf, podając i powtarzając hasło główne
 (minimum 8 znaków; zalecane jest długie, unikalne hasło). Nie ma mechanizmu
 odzyskiwania hasła głównego. Dodaj wpis przez **+**: nazwę, login i hasło
-albo wygeneruj hasło 20-znakowe. Wyszukiwarka filtruje nazwę i login.
+albo wygeneruj hasło 20-znakowe. Krótkie naciśnięcie przycisku generatora
+używa ustawień bieżącego wpisu; przytrzymanie przez około 600 ms otwiera
+konfigurację długości i puli znaków. Ustawienia są zapisywane przy wpisie
+w szyfrowanej bazie dopiero po zapisaniu formularza; brak własnych ustawień
+oznacza konfigurację domyślną. Wyszukiwarka filtruje nazwę i login.
 Rozwiń kartę, aby usunąć wpis lub wybrać przypisany schemat wpisywania.
 Każdemu wpisowi można przypisać do pięciu schematów; panel **Akcja**
 udostępnia cały katalog, również schematy **Login** i **Login + ENTER**.
@@ -76,7 +85,8 @@ W formularzu dodawania i edycji lista **Schematy wpisywania** jest domyślnie
 zwinięta. Kliknięcie belki z bieżącym licznikiem zaznaczeń rozwija lub zwija
 listę bez zmiany wyborów.
 Przez **Edytuj wpis** można zmienić nazwę, login lub hasło. Opcja **Zmień
-hasło** generuje nowe hasło; po zapisaniu wpisu hasło sprzed tej operacji
+hasło** generuje nowe hasło zgodnie z ustawieniami danego wpisu; po zapisaniu
+wpisu hasło sprzed tej operacji
 pozostaje w szyfrowanej bazie jako pole `PassMgr.PreviousPassword`. Kolejne
 generowanie i zapis zastępują je poprzednim aktualnym hasłem. Ręczna edycja
 hasła nie zmienia tego zapisanego pola: przycisk **Stare hasło** wysyła hasło

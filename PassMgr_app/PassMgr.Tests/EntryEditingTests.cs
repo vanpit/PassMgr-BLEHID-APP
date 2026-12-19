@@ -201,6 +201,168 @@ public class EntryEditingTests
     }
 
     [Fact]
+    public async Task GeneratorButtonTextTracksCommittedFormSettingsAndPolishPluralForms()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-generator-label-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
+            vault.Create("test master password");
+            vault.Add("Example", "alice", "original", vault.DefaultEntrySchemeIds(),
+                new PasswordGeneratorSettings { Length = 32 });
+            vault.Lock();
+            var vm = new MainViewModel(vault, new FakeBle(), null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+
+            vm.BeginAddCommand.Execute(null);
+            Assert.Equal("Generuj hasło — 20 znaków", vm.GenerateButtonText);
+            var changes = 0;
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.GenerateButtonText)) changes++;
+            };
+            var pluralLengths = new[] { 22, 23, 24, 32, 33, 34, 42, 43, 44, 52, 53, 54, 62, 63, 64 };
+            for (var length = 8; length <= 64; length++)
+            {
+                var previousText = vm.GenerateButtonText;
+                vm.OpenGeneratorSettings();
+                vm.GeneratorLength = length;
+                Assert.Equal(previousText, vm.GenerateButtonText);
+                changes = 0;
+                vm.ConfirmGeneratorSettingsCommand.Execute(null);
+                Assert.True(changes > 0);
+                var unit = pluralLengths.Contains(length) ? "znaki" : "znaków";
+                Assert.Equal($"Generuj hasło — {length} {unit}", vm.GenerateButtonText);
+                Assert.Equal(length, vm.NewPassword.Length);
+            }
+
+            vm.NewPassword = "manual";
+            Assert.Equal("Generuj hasło — 64 znaki", vm.GenerateButtonText);
+            vm.GenerateCommand.Execute(null);
+            Assert.Equal(64, vm.NewPassword.Length);
+            vm.OpenGeneratorSettings();
+            vm.GeneratorLength = 10;
+            vm.CancelGeneratorSettingsCommand.Execute(null);
+            Assert.Equal("Generuj hasło — 64 znaki", vm.GenerateButtonText);
+            vm.OpenGeneratorSettings();
+            vm.ResetGeneratorSettingsCommand.Execute(null);
+            vm.ConfirmGeneratorSettingsCommand.Execute(null);
+            Assert.Equal("Generuj hasło — 20 znaków", vm.GenerateButtonText);
+            vm.CancelAddCommand.Execute(null);
+
+            Assert.Single(vm.Entries).EditCommand.Execute(null);
+            Assert.Equal("Generuj hasło — 32 znaki", vm.GenerateButtonText);
+            vm.GenerateCommand.Execute(null);
+            Assert.Equal(32, vm.NewPassword.Length);
+            vm.CancelAddCommand.Execute(null);
+            vm.BeginAddCommand.Execute(null);
+            Assert.Equal("Generuj hasło — 20 znaków", vm.GenerateButtonText);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task CancellingGeneratorDialogKeepsPasswordAndEntrySettingsUntilFormIsCancelled()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-generator-cancel-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
+            vault.Create("test master password");
+            var settings = new PasswordGeneratorSettings
+            {
+                IncludeLowercase = false,
+                IncludeUppercase = false,
+                IncludeDigits = false,
+                IncludeSpecial = false,
+                CustomCharacters = "xyz",
+                Length = 8
+            };
+            vault.Add("Example", "alice", "original", vault.DefaultEntrySchemeIds(), settings);
+            var id = Assert.Single(vault.Entries()).Id;
+            vault.Lock();
+            var vm = new MainViewModel(vault, new FakeBle(), null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+
+            var item = Assert.Single(vm.Entries);
+            item.EditCommand.Execute(null);
+            var originalPassword = vm.NewPassword;
+            vm.OpenGeneratorSettings();
+            vm.ResetGeneratorSettingsCommand.Execute(null);
+            vm.GeneratorIncludeLowercase = false;
+            vm.GeneratorIncludeUppercase = false;
+            vm.GeneratorIncludeDigits = false;
+            vm.GeneratorIncludeSpecial = false;
+            vm.GeneratorCustomCharacters = "@";
+            vm.GeneratorLength = 12;
+            vm.CancelGeneratorSettingsCommand.Execute(null);
+
+            Assert.Equal(originalPassword, vm.NewPassword);
+            vm.GenerateCommand.Execute(null);
+            Assert.Equal(8, vm.NewPassword.Length);
+            Assert.All(vm.NewPassword, character => Assert.Contains(character, settings.CustomCharacters));
+            vm.CancelAddCommand.Execute(null);
+            Assert.Equal("original", vault.Password(id));
+            Assert.Equal(settings, Assert.Single(vault.Entries()).GeneratorSettings);
+
+            item.EditCommand.Execute(null);
+            vm.OpenGeneratorSettings();
+            vm.ResetGeneratorSettingsCommand.Execute(null);
+            vm.ConfirmGeneratorSettingsCommand.Execute(null);
+            Assert.Equal(20, vm.NewPassword.Length);
+            await vm.AddCommand.ExecuteAsync(null);
+            Assert.Null(Assert.Single(vault.Entries()).GeneratorSettings);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task ResettingAndConfirmingGeneratorSettingsUsesDefaultsOnlyForTheCurrentForm()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-generator-defaults-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var vault = new VaultStore(Path.Combine(directory, "vault.kdbx"));
+            vault.Create("test master password");
+            vault.Lock();
+            var vm = new MainViewModel(vault, new FakeBle(), null) { MasterPassword = "test master password" };
+            await vm.UnlockCommand.ExecuteAsync(null);
+
+            vm.BeginAddCommand.Execute(null);
+            vm.NewTitle = "Example";
+            vm.OpenGeneratorSettings();
+            vm.GeneratorIncludeLowercase = false;
+            vm.GeneratorIncludeUppercase = false;
+            vm.GeneratorIncludeDigits = false;
+            vm.GeneratorIncludeSpecial = false;
+            vm.GeneratorCustomCharacters = "#";
+            vm.GeneratorLength = 8;
+            vm.ResetGeneratorSettingsCommand.Execute(null);
+
+            Assert.True(vm.GeneratorIncludeLowercase);
+            Assert.True(vm.GeneratorIncludeUppercase);
+            Assert.True(vm.GeneratorIncludeDigits);
+            Assert.True(vm.GeneratorIncludeSpecial);
+            Assert.Equal("", vm.GeneratorCustomCharacters);
+            Assert.Equal(20, vm.GeneratorLength);
+            vm.ConfirmGeneratorSettingsCommand.Execute(null);
+            Assert.False(vm.GeneratorSettingsOpen);
+            Assert.Equal(20, vm.NewPassword.Length);
+            Assert.Contains(vm.NewPassword, char.IsAsciiLetterLower);
+            Assert.Contains(vm.NewPassword, char.IsAsciiLetterUpper);
+            Assert.Contains(vm.NewPassword, char.IsAsciiDigit);
+            Assert.Contains(vm.NewPassword, character => "!@#$%^&*()-_=+[]{};:,.?/\\|~".Contains(character));
+
+            await vm.AddCommand.ExecuteAsync(null);
+            Assert.Null(Assert.Single(vault.Entries()).GeneratorSettings);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
     public async Task FailedReorderRestoresUiAndVaultAndUnchangedOrderDoesNotWrite()
     {
         var directory = Path.Combine(Path.GetTempPath(), "passmgr-reorder-failure-" + Guid.NewGuid());

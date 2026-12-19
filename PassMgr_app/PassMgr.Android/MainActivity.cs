@@ -20,6 +20,7 @@ public class MainActivity : AvaloniaMainActivity
 {
     private BleService? _ble;
     private BiometricUnlock? _biometric;
+    private ScreenCaptureProtection? _screenCaptureProtection;
     private bool _permissionRequestPending;
     private bool _permissionRequestAttempted;
     private bool _resumed;
@@ -32,6 +33,10 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+        _screenCaptureProtection = App.ScreenCaptureProtection as ScreenCaptureProtection
+            ?? new ScreenCaptureProtection(ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));
+        _screenCaptureProtection.AttachWindow(Window ?? throw new InvalidOperationException("Okno aplikacji jest niedostępne."));
+        App.ScreenCaptureProtection = _screenCaptureProtection;
         _ble = new BleService(this);
         _bleCoordinator = new BleResumeCoordinator(
             reason => _ble?.Start(reason), reason => _ble?.Stop(reason));
@@ -58,6 +63,7 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnResume()
     {
         base.OnResume();
+        _screenCaptureProtection?.Apply();
         _resumed = true;
         var expired = _backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime());
         CancelDisconnectTimer();
@@ -194,6 +200,7 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnDestroy()
     {
         _destroyed = true;
+        _screenCaptureProtection?.DetachWindow(Window);
         App.CancelPinnedSchemeDrag();
         if (App.PinnedSchemeDragHaptic == SchemeDragHaptic) App.PinnedSchemeDragHaptic = null;
         DisconnectImmediately("activity destroyed");

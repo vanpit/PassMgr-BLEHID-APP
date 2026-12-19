@@ -27,18 +27,47 @@ public partial class MainView : UserControl
     private QuickActionViewModel? _pressedQuickAction;
     private Control? _focusedQuickActionEditorInput;
     private bool _longPressTriggered;
+    private CancellationTokenSource? _generatePasswordHold;
+    private Button? _pressedGenerateButton;
+    private IPointer? _generatePointer;
+    private bool _generatePressCancelled;
+    private bool _generateLongPressTriggered;
 
     public MainView()
     {
         InitializeComponent();
+        var generateButton = this.FindControl<Button>("GeneratePasswordButton")!;
+        generateButton.AddHandler(PointerPressedEvent, GeneratePasswordPressed, RoutingStrategies.Tunnel, true);
+        generateButton.AddHandler(PointerMovedEvent, GeneratePasswordMoved, RoutingStrategies.Tunnel, true);
+        generateButton.AddHandler(PointerReleasedEvent, GeneratePasswordReleased, RoutingStrategies.Tunnel, true);
+        generateButton.AddHandler(PointerCaptureLostEvent, GeneratePasswordCaptureLost,
+            RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
         Loaded += MainViewLoaded;
-        App.CloseTextDrawer = () => DataContext is MainViewModel vm && vm.CloseTextDrawer();
+        Unloaded += MainViewUnloaded;
+        App.CloseTextDrawer = () =>
+        {
+            if (DataContext is not MainViewModel vm) return false;
+            if (vm.GeneratorSettingsOpen)
+            {
+                vm.CancelGeneratorSettingsCommand.Execute(null);
+                return true;
+            }
+            return vm.CloseTextDrawer();
+        };
         App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
     }
 
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) await vm.StartBiometricUnlockAsync();
+    }
+
+    private void MainViewUnloaded(object? sender, RoutedEventArgs e)
+    {
+        _pressedGenerateButton?.Classes.Remove("generator-pressed");
+        _pressedGenerateButton = null;
+        _generatePointer = null;
+        CancelGeneratePasswordHold();
     }
 
     private void EntryFormVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -198,6 +227,86 @@ public partial class MainView : UserControl
     {
         if (ReferenceEquals(sender, _focusedQuickActionEditorInput))
             _focusedQuickActionEditorInput = null;
+    }
+
+    private async void GeneratePasswordPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not MainViewModel vm || vm.Busy ||
+            !vm.Adding || vm.GeneratorSettingsOpen || _generatePointer is not null ||
+            !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        CancelGeneratePasswordHold();
+        _generatePasswordHold = new CancellationTokenSource();
+        _pressedGenerateButton = button;
+        _generatePointer = e.Pointer;
+        _generateLongPressTriggered = false;
+        _generatePressCancelled = false;
+        e.Pointer.Capture(button);
+        button.Classes.Add("generator-pressed");
+        var token = _generatePasswordHold.Token;
+        try
+        {
+            await Task.Delay(600, token);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_pressedGenerateButton != button || _generatePressCancelled || token.IsCancellationRequested)
+                    return;
+                _generateLongPressTriggered = true;
+                button.Classes.Remove("generator-pressed");
+                vm.OpenGeneratorSettings();
+            });
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void GeneratePasswordMoved(object? sender, PointerEventArgs e)
+    {
+        if (_pressedGenerateButton is not { } button || !ReferenceEquals(sender, button) ||
+            e.Pointer != _generatePointer) return;
+        var position = e.GetPosition(button);
+        if (position.X >= 0 && position.Y >= 0 &&
+            position.X <= button.Bounds.Width && position.Y <= button.Bounds.Height) return;
+        _generatePressCancelled = true;
+        button.Classes.Remove("generator-pressed");
+        CancelGeneratePasswordHold();
+    }
+
+    private void GeneratePasswordReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not Button button || !ReferenceEquals(_pressedGenerateButton, button) ||
+            e.Pointer != _generatePointer || DataContext is not MainViewModel vm) return;
+        e.Handled = true;
+        var shouldGenerate = !_generatePressCancelled && !_generateLongPressTriggered &&
+            button.IsEffectivelyEnabled && button.IsEffectivelyVisible &&
+            new Rect(button.Bounds.Size).Contains(e.GetPosition(button));
+        button.Classes.Remove("generator-pressed");
+        _pressedGenerateButton = null;
+        _generatePointer = null;
+        CancelGeneratePasswordHold();
+        e.Pointer.Capture(null);
+        if (shouldGenerate) vm.GenerateCommand.Execute(null);
+    }
+
+    private void GeneratePasswordCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (e.Pointer != _generatePointer) return;
+        _generatePressCancelled = true;
+        _pressedGenerateButton?.Classes.Remove("generator-pressed");
+        _pressedGenerateButton = null;
+        _generatePointer = null;
+        CancelGeneratePasswordHold();
+    }
+
+    private void GeneratePasswordClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.GenerateCommand.Execute(null);
+    }
+
+    private void CancelGeneratePasswordHold()
+    {
+        _generatePasswordHold?.Cancel();
+        _generatePasswordHold?.Dispose();
+        _generatePasswordHold = null;
     }
 
     private void AddQuickActionClicked(object? sender, RoutedEventArgs e)

@@ -18,7 +18,9 @@ public class BiometricUnlockTests
             vault.Create("correct master");
             vault.Lock();
             var vaultStates = new List<bool>();
-            var vm = new MainViewModel(vault, null, null, vaultStates.Add) { MasterPassword = password };
+            var protection = new FakeScreenCaptureProtection();
+            protection.SetEnabled(false);
+            var vm = new MainViewModel(vault, null, null, vaultStates.Add, protection) { MasterPassword = password };
             var transitions = new List<bool>();
             vm.PropertyChanged += (_, e) =>
             {
@@ -29,6 +31,8 @@ public class BiometricUnlockTests
 
             Assert.Equal(new[] { true, false }, transitions);
             Assert.Equal(succeeds, vm.Unlocked);
+            Assert.Equal(succeeds, vm.BlockScreenCaptures);
+            Assert.Equal(succeeds, protection.IsEnabled);
             Assert.False(vm.Unlocking);
             Assert.False(vm.Busy);
             Assert.Equal(succeeds ? new[] { true } : Array.Empty<bool>(), vaultStates);
@@ -53,7 +57,9 @@ public class BiometricUnlockTests
             var biometric = new FakeBiometric { Authentication = authentication };
             await biometric.EnableAsync("correct master");
             var vaultStates = new List<bool>();
-            var vm = new MainViewModel(vault, null, biometric, vaultStates.Add);
+            var protection = new FakeScreenCaptureProtection();
+            protection.SetEnabled(false);
+            var vm = new MainViewModel(vault, null, biometric, vaultStates.Add, protection);
             var transitions = new List<bool>();
             vm.PropertyChanged += (_, e) =>
             {
@@ -68,6 +74,8 @@ public class BiometricUnlockTests
 
             Assert.Equal(new[] { true, false }, transitions);
             Assert.Equal(succeeds, vm.Unlocked);
+            Assert.Equal(succeeds, vm.BlockScreenCaptures);
+            Assert.Equal(succeeds, protection.IsEnabled);
             Assert.False(vm.Unlocking);
             Assert.False(vm.Busy);
             Assert.Equal(succeeds ? new[] { true } : Array.Empty<bool>(), vaultStates);

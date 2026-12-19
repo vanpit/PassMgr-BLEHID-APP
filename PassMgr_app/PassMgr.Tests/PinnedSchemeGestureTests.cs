@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -12,10 +13,17 @@ using PassMgr.Views;
 
 namespace PassMgr.Tests;
 
+public sealed class HeadlessGestureApp : App
+{
+#if DEBUG
+    protected override bool EnableDeveloperTools => false;
+#endif
+}
+
 public static class GestureTestApp
 {
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions
+        AppBuilder.Configure<HeadlessGestureApp>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions
         {
             UseHeadlessDrawing = false
         });
@@ -30,6 +38,359 @@ public class PinnedSchemeGestureTests : IDisposable
     private readonly HeadlessUnitTestSession _session = HeadlessUnitTestSession.StartNew(typeof(GestureTestApp));
 
     public void Dispose() => _session.Dispose();
+
+    [Fact]
+    public Task QuickActionCancelUsesDrawerStopColors() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Vm.Busy = true;
+        fixture.Vm.QuickActionExecuting = true;
+        var buttons = fixture.Window.GetVisualDescendants().OfType<Button>().ToArray();
+        var cancel = buttons.Single(b => Equals(b.Content, "Anuluj szybką akcję"));
+        var stop = buttons.Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Zatrzymaj wysyłanie");
+        stop.IsVisible = true;
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        Assert.True(cancel.IsEffectivelyVisible);
+        Assert.Equal(61.5, cancel.Bounds.Height);
+        var text = cancel.GetVisualDescendants().OfType<TextBlock>().Single();
+        var center = text.TranslatePoint(new Point(text.Bounds.Width / 2, text.Bounds.Height / 2), cancel)!.Value;
+        Assert.InRange(center.X - cancel.Bounds.Width / 2, -1, 1);
+        Assert.InRange(center.Y - cancel.Bounds.Height / 2, -1, 1);
+        var cancelPresenter = cancel.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.Name == "PART_ContentPresenter");
+        var stopPresenter = stop.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.Name == "PART_ContentPresenter");
+        var stopIcon = stop.GetVisualDescendants().OfType<Border>().Single();
+        Assert.Equal(stopPresenter.Background?.ToString(), cancelPresenter.Background?.ToString());
+        Assert.Equal(stopPresenter.BorderBrush?.ToString(), cancelPresenter.BorderBrush?.ToString());
+        Assert.Equal(stopIcon.Background?.ToString(), cancelPresenter.Foreground?.ToString());
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task UnlockButtonsAreFiftyPercentTallerAndLabelsAreCentered() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Vm.LockCommand.Execute(null);
+        var buttons = fixture.Window.GetVisualDescendants().OfType<Button>().Where(b =>
+            Equals(b.Content, "Odblokuj") || Equals(b.Content, "Odblokuj odciskiem / biometrią")).ToArray();
+        foreach (var button in buttons) button.IsVisible = true;
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        Assert.Equal(2, buttons.Length);
+        foreach (var button in buttons)
+        {
+            Assert.Equal(61.5, button.Bounds.Height);
+            var text = button.GetVisualDescendants().OfType<TextBlock>().Single();
+            var center = text.TranslatePoint(new Point(text.Bounds.Width / 2, text.Bounds.Height / 2), button)!.Value;
+            Assert.InRange(center.X - button.Bounds.Width / 2, -1, 1);
+            Assert.InRange(center.Y - button.Bounds.Height / 2, -1, 1);
+        }
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task MasterPasswordFieldsMatchSearchHeightAndCenterTheirContent() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        var search = fixture.Window.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => t.PlaceholderText == "Szukaj loginu...");
+        var searchHeight = search.Bounds.Height;
+        fixture.Vm.LockCommand.Execute(null);
+        fixture.Vm.Creating = true;
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        var fields = fixture.Window.GetVisualDescendants().OfType<TextBox>()
+            .Where(t => t.PlaceholderText is "Hasło główne" or "Powtórz hasło główne").ToArray();
+        Assert.Equal(2, fields.Length);
+        foreach (var field in fields)
+        {
+            Assert.True(field.IsEffectivelyVisible);
+            Assert.Equal(searchHeight, field.Bounds.Height);
+            var placeholder = field.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "PART_Placeholder");
+            var presenter = field.GetVisualDescendants().OfType<TextPresenter>().Single();
+            Assert.True(placeholder.IsEffectivelyVisible);
+            var placeholderCenter = placeholder.TranslatePoint(new Point(0, placeholder.Bounds.Height / 2), field)!.Value.Y;
+            Assert.InRange(placeholderCenter - field.Bounds.Height / 2, -1, 1);
+            field.Text = "sample";
+            fixture.Window.UpdateLayout();
+            using (fixture.Window.CaptureRenderedFrame()) { }
+            var textCenter = presenter.TranslatePoint(new Point(0, presenter.Bounds.Height / 2), field)!.Value.Y;
+            Assert.InRange(textCenter - field.Bounds.Height / 2, -1, 1);
+        }
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(320)]
+    [InlineData(440)]
+    public Task ScreenCaptureToggleInDeviceManagerAppliesImmediately(int width) => _session.Dispatch(async () =>
+    {
+        var protection = new FakeScreenCaptureProtection();
+        using var fixture = await Fixture.CreateAsync(true, screenCaptureProtection: protection);
+        fixture.Window.Width = width;
+        fixture.Vm.OpenDeviceManagerCommand.Execute(null);
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        var toggle = fixture.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => Avalonia.Automation.AutomationProperties.GetName(t) == "Blokuj zrzuty ekranu");
+        var automatic = fixture.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => Avalonia.Automation.AutomationProperties.GetName(t) == "Automatyczny wybór dongla");
+        Assert.Contains(fixture.Window.GetVisualDescendants().OfType<TextBlock>(),
+            t => t.IsEffectivelyVisible && t.Text == "Automatyczny wybór dongla");
+        var toggleBorder = toggle.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OuterBorder");
+        var automaticBorder = automatic.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OuterBorder");
+        var toggleRight = toggleBorder.TranslatePoint(new Point(toggleBorder.Bounds.Width, 0), fixture.Window)!.Value.X;
+        var automaticRight = automaticBorder.TranslatePoint(new Point(automaticBorder.Bounds.Width, 0), fixture.Window)!.Value.X;
+        var row = toggle.GetVisualAncestors().OfType<Grid>().First();
+        var rowRight = row.TranslatePoint(new Point(row.Bounds.Width, 0), fixture.Window)!.Value.X;
+        Assert.InRange(toggleRight - automaticRight, -1, 1);
+        Assert.InRange(rowRight - toggleRight, 0, 16);
+        Assert.True(toggle.TranslatePoint(new Point(), fixture.Window)!.Value.Y <
+                    automatic.TranslatePoint(new Point(), fixture.Window)!.Value.Y);
+        Assert.True(toggle.IsEffectivelyVisible);
+        Assert.True(toggle.IsChecked);
+        var point = toggle.TranslatePoint(new Point(20, toggle.Bounds.Height / 2), fixture.Window)!.Value;
+        var hit = fixture.Window.InputHitTest(point) as Visual;
+        Assert.True(hit?.GetSelfAndVisualAncestors().Contains(toggle) == true,
+            $"Toggle {toggle.Bounds}, point {point}, hit " +
+            string.Join(" > ", hit?.GetSelfAndVisualAncestors().OfType<Control>()
+                .Select(c => $"{c.GetType().Name}#{c.Name}({c.Bounds})") ?? Array.Empty<string>()));
+        using (var touch = fixture.Window.TouchBegin(point))
+            fixture.Window.TouchEnd(touch, point);
+        Assert.False(fixture.Vm.BlockScreenCaptures);
+        Assert.False(protection.IsEnabled);
+        using (var touch = fixture.Window.TouchBegin(point))
+            fixture.Window.TouchEnd(touch, point);
+        Assert.True(fixture.Vm.BlockScreenCaptures);
+        Assert.True(protection.IsEnabled);
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task GeneratorHintIsCenteredBelowButtonInBothForms(bool editing) => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Window.Width = 320;
+        var (button, _) = fixture.OpenGeneratorForm(editing);
+        var hint = fixture.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text == "Przytrzymaj, aby dostosować parametry hasła.");
+        var ascii = fixture.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text?.StartsWith("Login i hasło muszą używać") == true);
+        var buttonOrigin = button.TranslatePoint(new Point(), fixture.Window)!.Value;
+        var hintOrigin = hint.TranslatePoint(new Point(), fixture.Window)!.Value;
+        var asciiOrigin = ascii.TranslatePoint(new Point(), fixture.Window)!.Value;
+        Assert.True(hint.IsEffectivelyVisible);
+        Assert.InRange(hintOrigin.Y - (buttonOrigin.Y + button.Bounds.Height), 4, 6);
+        Assert.InRange((hintOrigin.X + hint.Bounds.Width / 2) - (buttonOrigin.X + button.Bounds.Width / 2), -1, 1);
+        Assert.True(asciiOrigin.Y - (hintOrigin.Y + hint.Bounds.Height) >= 12);
+        Assert.Equal(TextAlignment.Center, hint.TextAlignment);
+        Assert.Equal(TextWrapping.Wrap, hint.TextWrapping);
+        Assert.Equal(ascii.FontSize, hint.FontSize);
+        Assert.Equal(ascii.Foreground?.ToString(), hint.Foreground?.ToString());
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(320)]
+    [InlineData(360)]
+    [InlineData(440)]
+    public Task GeneratorDialogControlsAreCenteredAndCheckboxRowsAreClickable(int width) => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        fixture.Window.Width = width;
+        fixture.OpenGeneratorForm(false);
+        fixture.Vm.OpenGeneratorSettings();
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+        var reset = fixture.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Domyślne"));
+        var buttons = reset.GetVisualAncestors().OfType<Grid>().First().Children.OfType<Button>().ToArray();
+        Assert.Equal(3, buttons.Length);
+        var customField = fixture.Window.GetVisualDescendants().OfType<TextBox>()
+            .Single(t => t.PlaceholderText == "Wpisz własne znaki");
+        var fieldOrigin = customField.TranslatePoint(new Point(), fixture.Window)!.Value.X;
+        var firstOrigin = buttons[0].TranslatePoint(new Point(), fixture.Window)!.Value.X;
+        var lastRight = buttons[2].TranslatePoint(new Point(buttons[2].Bounds.Width, 0), fixture.Window)!.Value.X;
+        Assert.InRange(firstOrigin - fieldOrigin, -1, 1);
+        Assert.InRange(lastRight - (fieldOrigin + customField.Bounds.Width), -1, 1);
+        foreach (var button in buttons)
+        {
+            Assert.InRange(button.Bounds.Width - buttons[0].Bounds.Width, -1, 1);
+            Assert.Equal(buttons[0].Bounds.Height, button.Bounds.Height);
+            Assert.True(button.Bounds.Height >= 48);
+            Assert.Equal(buttons[0].CornerRadius, button.CornerRadius);
+            var text = button.GetVisualDescendants().OfType<TextBlock>().Single();
+            Assert.True(text.TextLayout.Width <= text.Bounds.Width + 0.1);
+            var center = text.TranslatePoint(new Point(text.Bounds.Width / 2, text.Bounds.Height / 2), button)!.Value;
+            Assert.InRange(center.X - button.Bounds.Width / 2, -1, 1);
+            Assert.InRange(center.Y - button.Bounds.Height / 2, -1, 1);
+        }
+        Assert.InRange(buttons[1].Bounds.X - buttons[0].Bounds.Right, 7, 9);
+        Assert.InRange(buttons[2].Bounds.X - buttons[1].Bounds.Right, 7, 9);
+
+        var checkboxes = fixture.Window.GetVisualDescendants().OfType<CheckBox>()
+            .Where(c => c.Classes.Contains("generator-option")).ToArray();
+        Assert.Equal(4, checkboxes.Length);
+        foreach (var checkbox in checkboxes)
+        {
+            var square = checkbox.GetVisualDescendants().OfType<Border>().Single(c => c.Name == "NormalRectangle");
+            var text = checkbox.GetVisualDescendants().OfType<TextBlock>().Single();
+            var squareCenter = square.TranslatePoint(new Point(0, square.Bounds.Height / 2), checkbox)!.Value.Y;
+            var textCenter = text.TranslatePoint(new Point(0, text.Bounds.Height / 2), checkbox)!.Value.Y;
+            Assert.InRange(squareCenter - textCenter, -1, 1);
+            Assert.True(checkbox.Bounds.Height >= 48);
+
+            var point = checkbox.TranslatePoint(new Point(checkbox.Bounds.Width - 2, 2), fixture.Window)!.Value;
+            var hit = fixture.Window.InputHitTest(point) as Visual;
+            Assert.Contains(checkbox, hit!.GetSelfAndVisualAncestors());
+            var wasChecked = checkbox.IsChecked;
+            using (var touch = fixture.Window.TouchBegin(point))
+                fixture.Window.TouchEnd(touch, point);
+            Assert.NotEqual(wasChecked, checkbox.IsChecked);
+        }
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task GeneratorButtonHandlesShortAndLongTouchesInEntryForms(bool editing) => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        var (button, point) = fixture.OpenGeneratorForm(editing);
+
+        Assert.True(button.Focus());
+        fixture.Window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+        var keyboardPressedStyle = GeneratorButtonStyle(button);
+        fixture.Window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+        Assert.NotEqual(keyboardPressedStyle, GeneratorButtonStyle(button));
+        fixture.Vm.NewPassword = "before-short-touch";
+        var changes = 0;
+        fixture.Vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.NewPassword)) changes++;
+        };
+        using (var touch = fixture.Window.TouchBegin(point))
+        {
+            Assert.Contains("generator-pressed", button.Classes);
+            Assert.Equal(keyboardPressedStyle, GeneratorButtonStyle(button));
+            fixture.Window.TouchEnd(touch, point);
+        }
+        Assert.DoesNotContain("generator-pressed", button.Classes);
+        Assert.Equal(20, fixture.Vm.NewPassword.Length);
+        Assert.Equal(1, changes);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+
+        fixture.Vm.NewPassword = "before-long-touch";
+        changes = 0;
+        using (var touch = fixture.Window.TouchBegin(point))
+        {
+            Assert.Equal(keyboardPressedStyle, GeneratorButtonStyle(button));
+            await Task.Delay(200);
+            Assert.Contains("generator-pressed", button.Classes);
+            Assert.Equal(keyboardPressedStyle, GeneratorButtonStyle(button));
+            await Task.Delay(550);
+            Assert.True(fixture.Vm.GeneratorSettingsOpen);
+            Assert.DoesNotContain("generator-pressed", button.Classes);
+            Assert.Equal("before-long-touch", fixture.Vm.NewPassword);
+            Assert.Equal(0, changes);
+            fixture.Window.TouchEnd(touch, point);
+        }
+        Assert.True(fixture.Vm.GeneratorSettingsOpen);
+        Assert.Equal("before-long-touch", fixture.Vm.NewPassword);
+        fixture.Vm.CancelGeneratorSettingsCommand.Execute(null);
+        fixture.Window.UpdateLayout();
+        using (fixture.Window.CaptureRenderedFrame()) { }
+
+        Assert.True(button.IsEffectivelyEnabled);
+        using (var touch = fixture.Window.TouchBegin(point))
+            fixture.Window.TouchEnd(touch, point);
+        Assert.Equal(20, fixture.Vm.NewPassword.Length);
+        Assert.Equal(1, changes);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+
+        fixture.Vm.OpenGeneratorSettings();
+        fixture.Vm.GeneratorLength = 32;
+        fixture.Vm.ConfirmGeneratorSettingsCommand.Execute(null);
+        Assert.Equal("Generuj hasło — 32 znaki", button.Content);
+        Assert.Equal(32, fixture.Vm.NewPassword.Length);
+        using (var touch = fixture.Window.TouchBegin(point))
+            fixture.Window.TouchEnd(touch, point);
+        Assert.Equal(32, fixture.Vm.NewPassword.Length);
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task GeneratorButtonCancelsTouchWhenPointerLeavesOrCaptureIsLost(bool editing) => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        var (button, point) = fixture.OpenGeneratorForm(editing);
+        fixture.Vm.NewPassword = "unchanged-password";
+        using (var touch = fixture.Window.TouchBegin(point))
+        {
+            Assert.Contains("generator-pressed", button.Classes);
+            var outside = point + new Vector(0, button.Bounds.Height + 20);
+            fixture.Window.TouchMove(touch, outside);
+            Assert.DoesNotContain("generator-pressed", button.Classes);
+            fixture.Window.TouchMove(touch, point);
+            Assert.DoesNotContain("generator-pressed", button.Classes);
+            await Task.Delay(750);
+            fixture.Window.TouchEnd(touch, point);
+        }
+        Assert.Equal("unchanged-password", fixture.Vm.NewPassword);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+
+        IPointer? pointer = null;
+        EventHandler<PointerPressedEventArgs> capturePointer = (_, e) => pointer = e.Pointer;
+        fixture.Window.AddHandler(InputElement.PointerPressedEvent, capturePointer, RoutingStrategies.Tunnel, true);
+        using (var touch = fixture.Window.TouchBegin(point))
+        {
+            Assert.Contains("generator-pressed", button.Classes);
+            Assert.Same(button, pointer!.Captured);
+            pointer.Capture(fixture.Window);
+            Assert.DoesNotContain("generator-pressed", button.Classes);
+            await Task.Delay(750);
+            fixture.Window.TouchEnd(touch, point);
+        }
+        fixture.Window.RemoveHandler(InputElement.PointerPressedEvent, capturePointer);
+        Assert.Equal("unchanged-password", fixture.Vm.NewPassword);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+
+        using (fixture.Window.TouchBegin(point))
+            Assert.Contains("generator-pressed", button.Classes);
+        Assert.DoesNotContain("generator-pressed", button.Classes);
+        await Task.Delay(750);
+        Assert.Equal("unchanged-password", fixture.Vm.NewPassword);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+
+        using (var touch = fixture.Window.TouchBegin(point))
+            fixture.Window.TouchEnd(touch, point);
+        Assert.Equal(20, fixture.Vm.NewPassword.Length);
+        return true;
+    }, CancellationToken.None);
+
+    private static (string? Background, string? Border, string? Foreground) GeneratorButtonStyle(Button button)
+    {
+        var presenter = button.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.Name == "PART_ContentPresenter");
+        return (presenter.Background?.ToString(), presenter.BorderBrush?.ToString(), presenter.Foreground?.ToString());
+    }
+
+    [Fact]
+    public Task GeneratorButtonSupportsKeyboardActivation() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        var (button, _) = fixture.OpenGeneratorForm(false);
+        fixture.Vm.NewPassword = "before-keyboard";
+        Assert.True(button.Focus());
+        fixture.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        fixture.Window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Assert.Equal(20, fixture.Vm.NewPassword.Length);
+        Assert.False(fixture.Vm.GeneratorSettingsOpen);
+        return true;
+    }, CancellationToken.None);
 
     [Fact]
     public Task ShortTapStillConfirmsButHoldingDoesNotClickOrSend() => _session.Dispatch(async () =>
@@ -204,7 +565,7 @@ public class PinnedSchemeGestureTests : IDisposable
             .Single(p => p.DataContext == Item);
         public byte[] OriginalBytes { get; private set; } = Array.Empty<byte>();
 
-        private Fixture(bool secondEntry)
+        private Fixture(bool secondEntry, IScreenCaptureProtection? screenCaptureProtection)
         {
             Directory.CreateDirectory(_directory);
             Vault = new VaultStore(Path);
@@ -212,12 +573,13 @@ public class PinnedSchemeGestureTests : IDisposable
             Vault.Add("Example", "alice", "secret");
             if (secondEntry) Vault.Add("Other", "bob", "other secret");
             Vault.Lock();
-            Vm = new MainViewModel(Vault, Ble, null) { MasterPassword = "test master password" };
+            Vm = new MainViewModel(Vault, Ble, null, screenCaptureProtection: screenCaptureProtection) { MasterPassword = "test master password" };
         }
 
-        public static async Task<Fixture> CreateAsync(bool connected, bool secondEntry = false)
+        public static async Task<Fixture> CreateAsync(bool connected, bool secondEntry = false,
+            IScreenCaptureProtection? screenCaptureProtection = null)
         {
-            var fixture = new Fixture(secondEntry);
+            var fixture = new Fixture(secondEntry, screenCaptureProtection);
             await fixture.Vm.UnlockCommand.ExecuteAsync(null);
             fixture.Vm.Connected = connected;
             foreach (var item in fixture.Vm.Entries) item.Expanded = true;
@@ -241,6 +603,22 @@ public class PinnedSchemeGestureTests : IDisposable
                 string.Join(" > ", hit?.GetSelfAndVisualAncestors().OfType<Control>()
                     .Select(c => $"{c.GetType().Name}#{c.Name}({c.Bounds},{c.DataContext?.GetType().Name})") ?? Array.Empty<string>()));
             return point;
+        }
+
+        public (Button Button, Point Point) OpenGeneratorForm(bool editing)
+        {
+            if (editing) Item.EditCommand.Execute(null);
+            else Vm.BeginAddCommand.Execute(null);
+            Window.UpdateLayout();
+            using (Window.CaptureRenderedFrame()) { }
+            var button = Window.GetVisualDescendants().OfType<Button>()
+                .Single(control => Equals(control.Content, Vm.GenerateButtonText));
+            Assert.True(button.IsEffectivelyEnabled);
+            Assert.True(button.IsEffectivelyVisible);
+            var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, Window)!.Value;
+            var hit = Window.InputHitTest(point) as Visual;
+            Assert.True(hit?.GetSelfAndVisualAncestors().Contains(button) == true);
+            return (button, point);
         }
 
         public async Task WaitForSaveAsync()

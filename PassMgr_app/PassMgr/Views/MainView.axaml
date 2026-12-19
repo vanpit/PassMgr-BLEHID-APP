@@ -4,6 +4,7 @@
              xmlns:ble="using:PassMgr.Ble"
              xmlns:vault="using:PassMgr.Vault"
              xmlns:views="using:PassMgr.Views"
+             xmlns:textInput="using:Avalonia.Input.TextInput"
              x:Class="PassMgr.Views.MainView"
              x:DataType="vm:MainViewModel"
              Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource PrimaryTextBrush}"
@@ -37,7 +38,7 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
-    <Style Selector="Button.confirm-send">
+    <Style Selector="Button.confirm-send, Button.unlock-action, Button.quick-action-cancel">
       <Setter Property="Height" Value="61.5" />
       <Setter Property="UseLayoutRounding" Value="False" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -53,6 +54,17 @@
       <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.generator-pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ButtonBackgroundPressed}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrushPressed}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="CheckBox.generator-option /template/ Grid#RootGrid > Grid">
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleSwitch.device-setting /template/ Grid">
+      <Setter Property="MinWidth" Value="0" />
     </Style>
     <Style Selector="Button.text-stop /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
@@ -326,11 +338,11 @@
         <StackPanel IsVisible="{Binding Locked}" IsEnabled="{Binding CanInteract}" Spacing="12">
           <TextBlock Text="{Binding UnlockTitle}" FontSize="20" FontWeight="SemiBold" Margin="0,12,0,0" />
           <TextBlock Text="Hasło główne szyfruje lokalną bazę KeePass. Nie można go odzyskać, jeśli je zapomnisz." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" />
-          <TextBox Text="{Binding MasterPassword}" PasswordChar="●" PlaceholderText="Hasło główne" />
-          <TextBox Text="{Binding MasterConfirmation}" PasswordChar="●" PlaceholderText="Powtórz hasło główne" IsVisible="{Binding Creating}" />
+          <TextBox Classes="entry-field" Text="{Binding MasterPassword}" PasswordChar="●" PlaceholderText="Hasło główne" />
+          <TextBox Classes="entry-field" Text="{Binding MasterConfirmation}" PasswordChar="●" PlaceholderText="Powtórz hasło główne" IsVisible="{Binding Creating}" />
           <CheckBox Content="Włącz odblokowanie biometryczne" IsChecked="{Binding EnableBiometrics}" IsVisible="{Binding CanConfigureBiometrics}" />
-          <Button Classes="accent" Content="{Binding UnlockButton}" Command="{Binding UnlockCommand}" HorizontalAlignment="Stretch" />
-          <Button Classes="subtle" Content="Odblokuj odciskiem / biometrią" Command="{Binding UnlockBiometricCommand}" IsVisible="{Binding CanUseBiometrics}" HorizontalAlignment="Stretch" />
+          <Button Classes="accent unlock-action" Content="{Binding UnlockButton}" Command="{Binding UnlockCommand}" HorizontalAlignment="Stretch" />
+          <Button Classes="subtle unlock-action" Content="Odblokuj odciskiem / biometrią" Command="{Binding UnlockBiometricCommand}" IsVisible="{Binding CanUseBiometrics}" HorizontalAlignment="Stretch" />
           <Button Classes="destructive" Content="Wyłącz biometrię" Command="{Binding DisableBiometricsCommand}" IsVisible="{Binding CanUseBiometrics}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </StackPanel>
         <StackPanel IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" Spacing="12">
@@ -500,7 +512,7 @@
                       Data="M 3,5 H 9 L 11,7 H 21 V 19 H 3 Z M 3,10 H 21" />
               </Canvas>
             </Button>
-            <Slider Grid.Column="3" Minimum="5" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
+            <Slider Grid.Column="3" Minimum="10" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
                     Value="{Binding TextDelay, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
                     AutomationProperties.Name="Opóźnienie między klawiszami" VerticalAlignment="Center" />
             <TextBlock Grid.Column="4" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
@@ -686,13 +698,27 @@
                 <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
               </Button>
             </Grid>
+            <StackPanel Spacing="4" IsVisible="{Binding CanConfigureScreenCaptureProtection}">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock Text="Blokuj zrzuty ekranu" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <ToggleSwitch Grid.Column="1" Classes="device-setting" HorizontalAlignment="Right"
+                              IsChecked="{Binding BlockScreenCaptures, Mode=TwoWay}"
+                              IsEnabled="{Binding CanInteract}" OnContent="" OffContent=""
+                              AutomationProperties.Name="Blokuj zrzuty ekranu" />
+              </Grid>
+              <TextBlock Text="Chroni zawartość aplikacji przed zrzutami i nagrywaniem ekranu."
+                         Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding ScreenCaptureSettingsError}" Foreground="{DynamicResource ErrorBrush}"
+                         IsVisible="{Binding ScreenCaptureSettingsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         FontSize="12" TextWrapping="Wrap" />
+            </StackPanel>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBlock Text="{Binding DeviceManagerModeText}" Foreground="{DynamicResource SecondaryTextBrush}"
-                         FontSize="13" VerticalAlignment="Center" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutomaticSelection}"
-                            IsEnabled="{Binding CanChangeSelectionMode}"
+                         FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <ToggleSwitch Grid.Column="1" Classes="device-setting" HorizontalAlignment="Right"
+                            IsChecked="{Binding AutomaticSelection}" IsEnabled="{Binding CanChangeSelectionMode}"
                             OnContent="" OffContent=""
-                            AutomationProperties.Name="Automatyczny wybór urządzenia HID" />
+                            AutomationProperties.Name="Automatyczny wybór dongla" />
             </Grid>
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" VerticalAlignment="Center">
               <TextBlock Text="Opóźnienie wpisywania" FontSize="13" VerticalAlignment="Center" />
@@ -1030,7 +1056,8 @@
                      Classes.success="{Binding ResultIsSuccess}" Classes.warning="{Binding ResultIsWarning}"
                      Classes.error="{Binding ResultIsError}"
                      IsVisible="{Binding QuickActionExecuting}" />
-          <Button Content="Anuluj szybką akcję" Click="CancelQuickActionClicked"
+          <Button Classes="text-stop quick-action-cancel" Content="Anuluj szybką akcję" Click="CancelQuickActionClicked"
+                  Background="{DynamicResource ErrorBrush}" Foreground="#291018"
                   IsVisible="{Binding QuickActionExecuting}" HorizontalAlignment="Stretch" />
         </StackPanel>
       </Border>
@@ -1045,7 +1072,13 @@
             <TextBox Classes="entry-field" Text="{Binding NewUsername}" PlaceholderText="Login (ASCII)" />
             <TextBox Classes="entry-field" Text="{Binding NewPassword}" PasswordChar="{Binding PasswordMask}" PlaceholderText="Hasło (ASCII)" />
             <CheckBox Content="Pokaż hasło" IsChecked="{Binding ShowPassword}" />
-            <Button Classes="subtle" Content="{Binding GenerateButtonText}" Command="{Binding GenerateCommand}" HorizontalAlignment="Stretch" />
+            <StackPanel Spacing="4">
+              <Button x:Name="GeneratePasswordButton" Classes="subtle" Content="{Binding GenerateButtonText}" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      Click="GeneratePasswordClicked" />
+              <TextBlock Text="Przytrzymaj, aby dostosować parametry hasła." TextAlignment="Center" TextWrapping="Wrap"
+                         Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+            </StackPanel>
             <TextBlock IsVisible="{Binding Editing}" Text="Zmiana hasła w aplikacji nie zmienia go w serwisie. Po wygenerowaniu i zapisaniu nowe hasło ustaw także w serwisie." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryBrush}" FontSize="12" />
             <TextBlock Text="Login i hasło muszą używać drukowalnych znaków ASCII. Dongiel używa układu klawiatury US." TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
             <Expander x:Name="EntrySchemesExpander" IsExpanded="False" HorizontalAlignment="Stretch"
@@ -1219,6 +1252,55 @@
           </Path>
           <TextBlock Text="{Binding UnlockProgressText}" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" />
         </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding GeneratorSettingsOpen}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="520" MaxHeight="760" VerticalAlignment="Center">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
+          <TextBlock Text="Generator hasła" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="8">
+              <CheckBox Classes="generator-option" Content="Małe litery (a–z)" IsChecked="{Binding GeneratorIncludeLowercase, Mode=TwoWay}"
+                        MinHeight="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Center" />
+              <CheckBox Classes="generator-option" Content="Duże litery (A–Z)" IsChecked="{Binding GeneratorIncludeUppercase, Mode=TwoWay}"
+                        MinHeight="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Center" />
+              <CheckBox Classes="generator-option" Content="Cyfry (0–9)" IsChecked="{Binding GeneratorIncludeDigits, Mode=TwoWay}"
+                        MinHeight="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Center" />
+              <CheckBox Classes="generator-option" Content="Znaki specjalne" IsChecked="{Binding GeneratorIncludeSpecial, Mode=TwoWay}"
+                        MinHeight="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Center" />
+              <TextBlock Text="Własne znaki" FontWeight="SemiBold" Margin="0,4,0,0" />
+              <TextBox Classes="entry-field" Text="{Binding GeneratorCustomCharacters, Mode=TwoWay}"
+                       PlaceholderText="Wpisz własne znaki"
+                       textInput:TextInputOptions.AutoCapitalization="False"
+                       textInput:TextInputOptions.ShowSuggestions="False" />
+              <TextBlock Text="Wpisz znaki bez separatorów." Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+              <TextBlock Text="{Binding GeneratorSettingsError}" IsVisible="{Binding GeneratorSettingsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         TextWrapping="Wrap" Foreground="{DynamicResource ErrorBrush}" FontSize="12" />
+              <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center" Margin="0,6,0,0">
+                <TextBlock Text="Długość hasła" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding GeneratorLength, StringFormat='{}{0:0}'}"
+                           FontSize="18" FontWeight="Bold" Foreground="{DynamicResource PrimaryBrush}"
+                           VerticalAlignment="Center" />
+              </Grid>
+              <Slider Minimum="8" Maximum="64" TickFrequency="1" IsSnapToTickEnabled="True"
+                      Value="{Binding GeneratorLength, Mode=TwoWay}" MinHeight="48" />
+            </StackPanel>
+          </ScrollViewer>
+          <Grid Grid.Row="2" ColumnDefinitions="*,*,*" ColumnSpacing="8">
+            <Button Content="Domyślne" Command="{Binding ResetGeneratorSettingsCommand}"
+                    MinHeight="48" Padding="2,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+            <Button Grid.Column="1" Content="Anuluj" Command="{Binding CancelGeneratorSettingsCommand}"
+                    MinHeight="48" Padding="2,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+            <Button Grid.Column="2" Classes="accent" Content="Generuj"
+                    Command="{Binding ConfirmGeneratorSettingsCommand}" IsEnabled="{Binding CanGenerateConfiguredPassword}"
+                    MinHeight="48" Padding="2,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+          </Grid>
+        </Grid>
       </Border>
     </Grid>
   </Grid>

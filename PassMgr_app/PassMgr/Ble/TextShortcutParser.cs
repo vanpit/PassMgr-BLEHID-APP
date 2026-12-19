@@ -25,7 +25,7 @@ public static class TextShortcutParser
         {
             if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
             var c = text[i];
-            if (c is >= ' ' and <= '~' or '\r' or '\n' or '\t') continue;
+            if (HidCharacterRules.IsPrintableAscii(c) || c is '\r' or '\n' or '\t') continue;
             var length = char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
             var code = length == 2 ? char.ConvertToUtf32(c, text[i + 1]) : c;
             var display = char.IsControl(c) || char.IsSurrogate(c) && length == 1

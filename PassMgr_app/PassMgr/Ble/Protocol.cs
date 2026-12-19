@@ -59,9 +59,9 @@ public static class Protocol
     public static byte[] TypeCommand(uint id, string username, string password, int mtu, bool passwordOnly = false)
     {
         if (id == 0) throw new ArgumentOutOfRangeException(nameof(id));
-        if (!passwordOnly && (username.Length > 96 || username.Any(c => c < 0x20 || c > 0x7e)))
+        if (!passwordOnly && (username.Length > 96 || username.Any(c => !HidCharacterRules.IsPrintableAscii(c))))
             throw new ArgumentException("Użytkownik musi zawierać maksymalnie 96 znaków ASCII (spacje i znaki drukowalne).");
-        if (password.Length > 256 || password.Any(c => c < 0x20 || c > 0x7e))
+        if (password.Length > 256 || password.Any(c => !HidCharacterRules.IsPrintableAscii(c)))
             throw new ArgumentException("Hasło musi zawierać maksymalnie 256 znaków ASCII (spacje i znaki drukowalne).");
 
         var bytes = passwordOnly
@@ -122,7 +122,7 @@ public static class Protocol
                     sequence.Add(new { delay = step.DelayMs });
                     break;
                 case QuickActionStepType.Text:
-                    if (step.Text.Length > QuickActionRules.MaximumTextBytes || step.Text.Any(c => c < 0x20 || c > 0x7e))
+                    if (step.Text.Length > QuickActionRules.MaximumTextBytes || step.Text.Any(c => !HidCharacterRules.IsPrintableAscii(c)))
                         throw new ArgumentException("Tekst musi zawierać maksymalnie 256 drukowalnych znaków ASCII.");
                     if (protocolExtensionMinor < 2)
                     {

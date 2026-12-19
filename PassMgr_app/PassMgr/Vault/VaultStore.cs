@@ -15,7 +15,7 @@ using PassMgr.Ble;
 namespace PassMgr.Vault;
 
 public sealed record VaultEntry(PwUuid Id, string Title, string Username, bool HasPreviousPassword,
-    IReadOnlyList<Guid>? InputSchemeIds);
+    IReadOnlyList<Guid>? InputSchemeIds, PasswordGeneratorSettings? GeneratorSettings = null);
 public sealed record SavedTextContent(string Name, string Content)
 {
     [JsonIgnore]
@@ -32,6 +32,7 @@ public sealed class VaultStore : IDisposable
     private const string SavedTextContentDataField = "PassMgr.SavedTextContent";
     private const string InputSchemeDataField = "PassMgr.InputScheme";
     private const string EntryInputSchemeIdsField = "PassMgr.InputSchemeIds";
+    private const string PasswordGeneratorSettingsField = "PassMgr.PasswordGeneratorSettings";
     private const string ImportedFactorySchemeIdsField = "PassMgr.ImportedFactorySchemeIds";
     private const string DefaultEntrySchemeIdsField = "PassMgr.DefaultEntrySchemeIds";
     private const string QuickActionEntryType = "QuickAction";
@@ -95,7 +96,7 @@ public sealed class VaultStore : IDisposable
         .Where(e => !IsQuickActionEntry(e) && !IsSavedTextContentEntry(e) && !IsInputSchemeEntry(e))
         .Select(e => new VaultEntry(e.Uuid, e.Strings.ReadSafe(PwDefs.TitleField),
             e.Strings.ReadSafe(PwDefs.UserNameField), e.Strings.Get(PreviousPasswordField)?.Length > 0,
-            ReadEntryInputSchemeIds(e)))
+            ReadEntryInputSchemeIds(e), ReadPasswordGeneratorSettings(e)))
         .OrderBy(e => e.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
 
     public IReadOnlyList<QuickAction> QuickActions()
@@ -224,13 +225,18 @@ public sealed class VaultStore : IDisposable
     }
 
     public void Add(string title, string username, string password)
-        => Add(title, username, password, DefaultEntrySchemeIds());
+        => Add(title, username, password, DefaultEntrySchemeIds(), null);
 
     public void Add(string title, string username, string password, IReadOnlyList<Guid> inputSchemeIds)
+        => Add(title, username, password, inputSchemeIds, null);
+
+    public void Add(string title, string username, string password, IReadOnlyList<Guid> inputSchemeIds,
+        PasswordGeneratorSettings? generatorSettings)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Podaj nazwę wpisu.");
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("Podaj hasło.");
         var ids = NormalizeEntryInputSchemeIds(inputSchemeIds);
+        ValidateGeneratorSettings(generatorSettings);
         var db = Database;
         var entry = new PwEntry(true, true);
         entry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, title.Trim()));
@@ -238,6 +244,7 @@ public sealed class VaultStore : IDisposable
         entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, password));
         entry.Strings.Set(EntryInputSchemeIdsField,
             new ProtectedString(true, JsonSerializer.Serialize(ids)));
+        WritePasswordGeneratorSettings(entry, generatorSettings);
         db.RootGroup.AddEntry(entry, true);
         try { Save(db, true); }
         catch { db.RootGroup.Entries.Remove(entry); throw; }
@@ -245,14 +252,21 @@ public sealed class VaultStore : IDisposable
 
     public void Update(PwUuid id, string title, string username, string password, bool preservePrevious)
         => Update(id, title, username, password, preservePrevious,
-            ReadEntryInputSchemeIds(Find(id)) ?? DefaultEntrySchemeIds());
+            ReadEntryInputSchemeIds(Find(id)) ?? DefaultEntrySchemeIds(),
+            ReadPasswordGeneratorSettings(Find(id)));
 
     public void Update(PwUuid id, string title, string username, string password, bool preservePrevious,
         IReadOnlyList<Guid> inputSchemeIds)
+        => Update(id, title, username, password, preservePrevious, inputSchemeIds,
+            ReadPasswordGeneratorSettings(Find(id)));
+
+    public void Update(PwUuid id, string title, string username, string password, bool preservePrevious,
+        IReadOnlyList<Guid> inputSchemeIds, PasswordGeneratorSettings? generatorSettings)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Podaj nazwę wpisu.");
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("Podaj hasło.");
         var ids = NormalizeEntryInputSchemeIds(inputSchemeIds);
+        ValidateGeneratorSettings(generatorSettings);
         var db = Database;
         var entry = Find(id);
         var snapshot = entry.CloneDeep();
@@ -265,6 +279,7 @@ public sealed class VaultStore : IDisposable
             entry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, password));
             entry.Strings.Set(EntryInputSchemeIdsField,
                 new ProtectedString(true, JsonSerializer.Serialize(ids)));
+            WritePasswordGeneratorSettings(entry, generatorSettings);
             entry.Touch(true, false);
             Save(db, true);
         }
@@ -479,6 +494,32 @@ public sealed class VaultStore : IDisposable
         var ids = JsonSerializer.Deserialize<IReadOnlyList<Guid>>(value.ReadString())
             ?? throw new InvalidOperationException("Nieprawidłowa lista schematów wpisu.");
         return NormalizeEntryInputSchemeIds(ids);
+    }
+
+    private static PasswordGeneratorSettings? ReadPasswordGeneratorSettings(PwEntry entry)
+    {
+        var value = entry.Strings.Get(PasswordGeneratorSettingsField);
+        if (value is null || value.Length == 0) return null;
+        var settings = JsonSerializer.Deserialize<PasswordGeneratorSettings>(value.ReadString())
+            ?? throw new InvalidOperationException("Konfiguracja generatora hasła we wpisie jest nieprawidłowa.");
+        ValidateGeneratorSettings(settings);
+        return settings.IsDefault ? null : settings;
+    }
+
+    private static void ValidateGeneratorSettings(PasswordGeneratorSettings? settings)
+    {
+        if (settings is null) return;
+        var error = PasswordGenerator.GetValidationError(settings);
+        if (error is not null) throw new ArgumentException(error, nameof(settings));
+    }
+
+    private static void WritePasswordGeneratorSettings(PwEntry entry, PasswordGeneratorSettings? settings)
+    {
+        if (settings is null || settings.IsDefault)
+            entry.Strings.Remove(PasswordGeneratorSettingsField);
+        else
+            entry.Strings.Set(PasswordGeneratorSettingsField,
+                new ProtectedString(true, JsonSerializer.Serialize(settings)));
     }
 
     private static IReadOnlyList<Guid> NormalizeEntryInputSchemeIds(IReadOnlyList<Guid> ids)

@@ -74,7 +74,7 @@ public static class QuickActionRules
                         throw new ArgumentException("Opóźnienie musi wynosić od 1 do 5000 ms.");
                     break;
                 case QuickActionStepType.Text:
-                    if (step.Text.Length > MaximumTextBytes || step.Text.Any(c => c < 0x20 || c > 0x7e))
+                    if (step.Text.Length > MaximumTextBytes || step.Text.Any(c => !HidCharacterRules.IsPrintableAscii(c)))
                         throw new ArgumentException("Tekst musi zawierać maksymalnie 256 drukowalnych znaków ASCII.");
                     break;
                 default:

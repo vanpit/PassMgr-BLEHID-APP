@@ -161,4 +161,55 @@ public class VaultTests
             Assert.All(password, c => Assert.InRange(c, '!', '~'));
         }
     }
+
+    [Fact]
+    public void GeneratorSettingsRoundTripPerEntryAndLegacyEntriesUseDefaults()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "passmgr-generator-settings-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "vault.kdbx");
+            using var vault = new VaultStore(path);
+            vault.Create("test master password");
+            vault.Add("First", "alice", "secret");
+            vault.Add("Second", "bob", "other-secret");
+            var entries = vault.Entries();
+            var first = entries.Single(entry => entry.Title == "First");
+            Assert.Null(first.GeneratorSettings);
+
+            var settings = new PasswordGeneratorSettings
+            {
+                IncludeLowercase = false,
+                IncludeUppercase = false,
+                IncludeDigits = false,
+                IncludeSpecial = false,
+                CustomCharacters = "@#$%",
+                Length = 32
+            };
+            vault.Update(first.Id, first.Title, first.Username, "secret", false,
+                first.InputSchemeIds!, settings);
+
+            vault.Lock();
+            vault.Open("test master password");
+            entries = vault.Entries();
+            Assert.Equal(settings, entries.Single(entry => entry.Title == "First").GeneratorSettings);
+            Assert.Null(entries.Single(entry => entry.Title == "Second").GeneratorSettings);
+
+            var database = new PwDatabase();
+            var key = new CompositeKey();
+            key.AddUserKey(new KcpPassword("test master password"));
+            try
+            {
+                database.Open(IOConnectionInfo.FromPath(path), key, null);
+                var stored = database.RootGroup.GetEntries(true)
+                    .Single(entry => entry.Strings.ReadSafe(PwDefs.TitleField) == "First")
+                    .Strings.Get("PassMgr.PasswordGeneratorSettings");
+                Assert.NotNull(stored);
+                Assert.True(stored!.IsProtected);
+            }
+            finally { database.Close(); }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
 }

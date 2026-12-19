@@ -24,11 +24,16 @@ public partial class App : Application
     }
     public static IBleService? BleService { get; set; }
     public static IBiometricUnlock? BiometricUnlock { get; set; }
+    public static IScreenCaptureProtection? ScreenCaptureProtection { get; set; }
+#if DEBUG
+    protected virtual bool EnableDeveloperTools => true;
+#endif
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
 #if DEBUG
-        this.AttachDeveloperTools();
+        if (EnableDeveloperTools) this.AttachDeveloperTools();
 #endif
     }
 

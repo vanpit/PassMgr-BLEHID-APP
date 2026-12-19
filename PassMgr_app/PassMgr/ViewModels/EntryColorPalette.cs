@@ -1,5 +1,6 @@
 using System.Text;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 
 namespace PassMgr.ViewModels;
 
@@ -33,8 +34,8 @@ internal static class EntryColorPalette
     private static Colors Create(string foreground, string background)
     {
         var color = Color.Parse(foreground);
-        return new Colors(new SolidColorBrush(color), new SolidColorBrush(Color.Parse(background)),
-            new SolidColorBrush(color) { Opacity = 0.4 });
+        return new Colors(new ImmutableSolidColorBrush(color), new ImmutableSolidColorBrush(Color.Parse(background)),
+            new ImmutableSolidColorBrush(color, 0.4));
     }
 
     private static Colors ForKey(string key, bool mixBits)

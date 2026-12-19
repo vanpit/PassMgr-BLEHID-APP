@@ -632,11 +632,18 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         _command = null;
         _ready = false;
         IsConnected = false;
-        _callbacks?.Disconnected.TrySetResult(true);
+        var callbacks = _callbacks;
+        var gatt = _gatt;
+        callbacks?.Disconnected.TrySetResult(true);
         _callbacks = null;
-        _gatt?.Disconnect();
-        _gatt?.Close();
         _gatt = null;
+        if (gatt is not null && callbacks is not null && !callbacks.Connected.Task.IsCompleted)
+            callbacks.ClosePendingConnection(gatt);
+        else if (gatt is not null)
+        {
+            gatt.Disconnect();
+            gatt.Close();
+        }
     }
 
     private async Task RunWorkerAsync(CancellationTokenSource session, int sessionId)
@@ -1857,6 +1864,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private sealed class GattCallbacks : BluetoothGattCallback
     {
         private readonly BleService _owner;
+        private BlePendingConnectionClose? _pendingClose;
+        private readonly TaskCompletionSource<bool> _pendingCloseCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BluetoothGatt? Gatt { get; set; }
         public Exception? DisconnectionError { get; private set; }
         public TaskCompletionSource<bool> Connected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1867,23 +1876,69 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         public TaskCompletionSource<bool> Descriptor { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Write { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public GattCallbacks(BleService owner) => _owner = owner;
+        public void ClosePendingConnection(BluetoothGatt gatt)
+        {
+            // Keep the callback registered until Android resolves a connection canceled mid-flight.
+            _pendingClose = new BlePendingConnectionClose(gatt.Disconnect, gatt.Close);
+            _pendingClose.Start();
+            _ = FinishPendingCloseAsync();
+        }
+
+        private async Task FinishPendingCloseAsync()
+        {
+            try
+            {
+                var timeout = Task.Delay(TimeSpan.FromSeconds(20));
+                if (await Task.WhenAny(_pendingCloseCompleted.Task, timeout) == timeout)
+                {
+                    lock (_owner._sync)
+                    {
+                        if (!_pendingCloseCompleted.Task.IsCompleted)
+                        {
+                            _pendingClose?.OnTimeout();
+                            global::Android.Util.Log.Warn("PassMgr.BLE", "Canceled GATT connection cleanup timed out.");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Error("PassMgr.BLE", $"Canceled GATT connection cleanup failed: {ex.GetType().Name}.");
+            }
+        }
+
         private static void Complete(TaskCompletionSource<bool> task, GattStatus status) {
             if (status == GattStatus.Success) task.TrySetResult(true);
             else task.TrySetException(new InvalidOperationException($"Błąd GATT: {status}."));
         }
         public override void OnConnectionStateChange(BluetoothGatt? gatt, GattStatus status, ProfileState newState)
         {
+            bool pairingInProgress;
             lock (_owner._sync)
             {
+                if (_pendingClose is not null)
+                {
+                    if (Gatt is not null && gatt is not null && !ReferenceEquals(Gatt, gatt)) return;
+                    if (status == GattStatus.Success && newState == ProfileState.Connected)
+                        _pendingClose.OnConnected();
+                    else if (newState == ProfileState.Disconnected || status != GattStatus.Success)
+                    {
+                        _pendingClose.OnDisconnected();
+                        _pendingCloseCompleted.TrySetResult(true);
+                    }
+                    return;
+                }
                 if (!ReferenceEquals(_owner._callbacks, this) ||
                     Gatt is not null && gatt is not null && !ReferenceEquals(Gatt, gatt))
                     return;
-            }
-            global::Android.Util.Log.Info("PassMgr.BLE",
-                $"{DateTimeOffset.UtcNow:O} GATT connection state={newState}, status={status} ({(int)status}).");
-            if (status == GattStatus.Success && newState == ProfileState.Connected) Connected.TrySetResult(true);
-            else if (newState == ProfileState.Disconnected || status != GattStatus.Success)
-            {
+                global::Android.Util.Log.Info("PassMgr.BLE",
+                    $"{DateTimeOffset.UtcNow:O} GATT connection state={newState}, status={status} ({(int)status}).");
+                if (status == GattStatus.Success && newState == ProfileState.Connected)
+                {
+                    Connected.TrySetResult(true);
+                    return;
+                }
+                if (newState != ProfileState.Disconnected && status == GattStatus.Success) return;
                 var error = new InvalidOperationException($"Połączenie BLE przerwane: {(int)status} ({status}).");
                 Connected.TrySetException(error);
                 Services.TrySetException(error);
@@ -1891,23 +1946,18 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 Descriptor.TrySetException(error);
                 Write.TrySetException(error);
                 Rssi.TrySetException(error);
-                bool pairingInProgress;
-                lock (_owner._sync)
-                {
-                    if (!ReferenceEquals(_owner._callbacks, this)) return;
-                    DisconnectionError = error;
-                    if (!_owner._switchRequested && gatt?.Device?.Address is { } address)
-                        _owner.InvalidateAdvertisementLocked(address);
-                    _owner._ready = false;
-                    _owner.IsConnected = false;
-                    _owner.Status = "Ponowne łączenie…";
-                    pairingInProgress = _owner._addingDevice;
-                    _owner._reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
-                    Disconnected.TrySetResult(true);
-                }
-                if (!pairingInProgress) _owner.StateChanged?.Invoke("Ponowne łączenie…", false);
-                _owner.DevicesChanged?.Invoke();
+                DisconnectionError = error;
+                if (!_owner._switchRequested && gatt?.Device?.Address is { } address)
+                    _owner.InvalidateAdvertisementLocked(address);
+                _owner._ready = false;
+                _owner.IsConnected = false;
+                _owner.Status = "Ponowne łączenie…";
+                pairingInProgress = _owner._addingDevice;
+                _owner._reply?.TrySetException(new InvalidOperationException("Połączenie przerwane; wynik pisania może być nieznany."));
+                Disconnected.TrySetResult(true);
             }
+            if (!pairingInProgress) _owner.StateChanged?.Invoke("Ponowne łączenie…", false);
+            _owner.DevicesChanged?.Invoke();
         }
         public override void OnServicesDiscovered(BluetoothGatt? gatt, GattStatus status)
         {
