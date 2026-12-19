@@ -70,6 +70,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private int _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
     private int _maxPasswordBytes = 256;
     private int _keyIntervalMs = 50;
+    private bool _supportsUsbRx;
+    private RxCapabilities? _rxCapabilities;
 
     private ISharedPreferences TextPreferences =>
         _context.GetSharedPreferences("passmgr_text", FileCreationMode.Private)
@@ -89,9 +91,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     }
 
     public event Action<string, bool>? StateChanged;
+    public event Action<RxEvent>? RxEventReceived;
     public event Action? DevicesChanged;
     public event Action<string>? DeviceOperationChanged;
     public string Status { get; private set; } = "Przygotowywanie Bluetooth...";
+    public bool SupportsUsbRx { get { lock (_sync) return _supportsUsbRx; } }
     public bool IsConnected { get; private set; }
     public bool IsReady { get { lock (_sync) return _ready; } }
     public string ActiveDeviceId { get { lock (_sync) return _activeDeviceId; } }
@@ -1249,6 +1253,33 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _supportedKeys.UnionWith(macros.Keys);
             _supportedModifiers.UnionWith(macros.Modifiers);
         }
+        if (_protocolExtensionMinor >= 3)
+        {
+            try
+            {
+                var rx = await SendOperationAsync(gatt, command, callback, "rxCapabilities", token);
+                using var rxDocument = JsonDocument.Parse(rx);
+                var rxRoot = rxDocument.RootElement;
+                if (GetCode(rxRoot) == "rxCapabilities" &&
+                    ReadBoolean(rxRoot, "supportsUsbRx"))
+                {
+                    var operations = ReadStringSet(rxRoot, "operations");
+                    _rxCapabilities = new RxCapabilities(
+                        ReadInt(rxRoot, "maxMessageBytes", 32768),
+                        ReadInt(rxRoot, "timeoutMs", 30000),
+                        ReadInt(rxRoot, "minReadMtu", 138),
+                        ReadInt(rxRoot, "attMtu", _mtu),
+                        operations.ToArray());
+                    _supportsUsbRx = operations.Contains("rxEnable") &&
+                        operations.Contains("rxDisable") && operations.Contains("rxRead");
+                }
+            }
+            catch
+            {
+                _supportsUsbRx = false;
+                _rxCapabilities = null;
+            }
+        }
         global::Android.Util.Log.Info("PassMgr.BLE",
             $"Negotiated extension=1.{_protocolExtensionMinor}, keys={_supportedKeys.Count}, " +
             $"modifiers={_supportedModifiers.Count}, shortcuts={_supportsShortcuts}, " +
@@ -1311,6 +1342,106 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         var id = NextRequestId();
         return await SendRequestAsync(gatt, command, callback, id,
             JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation }), token);
+    }
+
+    public Task<RxCapabilities?> ReadRxCapabilitiesAsync(CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (!_supportsUsbRx) return Task.FromResult<RxCapabilities?>(null);
+            return Task.FromResult(_rxCapabilities);
+        }
+    }
+
+    private (BluetoothGatt Gatt, BluetoothGattCharacteristic Command, GattCallbacks Callback) GetRxSession()
+    {
+        lock (_sync)
+        {
+            if (!_ready || _gatt is null || _command is null || _callbacks is null || !_supportsUsbRx)
+                throw new InvalidOperationException("Kanał odbiorczy nie jest dostępny.");
+            return (_gatt, _command, _callbacks);
+        }
+    }
+
+    public async Task<string> EnableUsbRxAsync(CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var result = await SendOperationAsync(session.Gatt, session.Command, session.Callback, "rxEnable", cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        var root = document.RootElement;
+        if (GetCode(root) != "rx_enabled")
+            throw new InvalidOperationException("Nie udało się włączyć odbiornika: " +
+                (root.TryGetProperty("code", out var code) ? code.GetString() : "błąd dongla") + ".");
+        return result;
+    }
+
+    public async Task<string> DisableUsbRxAsync(CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var result = await SendOperationAsync(session.Gatt, session.Command, session.Callback, "rxDisable", cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        if (GetCode(document.RootElement) != "rx_disabled")
+            throw new InvalidOperationException("Nie udało się wyłączyć odbiornika.");
+        return result;
+    }
+
+    public async Task<RxStatus> ReadUsbRxStatusAsync(CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var result = await SendOperationAsync(session.Gatt, session.Command, session.Callback, "rxStatus", cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        var root = document.RootElement;
+        if (GetCode(root) != "rx_status")
+            throw new InvalidOperationException("Nieprawidłowy wynik rxStatus.");
+        return new RxStatus(
+            ReadBoolean(root, "enabled"),
+            ReadBoolean(root, "receiving"),
+            ReadBoolean(root, "pending"),
+            root.TryGetProperty("transferId", out var tid) ? tid.GetUInt32() : null,
+            root.TryGetProperty("receivedBytes", out var rb) ? rb.GetInt32() : null,
+            root.TryGetProperty("totalBytes", out var tb) ? tb.GetInt32() : null,
+            root.TryGetProperty("crc32", out var crc) ? crc.GetUInt32() : null);
+    }
+
+    public async Task<RxReadChunk> ReadUsbRxChunkAsync(uint transferId, int offset, CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var id = NextRequestId();
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "rxRead", transferId, offset });
+        var result = await SendRequestAsync(session.Gatt, session.Command, session.Callback, id, payload, cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        var root = document.RootElement;
+        if (GetCode(root) != "rx_chunk")
+            throw new InvalidOperationException("Nie udało się odczytać fragmentu odbiornika.");
+        var data = Convert.FromBase64String(root.GetProperty("data").GetString() ?? "");
+        return new RxReadChunk(
+            root.GetProperty("transferId").GetUInt32(),
+            root.GetProperty("offset").GetInt32(),
+            data,
+            root.GetProperty("nextOffset").GetInt32(),
+            root.TryGetProperty("eof", out var eof) && eof.ValueKind == JsonValueKind.True);
+    }
+
+    public async Task<string> CommitUsbRxAsync(uint transferId, int totalBytes, uint crc32, CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var id = NextRequestId();
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "rxCommit", transferId, totalBytes, crc32 });
+        var result = await SendRequestAsync(session.Gatt, session.Command, session.Callback, id, payload, cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        if (GetCode(document.RootElement) != "rx_committed")
+            throw new InvalidOperationException("Nie udało się zatwierdzić odebranej wiadomości.");
+        return result;
+    }
+
+    public async Task<string> CancelUsbRxAsync(CancellationToken cancellationToken)
+    {
+        var session = GetRxSession();
+        var result = await SendOperationAsync(session.Gatt, session.Command, session.Callback, "rxCancel", cancellationToken);
+        using var document = JsonDocument.Parse(result);
+        if (GetCode(document.RootElement) != "rx_cancelled")
+            throw new InvalidOperationException("Nie udało się anulować transferu odbiornika.");
+        return result;
     }
 
     private async Task<string> SendRequestAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
@@ -1780,6 +1911,20 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         {
             using var json = JsonDocument.Parse(value);
             var root = json.RootElement;
+            if (root.TryGetProperty("type", out var eventType) &&
+                eventType.ValueKind == JsonValueKind.String)
+            {
+                var type = eventType.GetString();
+                if (type is "rxReceiving" or "rxReady" or "rxError")
+                {
+                    uint? transferId = root.TryGetProperty("transferId", out var tid) ? tid.GetUInt32() : null;
+                    int? totalBytes = root.TryGetProperty("totalBytes", out var tb) ? tb.GetInt32() : null;
+                    uint? crc32 = root.TryGetProperty("crc32", out var crc) ? crc.GetUInt32() : null;
+                    string? rxCode = root.TryGetProperty("code", out var eventCode) ? eventCode.GetString() : null;
+                    RxEventReceived?.Invoke(new RxEvent(type, transferId, totalBytes, crc32, rxCode));
+                    return;
+                }
+            }
             if (!root.TryGetProperty("v", out var version) || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var v) || v != 1 ||
                 !root.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number || !id.TryGetUInt32(out var requestId) ||
                 !root.TryGetProperty("code", out var codeValue) || codeValue.ValueKind != JsonValueKind.String ||

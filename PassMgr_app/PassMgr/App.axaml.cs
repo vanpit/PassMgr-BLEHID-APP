@@ -27,6 +27,10 @@ public partial class App : Application
     public static IBiometricUnlock? BiometricUnlock { get; set; }
     public static IScreenCaptureProtection? ScreenCaptureProtection { get; set; }
     public static System.Func<string?>? ClipboardTextFallback { get; set; }
+    public static PassMgr.Ble.IReceivedDataStore? ReceivedDataStore { get; set; }
+    public static System.Func<string, bool>? ShareReceivedText { get; set; }
+    public static System.Func<string, bool>? ClipboardTextIsOwn { get; set; }
+    public static System.Action<string>? ClipboardRegisterOwnText { get; set; }
 #if DEBUG
     protected virtual bool EnableDeveloperTools => true;
 #endif

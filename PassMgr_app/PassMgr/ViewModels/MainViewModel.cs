@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Threading;
 using Avalonia.Threading;
@@ -49,6 +50,12 @@ public partial class MainViewModel : ViewModelBase
     private InputScheme? _pendingScheme;
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
+    private readonly IReceivedDataStore? _receivedDataStore;
+    private readonly ReceiveBuffer _receiveBuffer;
+    private readonly object _receiveSync = new();
+    private uint? _receiveTransferId;
+    private readonly HashSet<uint> _receivedTransferIds = new();
+    private readonly HashSet<uint> _readingTransferIds = new();
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
@@ -124,6 +131,15 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial int TextSent { get; private set; }
     [ObservableProperty] public partial double TextDelay { get; set; } = 10;
     [ObservableProperty] public partial double GlobalTypingDelay { get; set; } = 30;
+    [ObservableProperty] public partial bool ReceivedDataOpen { get; set; }
+    [ObservableProperty] public partial bool ReceiveActive { get; private set; }
+    [ObservableProperty] public partial bool ReceiveReceiving { get; private set; }
+    [ObservableProperty] public partial bool ReceiveError { get; private set; }
+    [ObservableProperty] public partial bool ReceiveBusy { get; private set; }
+    [ObservableProperty] public partial string ReceivedText { get; private set; } = "";
+    [ObservableProperty] public partial string ReceiveStatusText { get; set; } = "Odbiór wyłączony";
+    [ObservableProperty] public partial string ReceiveBufferText { get; private set; } = "0 bajtów / 256 KiB";
+    [ObservableProperty] public partial string ReceiveToggleText { get; private set; } = "Włącz odbiór";
     [ObservableProperty] public partial bool SchemeActionOverlayOpen { get; set; }
     [ObservableProperty] public partial string SchemeConfirmationSequence { get; private set; } = "";
     [ObservableProperty] public partial string SchemeConfirmationColor { get; private set; } = "#2563EB";
@@ -134,6 +150,19 @@ public partial class MainViewModel : ViewModelBase
     public double DrawerArrowAngle => TextDrawerOpen ? 180 : 0;
     public string TextShortcutsHelp => _ble?.TextShortcutHelp ?? "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
     public bool CanSendText => CanType && DrawerText.Length > 0;
+    public bool CanReceiveClipboardActions => ReceivedText.Length > 0 && Unlocked;
+    public bool SupportsUsbRx => _ble?.SupportsUsbRx == true;
+    public bool CanToggleReceive => !ReceiveBusy && Unlocked;
+    public bool ReceiveHasData => ReceivedText.Length > 0;
+    public bool ReceiveIndicatorError => ReceiveError;
+    public bool ReceiveIndicatorReceiving => !ReceiveError && ReceiveReceiving;
+    public bool ReceiveIndicatorActive => !ReceiveError && !ReceiveReceiving && ReceiveActive;
+    public bool ReceiveIndicatorHasData => !ReceiveError && !ReceiveReceiving && !ReceiveActive && ReceiveHasData;
+    public bool ReceiveIndicatorActiveWithData => ReceiveIndicatorActive && ReceiveHasData;
+    public string ReceiveIndicatorDescription =>
+        $"Odebrane dane. {(ReceiveError ? "Błąd odbioru. " : ReceiveReceiving ? "Trwa odbieranie. " : "")}" +
+        $"{(ReceiveActive ? "Odbiór włączony" : "Odbiór wyłączony")}, " +
+        $"{(ReceiveHasData ? "bufor zawiera dane" : "bufor pusty")}.";
     public string TextCount => $"{DrawerText.Length} znaków";
     public string TextProgress => $"{TextSent} / {DrawerText.Length} znaków — {(DrawerText.Length == 0 ? 0 : TextSent * 100L / DrawerText.Length)}%";
     public double TextProgressPercent => DrawerText.Length == 0 ? 0 : (double)TextSent * 100 / DrawerText.Length;
@@ -224,14 +253,15 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
-        App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection, App.PendingShares)
+        App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection, App.PendingShares,
+        App.ReceivedDataStore)
     {
         App.ReportVaultState(false);
     }
 
     public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
         Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null,
-        PendingShareService? pendingShares = null)
+        PendingShareService? pendingShares = null, IReceivedDataStore? receivedDataStore = null)
     {
         _vault = vault;
         _ble = ble;
@@ -240,6 +270,8 @@ public partial class MainViewModel : ViewModelBase
         _blockScreenCaptures = screenCaptureProtection?.IsEnabled ?? true;
         _onVaultStateChanged = onVaultStateChanged;
         _pendingShares = pendingShares;
+        _receivedDataStore = receivedDataStore;
+        _receiveBuffer = new ReceiveBuffer();
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
         if (_ble is not null) GlobalTypingDelay = _ble.GlobalTypingDelay;
@@ -250,6 +282,7 @@ public partial class MainViewModel : ViewModelBase
         {
             Status = message;
             Connected = connected;
+            if (!connected) EndReceiveSession(false);
             if (!connected && Confirming)
                 InvalidateTypingConfirmation();
             UpdateDeviceSummary();
@@ -264,10 +297,35 @@ public partial class MainViewModel : ViewModelBase
         {
             if (DeviceScanRunning) SetResult(message, OperationMessageKind.Information);
         });
+        _ble.RxEventReceived += receiveEvent => Dispatcher.UIThread.Post(() => HandleReceiveEvent(receiveEvent));
         AutomaticSelection = _ble.AutomaticSelection;
         RefreshDeviceManager();
         UpdateDeviceSummary();
     }
+
+    partial void OnReceiveActiveChanged(bool value)
+    {
+        ReceiveToggleText = value ? "Wyłącz odbiór" : "Włącz odbiór";
+        RefreshReceiveIndicator();
+    }
+    partial void OnReceiveReceivingChanged(bool value) => RefreshReceiveIndicator();
+    partial void OnReceiveErrorChanged(bool value) => RefreshReceiveIndicator();
+    partial void OnReceivedTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(CanReceiveClipboardActions));
+        RefreshReceiveIndicator();
+    }
+    private void RefreshReceiveIndicator()
+    {
+        OnPropertyChanged(nameof(ReceiveHasData));
+        OnPropertyChanged(nameof(ReceiveIndicatorError));
+        OnPropertyChanged(nameof(ReceiveIndicatorReceiving));
+        OnPropertyChanged(nameof(ReceiveIndicatorActive));
+        OnPropertyChanged(nameof(ReceiveIndicatorHasData));
+        OnPropertyChanged(nameof(ReceiveIndicatorActiveWithData));
+        OnPropertyChanged(nameof(ReceiveIndicatorDescription));
+    }
+    partial void OnReceiveBusyChanged(bool value) => OnPropertyChanged(nameof(CanToggleReceive));
 
     partial void OnCreatingChanged(bool value)
     {
@@ -287,9 +345,14 @@ public partial class MainViewModel : ViewModelBase
         _onVaultStateChanged?.Invoke(value);
         OnPropertyChanged(nameof(Locked));
         OnPropertyChanged(nameof(CanSaveTextContent));
+        OnPropertyChanged(nameof(CanToggleReceive));
         if (!value)
         {
             _clipboardReadVersion++;
+            EndReceiveSession(false);
+            ReceivedText = "";
+            ReceiveStatusText = "Odbiór niedostępny po zablokowaniu";
+            RefreshReceiveBufferText();
             ShareOverwriteConfirming = false;
             if (_drawerTextFromShare || _drawerTextLoadedFromVault || SavedContents.Any(item => item.Content == DrawerText))
                 DrawerText = "";
@@ -302,6 +365,24 @@ public partial class MainViewModel : ViewModelBase
             SavedContentName = "";
             SavedContentMessage = "";
             CancelSavedContentConfirmation();
+        }
+        else
+        {
+            try
+            {
+                var stored = _receivedDataStore?.Load() ?? "";
+                _receiveBuffer.Clear();
+                if (stored.Length > 0 && Encoding.UTF8.GetByteCount(stored) <= ReceiveBuffer.MaximumBufferBytes)
+                    _receiveBuffer.TryAppend(stored);
+                ReceivedText = _receiveBuffer.Text;
+                ReceiveStatusText = ReceiveActive ? "Odbiór włączony" : "Odbiór wyłączony";
+                RefreshReceiveBufferText();
+            }
+            catch (Exception ex)
+            {
+                ReceivedText = "";
+                ReceiveStatusText = "Nie udało się odczytać bufora: " + ex.Message;
+            }
         }
     }
     partial void OnBusyChanged(bool value)
@@ -406,6 +487,8 @@ public partial class MainViewModel : ViewModelBase
         if (version != _clipboardReadVersion) return;
         if (string.IsNullOrEmpty(text) && fallback is not null)
             text = fallback() ?? text;
+        if (text is not null && App.ClipboardTextIsOwn?.Invoke(text) == true)
+            return;
         if (text is not null && version == _clipboardReadVersion && TextDrawerOpen && !Busy && DrawerText == previousText)
             ReplaceDrawerTextFromClipboard(text);
     }
@@ -435,6 +518,192 @@ public partial class MainViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(TextShortcutsHelp));
         TextShortcutsHelpOpen = true;
+    }
+    public void OpenReceivedData() => ReceivedDataOpen = true;
+    public bool CloseReceivedData()
+    {
+        if (!ReceivedDataOpen) return false;
+        ReceivedDataOpen = false;
+        return true;
+    }
+
+    public async Task ToggleReceiveAsync()
+    {
+        if (!Unlocked || ReceiveBusy || _ble is null) return;
+        if (!SupportsUsbRx)
+        {
+            SetReceiveError("Ten dongiel nie obsługuje kanału odbiorczego USB.");
+            return;
+        }
+        ReceiveBusy = true;
+        try
+        {
+            if (ReceiveActive)
+            {
+                await _ble.DisableUsbRxAsync(CancellationToken.None);
+                EndReceiveSession(true);
+                ReceiveStatusText = "Odbiór wyłączony";
+            }
+            else
+            {
+                await _ble.EnableUsbRxAsync(CancellationToken.None);
+                _receiveBuffer.Clear();
+                _receivedDataStore?.Clear();
+                lock (_receiveSync) _receivedTransferIds.Clear();
+                ReceiveActive = true;
+                ReceiveError = false;
+                ReceiveReceiving = false;
+                ReceiveStatusText = "Odbiór włączony";
+                ReceivedText = "";
+                RefreshReceiveBufferText();
+                try
+                {
+                    var status = await _ble.ReadUsbRxStatusAsync(CancellationToken.None);
+                    if (status.Pending && status.TransferId is uint pendingId &&
+                        status.TotalBytes is int pendingTotal && status.Crc32 is uint pendingCrc)
+                        _ = ReadReadyMessageAsync(pendingId, pendingTotal, pendingCrc);
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            SetReceiveError(ex.Message);
+        }
+        finally
+        {
+            ReceiveBusy = false;
+        }
+    }
+
+    public void ClearReceivedData()
+    {
+        if (!Unlocked) return;
+        lock (_receiveSync)
+        {
+            _receiveTransferId = null;
+            _receivedTransferIds.Clear();
+        }
+        _receiveBuffer.Clear();
+        _receivedDataStore?.Clear();
+        ReceivedText = "";
+        ReceiveError = false;
+        ReceiveStatusText = ReceiveActive ? "Odbiór włączony" : "Odbiór wyłączony";
+        RefreshReceiveBufferText();
+    }
+
+    private void EndReceiveSession(bool statusOnly)
+    {
+        lock (_receiveSync)
+        {
+            _receiveTransferId = null;
+        }
+        ReceiveActive = false;
+        ReceiveReceiving = false;
+        if (!statusOnly)
+            ReceiveStatusText = "Odbiór wyłączony";
+    }
+
+    private void SetReceiveError(string message)
+    {
+        ReceiveError = true;
+        ReceiveReceiving = false;
+        ReceiveStatusText = "Błąd odbioru: " + message;
+    }
+
+    private void RefreshReceiveBufferText()
+    {
+        var bytes = Encoding.UTF8.GetByteCount(_receiveBuffer.Text);
+        ReceiveBufferText = bytes >= 1024
+            ? $"{bytes / 1024.0:0.0} KiB / 256 KiB"
+            : $"{bytes} bajtów / 256 KiB";
+        OnPropertyChanged(nameof(CanReceiveClipboardActions));
+    }
+
+    private void HandleReceiveEvent(RxEvent receiveEvent)
+    {
+        if (!ReceiveActive) return;
+        if (receiveEvent.Type == "rxReceiving")
+        {
+            ReceiveReceiving = true;
+            ReceiveError = false;
+            lock (_receiveSync) _receiveTransferId = receiveEvent.TransferId;
+            ReceiveStatusText = "Trwa odbieranie wiadomości";
+            return;
+        }
+        if (receiveEvent.Type == "rxError")
+        {
+            SetReceiveError(receiveEvent.Code ?? "błąd przesyłania");
+            return;
+        }
+        if (receiveEvent.Type == "rxReady" &&
+            receiveEvent.TransferId is uint transferId &&
+            receiveEvent.TotalBytes is int totalBytes &&
+            receiveEvent.Crc32 is uint crc32)
+            _ = ReadReadyMessageAsync(transferId, totalBytes, crc32);
+    }
+
+    private async Task ReadReadyMessageAsync(uint transferId, int totalBytes, uint crc32)
+    {
+        if (!Unlocked || _ble is null) return;
+        lock (_receiveSync)
+        {
+            if (_receivedTransferIds.Contains(transferId)) return;
+            if (!_readingTransferIds.Add(transferId)) return;
+            _receiveTransferId = transferId;
+        }
+        ReceiveReceiving = true;
+        ReceiveError = false;
+        var bytes = new List<byte>(totalBytes);
+        var offset = 0;
+        try
+        {
+            var progressRetry = 0;
+            while (true)
+            {
+                var chunk = await _ble.ReadUsbRxChunkAsync(transferId, offset, CancellationToken.None);
+                if (chunk.TransferId != transferId || chunk.Offset != offset)
+                    throw new InvalidOperationException("Nieprawidłowa kolejność fragmentów odbiornika.");
+                bytes.AddRange(chunk.Data);
+                offset = chunk.NextOffset;
+                if (chunk.Eof) break;
+                if (chunk.Data.Length == 0)
+                {
+                    progressRetry++;
+                    if (progressRetry >= 3)
+                        throw new InvalidOperationException("Osiągnięto limit ponowień fragmentu odbiornika.");
+                }
+                else progressRetry = 0;
+            }
+            if (bytes.Count != totalBytes)
+                throw new InvalidOperationException("Nieprawidłowa długość odebranej wiadomości.");
+            if (ReceiveBuffer.Crc32(bytes.ToArray()) != crc32)
+                throw new InvalidOperationException("Niepoprawna suma CRC32 odebranej wiadomości.");
+            var message = Encoding.UTF8.GetString(bytes.ToArray());
+            if (!_receiveBuffer.TryAppend(message))
+            {
+                ReceiveError = true;
+                ReceiveStatusText = "Przepełnienie bufora odbiorczego";
+                await _ble.CancelUsbRxAsync(CancellationToken.None);
+                await _ble.DisableUsbRxAsync(CancellationToken.None);
+                EndReceiveSession(false);
+                lock (_receiveSync) _readingTransferIds.Remove(transferId);
+                return;
+            }
+            ReceivedText = _receiveBuffer.Text;
+            _receivedDataStore?.Save(ReceivedText);
+            await _ble.CommitUsbRxAsync(transferId, totalBytes, crc32, CancellationToken.None);
+            lock (_receiveSync) _receivedTransferIds.Add(transferId);
+            lock (_receiveSync) _readingTransferIds.Remove(transferId);
+            ReceiveReceiving = false;
+            ReceiveStatusText = ReceiveActive ? "Odbiór włączony" : "Odbiór wyłączony";
+            RefreshReceiveBufferText();
+        }
+        catch (Exception ex)
+        {
+            lock (_receiveSync) _readingTransferIds.Remove(transferId);
+            SetReceiveError(ex.Message);
+        }
     }
     public bool CloseTextDrawer()
     {

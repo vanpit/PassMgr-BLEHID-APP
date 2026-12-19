@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 #define KEY_LEFT_GUI 0x83
 #define KEY_UP_ARROW 0xDA
@@ -55,7 +56,10 @@ uint32_t clockMs = 0;
 uint32_t millis() { return clockMs; }
 std::atomic<bool> connected{true}, authenticated{true}, typing{false};
 std::atomic<bool> abortTyping{false}, cancelRequested{false};
+std::atomic<bool> eventsSubscribed{true};
 std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
+std::atomic<uint16_t> negotiatedMtu{517};
+std::atomic<uint16_t> connectionHandle{1};
 int jobMux = 0;
 #define portENTER_CRITICAL(mux) ((void)(mux))
 #define portEXIT_CRITICAL(mux) ((void)(mux))
@@ -64,6 +68,41 @@ int jobMux = 0;
 int typeTransferMutex = 0;
 int xSemaphoreTake(int, int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
+int usbRxMutex = 0;
+int usbRxMutexStorage = 0;
+extern std::string lastJson;
+struct SerialMock {
+  std::vector<uint8_t> input;
+  size_t inputOffset = 0;
+  std::string output;
+  int available() const { return static_cast<int>(input.size() - inputOffset); }
+  int read() {
+    return inputOffset < input.size() ? input[inputOffset++] : -1;
+  }
+  void print(const char* value) { output += value; }
+  void println(const char* value) {
+    output += value;
+    output += '\n';
+  }
+  void feed(const std::string& value) {
+    input.insert(input.end(), value.begin(), value.end());
+  }
+  void clear() {
+    input.clear();
+    inputOffset = 0;
+    output.clear();
+  }
+} Serial;
+struct EventCharacteristicMock {
+  size_t notificationCount = 0;
+  bool notify(const uint8_t* payload, size_t length, uint16_t) {
+    ++notificationCount;
+    lastJson.assign(reinterpret_cast<const char*>(payload), length);
+    return true;
+  }
+};
+EventCharacteristicMock eventCharacteristicInstance;
+EventCharacteristicMock* eventCharacteristic = &eventCharacteristicInstance;
 
 TypeJob pendingJob{}, activeJob{};
 bool hasPendingJob = false, hasActiveJob = false;
@@ -77,6 +116,25 @@ bool typeTransferActive = false;
 uint32_t typeTransferId = 0;
 size_t typeTransferExpectedBytes = 0, typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
+std::atomic<bool> usbRxEnabled{false};
+std::atomic<bool> usbRxDrainBeforeEnable{false};
+enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
+UsbRxParserState usbRxParserState = UsbRxParserState::Header;
+char usbRxHeader[kUsbRxHeaderCapacity]{};
+size_t usbRxHeaderLength = 0;
+char usbRxPingProbe[kUsbRxHeaderCapacity]{};
+size_t usbRxPingProbeLength = 0;
+bool usbRxPingProbeOverflow = false;
+bool usbRxDiscardOnly = false;
+uint8_t* usbRxBuffer = nullptr;
+size_t usbRxExpectedBytes = 0, usbRxReceivedBytes = 0;
+bool usbRxPending = false;
+uint32_t usbRxTransferId = 0, usbRxPendingTransferId = 0;
+size_t usbRxPendingBytes = 0;
+uint32_t usbRxPendingCrc32 = 0, usbRxNextTransferId = 0;
+uint32_t usbRxLastActivityMs = 0, usbRxCrc32 = 0;
+uint32_t usbRxLastCommittedId = 0, usbRxLastCommittedCrc32 = 0;
+size_t usbRxLastCommittedBytes = 0;
 char deviceId[] = "A1B2C3D4E5F6";
 char deviceName[] = "PassMgr-ABCDEF";
 std::vector<std::string> events;

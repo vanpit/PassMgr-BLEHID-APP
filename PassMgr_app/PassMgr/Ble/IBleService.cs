@@ -5,9 +5,20 @@ using System.Threading;
 
 namespace PassMgr.Ble;
 
+public sealed record RxCapabilities(int MaxMessageBytes, int TimeoutMs, int MinReadMtu,
+    int AttMtu, IReadOnlyList<string> Operations);
+
+public sealed record RxEvent(string Type, uint? TransferId, int? TotalBytes, uint? Crc32, string? Code);
+
+public sealed record RxStatus(bool Enabled, bool Receiving, bool Pending, uint? TransferId,
+    int? ReceivedBytes, int? TotalBytes, uint? Crc32);
+
+public sealed record RxReadChunk(uint TransferId, int Offset, byte[] Data, int NextOffset, bool Eof);
+
 public interface IBleService
 {
     event Action<string, bool>? StateChanged;
+    event Action<RxEvent>? RxEventReceived { add { } remove { } }
     event Action? DevicesChanged { add { } remove { } }
     event Action<string>? DeviceOperationChanged { add { } remove { } }
     string Status { get; }
@@ -47,4 +58,19 @@ public interface IBleService
     string TextShortcutHelp => "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
     Task SendTextAsync(ParsedTextTransfer text, int intervalMs, string expectedDeviceId, IProgress<int> progress, CancellationToken cancellationToken) =>
         Task.FromException(new NotSupportedException("Wysyłanie tekstu jest niedostępne."));
+    bool SupportsUsbRx => false;
+    Task<RxCapabilities?> ReadRxCapabilitiesAsync(CancellationToken cancellationToken) =>
+        Task.FromResult<RxCapabilities?>(null);
+    Task<string> EnableUsbRxAsync(CancellationToken cancellationToken) =>
+        Task.FromException<string>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
+    Task<string> DisableUsbRxAsync(CancellationToken cancellationToken) =>
+        Task.FromException<string>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
+    Task<RxStatus> ReadUsbRxStatusAsync(CancellationToken cancellationToken) =>
+        Task.FromException<RxStatus>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
+    Task<RxReadChunk> ReadUsbRxChunkAsync(uint transferId, int offset, CancellationToken cancellationToken) =>
+        Task.FromException<RxReadChunk>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
+    Task<string> CommitUsbRxAsync(uint transferId, int totalBytes, uint crc32, CancellationToken cancellationToken) =>
+        Task.FromException<string>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
+    Task<string> CancelUsbRxAsync(CancellationToken cancellationToken) =>
+        Task.FromException<string>(new NotSupportedException("Kanał odbiorczy nie jest obsługiwany."));
 }

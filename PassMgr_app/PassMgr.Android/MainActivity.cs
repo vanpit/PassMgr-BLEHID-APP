@@ -47,7 +47,18 @@ public class MainActivity : AvaloniaMainActivity
         _biometric = new BiometricUnlock(this);
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
+        App.ReceivedDataStore = new ReceivedDataStore(this);
+        App.ShareReceivedText = text =>
+        {
+            var intent = new Intent(Intent.ActionSend);
+            intent.PutExtra(Intent.ExtraText, text);
+            intent.SetType("text/plain");
+            StartActivity(Intent.CreateChooser(intent, "Udostępnij"));
+            return true;
+        };
         App.ClipboardTextFallback = ReadClipboardText;
+        App.ClipboardTextIsOwn = text => AndroidClipboard.IsOwnText(this, text);
+        App.ClipboardRegisterOwnText = text => AndroidClipboard.RegisterOwnText(this, text);
         App.BleVaultStateChanged = OnVaultStateChanged;
         App.PinnedSchemeDragHaptic = SchemeDragHaptic;
         base.OnCreate(savedInstanceState);

@@ -28,9 +28,14 @@ constexpr size_t kMaxCustomTextBytes = 256;
 constexpr size_t kMaxInlineTextBytes = 256;
 constexpr size_t kMaxActions = 32;
 constexpr size_t kMaxAssembledCommandBytes = 8192;
+constexpr size_t kMaxUsbRxMessageBytes = 32768;
 constexpr uint16_t kMinFragmentMtu = 81;
 constexpr uint16_t kMaxDelayMs = 5000;
 constexpr uint32_t kTypeTransferTimeoutMs = 30000;
+constexpr uint32_t kUsbRxTimeoutMs = 30000;
+constexpr size_t kUsbRxBytesPerLoop = 128;
+constexpr size_t kUsbRxHeaderCapacity = 48;
+constexpr size_t kUsbRxMaxChunkBytes = 360;
 constexpr uint16_t kDefaultKeyIntervalMs = 50;
 constexpr uint16_t kMinKeyIntervalMs = 10;
 constexpr uint16_t kMaxKeyIntervalMs = 500;
@@ -97,6 +102,7 @@ std::atomic<bool> pairingEndedByAuthentication{false};
 std::atomic<bool> connectionWasBonded{false};
 std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
 std::atomic<uint16_t> connectionHandle{UINT16_MAX};
+std::atomic<uint16_t> negotiatedMtu{23};
 std::atomic<uint32_t> pairingPasskey{0};
 std::atomic<uint32_t> pairingStartedMs{0};
 
@@ -129,6 +135,32 @@ uint32_t typeTransferId = 0;
 size_t typeTransferExpectedBytes = 0;
 size_t typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
+StaticSemaphore_t usbRxMutexStorage;
+SemaphoreHandle_t usbRxMutex = nullptr;
+std::atomic<bool> usbRxEnabled{false};
+std::atomic<bool> usbRxDrainBeforeEnable{false};
+enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
+UsbRxParserState usbRxParserState = UsbRxParserState::Header;
+char usbRxHeader[kUsbRxHeaderCapacity]{};
+size_t usbRxHeaderLength = 0;
+char usbRxPingProbe[kUsbRxHeaderCapacity]{};
+size_t usbRxPingProbeLength = 0;
+bool usbRxPingProbeOverflow = false;
+bool usbRxDiscardOnly = false;
+uint8_t* usbRxBuffer = nullptr;
+size_t usbRxExpectedBytes = 0;
+size_t usbRxReceivedBytes = 0;
+bool usbRxPending = false;
+uint32_t usbRxTransferId = 0;
+uint32_t usbRxPendingTransferId = 0;
+size_t usbRxPendingBytes = 0;
+uint32_t usbRxPendingCrc32 = 0;
+uint32_t usbRxNextTransferId = 0;
+uint32_t usbRxLastActivityMs = 0;
+uint32_t usbRxCrc32 = 0;
+uint32_t usbRxLastCommittedId = 0;
+size_t usbRxLastCommittedBytes = 0;
+uint32_t usbRxLastCommittedCrc32 = 0;
 std::atomic<bool> cpuCommandRequest{false};
 std::atomic<bool> cpuCommandInProgress{false};
 bool cpuIdleDisabled = false;
@@ -375,6 +407,583 @@ void sendResponse(uint32_t requestId, bool ok, const char* code) {
   response["ok"] = ok;
   response["code"] = code;
   sendJson(response);
+}
+
+bool rxNotificationReady() {
+  return connected.load() && authenticated.load() && eventsSubscribed.load() &&
+         eventCharacteristic != nullptr;
+}
+
+void sendUsbRxJson(JsonDocument& document) {
+  if (!rxNotificationReady()) {
+    return;
+  }
+  char payload[512]{};
+  const size_t length = serializeJson(document, payload, sizeof(payload));
+  if (length != 0 && length < sizeof(payload) &&
+      length <= (negotiatedMtu.load() > 3 ? negotiatedMtu.load() - 3 : 0) &&
+      rxNotificationReady()) {
+    if (!eventCharacteristic->notify(reinterpret_cast<const uint8_t*>(payload), length,
+                                     connectionHandle.load())) {
+      Serial.println("PassMgr RX notification failed");
+    }
+  }
+  wipeMemory(payload, sizeof(payload));
+}
+
+void sendUsbRxEvent(const char* type, const char* errorCode = nullptr,
+                    uint32_t transferId = 0, size_t totalBytes = 0,
+                    uint32_t crc32 = 0) {
+  if (!rxNotificationReady()) {
+    return;
+  }
+  JsonDocument event;
+  event["v"] = 1;
+  event["type"] = type;
+  if (errorCode != nullptr) {
+    event["code"] = errorCode;
+  }
+  if (transferId != 0) {
+    event["transferId"] = transferId;
+  }
+  if (strcmp(type, "rxReceiving") == 0 || strcmp(type, "rxReady") == 0) {
+    event["totalBytes"] = totalBytes;
+  }
+  if (strcmp(type, "rxReady") == 0) {
+    event["crc32"] = crc32;
+  }
+  sendUsbRxJson(event);
+}
+
+void clearUsbRxParserLocked() {
+  wipeMemory(usbRxHeader, sizeof(usbRxHeader));
+  usbRxHeaderLength = 0;
+  usbRxParserState = UsbRxParserState::Header;
+  usbRxExpectedBytes = 0;
+  usbRxReceivedBytes = 0;
+  usbRxTransferId = 0;
+  usbRxLastActivityMs = 0;
+  usbRxDiscardOnly = false;
+}
+
+void clearUsbRxPingProbeLocked() {
+  wipeMemory(usbRxPingProbe, sizeof(usbRxPingProbe));
+  usbRxPingProbeLength = 0;
+  usbRxPingProbeOverflow = false;
+}
+
+void clearUsbRxLocked() {
+  if (usbRxBuffer != nullptr) {
+    wipeMemory(usbRxBuffer, usbRxPending ? usbRxPendingBytes : usbRxExpectedBytes);
+    free(usbRxBuffer);
+    usbRxBuffer = nullptr;
+  }
+  usbRxPending = false;
+  usbRxCrc32 = 0;
+  usbRxPendingTransferId = 0;
+  usbRxPendingBytes = 0;
+  usbRxPendingCrc32 = 0;
+  clearUsbRxParserLocked();
+  clearUsbRxPingProbeLocked();
+}
+
+uint32_t calculateUsbRxCrc32(const uint8_t* data, size_t length) {
+  uint32_t crc = 0xffffffffU;
+  for (size_t i = 0; i < length; ++i) {
+    crc ^= data[i];
+    for (uint8_t bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ ((crc & 1U) != 0 ? 0xedb88320U : 0U);
+    }
+  }
+  return crc ^ 0xffffffffU;
+}
+
+uint32_t updateUsbRxCrc32(uint32_t crc, uint8_t byte) {
+  crc ^= byte;
+  for (uint8_t bit = 0; bit < 8; ++bit) {
+    crc = (crc >> 1) ^ ((crc & 1U) != 0 ? 0xedb88320U : 0U);
+  }
+  return crc;
+}
+
+bool processUsbRxPingProbeLocked(uint8_t byte) {
+  if (byte == '\n') {
+    constexpr char kPing[] = "PASSMGR-PING";
+    const bool match = !usbRxPingProbeOverflow &&
+                       usbRxPingProbeLength == sizeof(kPing) - 1 &&
+                       memcmp(usbRxPingProbe, kPing, sizeof(kPing) - 1) == 0;
+    clearUsbRxPingProbeLocked();
+    return match;
+  }
+  if (!usbRxPingProbeOverflow) {
+    if (usbRxPingProbeLength + 1 >= sizeof(usbRxPingProbe)) {
+      clearUsbRxPingProbeLocked();
+      usbRxPingProbeOverflow = true;
+    } else {
+      usbRxPingProbe[usbRxPingProbeLength++] = static_cast<char>(byte);
+    }
+  }
+  return false;
+}
+
+bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes) {
+  constexpr char prefix[] = "PASSMGR-RX 1 ";
+  constexpr size_t prefixLength = sizeof(prefix) - 1;
+  if (length <= prefixLength ||
+      memcmp(header, prefix, prefixLength) != 0) {
+    return false;
+  }
+  size_t value = 0;
+  for (size_t i = prefixLength; i < length; ++i) {
+    const char digit = header[i];
+    if (digit < '0' || digit > '9') {
+      return false;
+    }
+    const size_t number = static_cast<size_t>(digit - '0');
+    if (value > (kMaxUsbRxMessageBytes - number) / 10) {
+      return false;
+    }
+    value = value * 10 + number;
+  }
+  if (value > kMaxUsbRxMessageBytes) {
+    return false;
+  }
+  totalBytes = value;
+  return true;
+}
+
+void respondUsbRxError(const char* code) {
+  sendUsbRxEvent("rxError", code);
+}
+
+void processUsbRxByte(uint8_t byte, uint32_t now) {
+  const char* eventType = nullptr;
+  const char* errorCode = nullptr;
+  uint32_t eventTransferId = 0;
+  size_t eventTotalBytes = 0;
+  uint32_t eventCrc32 = 0;
+
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  const bool acceptingFrames = usbRxEnabled.load() &&
+                               !usbRxDrainBeforeEnable.load();
+  const bool ping = usbRxParserState == UsbRxParserState::Header
+                        ? processUsbRxPingProbeLocked(byte)
+                        : false;
+  if (ping) {
+    clearUsbRxParserLocked();
+    xSemaphoreGive(usbRxMutex);
+    Serial.print("PASSMGR-PONG 1.3\n");
+    return;
+  }
+  if (usbRxParserState == UsbRxParserState::Header) {
+    if (byte != '\n') {
+      if (usbRxHeaderLength == 0) {
+        usbRxDiscardOnly = !acceptingFrames;
+      }
+      if (usbRxHeaderLength + 1 >= sizeof(usbRxHeader)) {
+        const bool reportError = acceptingFrames && !usbRxDiscardOnly;
+        clearUsbRxParserLocked();
+        if (reportError) {
+          eventType = "rxError";
+          errorCode = "invalid_header";
+        }
+      } else {
+        usbRxHeader[usbRxHeaderLength++] = static_cast<char>(byte);
+        usbRxLastActivityMs = now;
+      }
+    } else {
+      size_t totalBytes = 0;
+      const bool discardOnly = usbRxDiscardOnly || !acceptingFrames;
+      const bool valid = parseUsbRxHeader(usbRxHeader, usbRxHeaderLength, totalBytes);
+      wipeMemory(usbRxHeader, sizeof(usbRxHeader));
+      usbRxHeaderLength = 0;
+      if (!valid) {
+        clearUsbRxParserLocked();
+        if (!discardOnly) {
+          eventType = "rxError";
+          errorCode = "invalid_header";
+        }
+      } else {
+        usbRxExpectedBytes = totalBytes;
+        usbRxReceivedBytes = 0;
+        usbRxLastActivityMs = now;
+        if (discardOnly) {
+          usbRxDiscardOnly = true;
+          usbRxParserState = UsbRxParserState::DiscardBody;
+          if (totalBytes == 0) {
+            clearUsbRxParserLocked();
+          }
+        } else if (usbRxPending) {
+          usbRxParserState = UsbRxParserState::DiscardBody;
+          eventType = "rxError";
+          errorCode = "rx_busy";
+          if (totalBytes == 0) {
+            clearUsbRxParserLocked();
+          }
+        } else {
+          usbRxBuffer = totalBytes == 0 ? nullptr
+                                        : static_cast<uint8_t*>(malloc(totalBytes));
+          if (totalBytes != 0 && usbRxBuffer == nullptr) {
+            clearUsbRxParserLocked();
+            eventType = "rxError";
+            errorCode = "insufficient_memory";
+          } else {
+            ++usbRxNextTransferId;
+            if (usbRxNextTransferId == 0) {
+              ++usbRxNextTransferId;
+            }
+            usbRxTransferId = usbRxNextTransferId;
+            usbRxParserState = UsbRxParserState::Body;
+            usbRxCrc32 = 0xffffffffU;
+            eventType = "rxReceiving";
+            eventTransferId = usbRxTransferId;
+            eventTotalBytes = totalBytes;
+            if (totalBytes == 0) {
+              usbRxCrc32 = 0;
+              usbRxPending = true;
+              usbRxPendingTransferId = usbRxTransferId;
+              usbRxPendingBytes = 0;
+              usbRxPendingCrc32 = usbRxCrc32;
+              clearUsbRxParserLocked();
+              eventType = "rxReady";
+              eventTransferId = usbRxPendingTransferId;
+              eventTotalBytes = 0;
+              eventCrc32 = usbRxPendingCrc32;
+            }
+          }
+        }
+      }
+    }
+  } else {
+    usbRxLastActivityMs = now;
+    if (usbRxParserState == UsbRxParserState::Body) {
+      usbRxBuffer[usbRxReceivedBytes] = byte;
+      usbRxCrc32 = updateUsbRxCrc32(usbRxCrc32, byte);
+    }
+    ++usbRxReceivedBytes;
+    if (usbRxReceivedBytes >= usbRxExpectedBytes) {
+      if (usbRxParserState == UsbRxParserState::Body) {
+        usbRxCrc32 ^= 0xffffffffU;
+        usbRxPending = true;
+        usbRxPendingTransferId = usbRxTransferId;
+        usbRxPendingBytes = usbRxExpectedBytes;
+        usbRxPendingCrc32 = usbRxCrc32;
+        eventType = "rxReady";
+        eventTransferId = usbRxPendingTransferId;
+        eventTotalBytes = usbRxPendingBytes;
+        eventCrc32 = usbRxPendingCrc32;
+      }
+      clearUsbRxParserLocked();
+    }
+  }
+  xSemaphoreGive(usbRxMutex);
+
+  if (eventType != nullptr) {
+    sendUsbRxEvent(eventType, errorCode, eventTransferId, eventTotalBytes, eventCrc32);
+  }
+}
+
+void serviceUsbSerialRx() {
+  for (size_t count = 0; count < kUsbRxBytesPerLoop && Serial.available() > 0; ++count) {
+    const int value = Serial.read();
+    if (value < 0) {
+      break;
+    }
+    processUsbRxByte(static_cast<uint8_t>(value), millis());
+  }
+  if (usbRxDrainBeforeEnable.load() && Serial.available() == 0) {
+    usbRxDrainBeforeEnable.store(false);
+  }
+
+  const uint32_t now = millis();
+  const char* timeoutError = nullptr;
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  const bool incomplete = usbRxHeaderLength != 0 ||
+                          usbRxParserState != UsbRxParserState::Header;
+  if (incomplete && (!usbRxEnabled.load() || !usbRxDrainBeforeEnable.load()) &&
+      now - usbRxLastActivityMs >= kUsbRxTimeoutMs) {
+    if (usbRxParserState == UsbRxParserState::Body && !usbRxPending &&
+        !usbRxDiscardOnly) {
+      if (usbRxBuffer != nullptr) {
+        wipeMemory(usbRxBuffer, usbRxExpectedBytes);
+        free(usbRxBuffer);
+        usbRxBuffer = nullptr;
+      }
+      usbRxTransferId = 0;
+    }
+    const bool reportTimeout = usbRxEnabled.load() &&
+                              !usbRxDrainBeforeEnable.load() &&
+                              !usbRxDiscardOnly;
+    clearUsbRxParserLocked();
+    if (reportTimeout) {
+      timeoutError = "timeout";
+    }
+  }
+  xSemaphoreGive(usbRxMutex);
+  if (timeoutError != nullptr) {
+    respondUsbRxError(timeoutError);
+  }
+}
+
+void sendUsbRxCapabilities(uint32_t requestId) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "rxCapabilities";
+  response["protocolExtensionVersion"] = "1.3";
+  response["supportsUsbRx"] = true;
+  response["maxMessageBytes"] = kMaxUsbRxMessageBytes;
+  response["timeoutMs"] = kUsbRxTimeoutMs;
+  response["encoding"] = "UTF-8";
+  response["framing"] = "PASSMGR-RX 1 <totalBytes>\\n followed by totalBytes";
+  response["maxResponseJsonBytes"] = 511;
+  response["attMtu"] = negotiatedMtu.load();
+  response["maxNotificationBytes"] =
+      negotiatedMtu.load() > 3
+          ? (negotiatedMtu.load() - 3 < 511 ? negotiatedMtu.load() - 3 : 511)
+          : 0;
+  response["minReadMtu"] = 138;
+  response["crc32Variant"] = "CRC-32/ISO-HDLC";
+  response["crc32Representation"] = "uint32 decimal";
+  JsonArray operations = response["operations"].to<JsonArray>();
+  operations.add("rxEnable");
+  operations.add("rxDisable");
+  operations.add("rxStatus");
+  operations.add("rxRead");
+  operations.add("rxCommit");
+  operations.add("rxCancel");
+  sendUsbRxJson(response);
+}
+
+void handleUsbRxEnable(uint32_t requestId) {
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  if (usbRxEnabled.load()) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, true, "rx_enabled");
+    return;
+  }
+  const bool continueDiscardingInactiveFrame =
+      usbRxDiscardOnly &&
+      (usbRxHeaderLength != 0 || usbRxParserState != UsbRxParserState::Header) &&
+      millis() - usbRxLastActivityMs < kUsbRxTimeoutMs;
+  if (!continueDiscardingInactiveFrame) {
+    clearUsbRxLocked();
+  }
+  usbRxDrainBeforeEnable.store(true);
+  usbRxEnabled.store(true);
+  xSemaphoreGive(usbRxMutex);
+  sendResponse(requestId, true, "rx_enabled");
+}
+
+void handleUsbRxDisable(uint32_t requestId) {
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  usbRxEnabled.store(false);
+  usbRxDrainBeforeEnable.store(false);
+  clearUsbRxLocked();
+  usbRxLastCommittedId = 0;
+  usbRxLastCommittedBytes = 0;
+  usbRxLastCommittedCrc32 = 0;
+  xSemaphoreGive(usbRxMutex);
+  sendResponse(requestId, true, "rx_disabled");
+}
+
+void handleUsbRxStatus(uint32_t requestId) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "rx_status";
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  response["enabled"] = usbRxEnabled.load();
+  response["receiving"] =
+      usbRxEnabled.load() && !usbRxDrainBeforeEnable.load() &&
+      !usbRxDiscardOnly &&
+      (usbRxParserState != UsbRxParserState::Header || usbRxHeaderLength != 0);
+  response["pending"] = usbRxPending;
+  if (usbRxPending) {
+    response["transferId"] = usbRxPendingTransferId;
+    response["totalBytes"] = usbRxPendingBytes;
+    response["crc32"] = usbRxPendingCrc32;
+  } else if (!usbRxDiscardOnly &&
+             (usbRxParserState == UsbRxParserState::Body ||
+              usbRxParserState == UsbRxParserState::DiscardBody)) {
+    if (usbRxParserState == UsbRxParserState::Body) {
+      response["transferId"] = usbRxTransferId;
+    }
+    response["receivedBytes"] = usbRxReceivedBytes;
+    response["totalBytes"] = usbRxExpectedBytes;
+  }
+  xSemaphoreGive(usbRxMutex);
+  sendUsbRxJson(response);
+}
+
+void handleUsbRxRead(JsonDocument& request, uint32_t requestId) {
+  JsonVariantConst transferValue = request["transferId"];
+  JsonVariantConst offsetValue = request["offset"];
+  if (!transferValue.is<uint32_t>() || !offsetValue.is<uint32_t>()) {
+    sendResponse(requestId, false, "invalid_offset");
+    return;
+  }
+  const uint32_t transferId = transferValue.as<uint32_t>();
+  const size_t offset = offsetValue.as<uint32_t>();
+  uint8_t raw[kUsbRxMaxChunkBytes]{};
+  size_t remaining = 0;
+  size_t totalBytes = 0;
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  if (!usbRxPending || usbRxPendingTransferId != transferId) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, false, "transfer_not_found");
+    return;
+  }
+  totalBytes = usbRxPendingBytes;
+  if (offset > totalBytes) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, false, "invalid_offset");
+    return;
+  }
+  remaining = totalBytes - offset;
+  const size_t copyBytes = remaining < sizeof(raw) ? remaining : sizeof(raw);
+  if (copyBytes != 0) {
+    memcpy(raw, usbRxBuffer + offset, copyBytes);
+  }
+  xSemaphoreGive(usbRxMutex);
+
+  const uint16_t mtu = negotiatedMtu.load();
+  const size_t maxNotificationBytes = mtu > 3 ? mtu - 3 : 0;
+  const size_t upper = remaining < sizeof(raw) ? remaining : sizeof(raw);
+  size_t low = 0;
+  size_t high = upper;
+  size_t best = 0;
+  char encoded[481]{};
+  char payload[512]{};
+  SecureJsonAllocator allocator;
+  JsonDocument response(&allocator);
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "rx_chunk";
+  response["transferId"] = transferId;
+  response["offset"] = offset;
+  response["nextOffset"] = offset;
+  response["eof"] = false;
+  response["data"] = "";
+
+  while (low <= high) {
+    const size_t candidate = low + (high - low) / 2;
+    size_t encodedLength = 0;
+    for (size_t i = 0; i < candidate; i += 3) {
+      const size_t left = candidate - i;
+      const uint32_t value = (static_cast<uint32_t>(raw[i]) << 16) |
+                             (left > 1 ? static_cast<uint32_t>(raw[i + 1]) << 8 : 0) |
+                             (left > 2 ? static_cast<uint32_t>(raw[i + 2]) : 0);
+      constexpr char alphabet[] =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      encoded[encodedLength++] = alphabet[(value >> 18) & 0x3f];
+      encoded[encodedLength++] = alphabet[(value >> 12) & 0x3f];
+      encoded[encodedLength++] = left > 1 ? alphabet[(value >> 6) & 0x3f] : '=';
+      encoded[encodedLength++] = left > 2 ? alphabet[value & 0x3f] : '=';
+    }
+    encoded[encodedLength] = '\0';
+    response["data"] = encoded;
+    response["nextOffset"] = offset + candidate;
+    response["eof"] = offset + candidate == totalBytes;
+    const size_t length = serializeJson(response, payload, sizeof(payload));
+    if (length != 0 && length < sizeof(payload) && length <= maxNotificationBytes) {
+      best = candidate;
+      low = candidate + 1;
+    } else {
+      if (candidate == 0) {
+        break;
+      }
+      high = candidate - 1;
+    }
+  }
+
+  if (best == 0 && remaining != 0) {
+    sendResponse(requestId, false, "mtu_too_small");
+    wipeMemory(encoded, sizeof(encoded));
+    wipeMemory(payload, sizeof(payload));
+    wipeMemory(raw, sizeof(raw));
+    return;
+  }
+
+  size_t encodedLength = 0;
+  constexpr char alphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (size_t i = 0; i < best; i += 3) {
+    const size_t left = best - i;
+    const uint32_t value = (static_cast<uint32_t>(raw[i]) << 16) |
+                           (left > 1 ? static_cast<uint32_t>(raw[i + 1]) << 8 : 0) |
+                           (left > 2 ? static_cast<uint32_t>(raw[i + 2]) : 0);
+    encoded[encodedLength++] = alphabet[(value >> 18) & 0x3f];
+    encoded[encodedLength++] = alphabet[(value >> 12) & 0x3f];
+    encoded[encodedLength++] = left > 1 ? alphabet[(value >> 6) & 0x3f] : '=';
+    encoded[encodedLength++] = left > 2 ? alphabet[value & 0x3f] : '=';
+  }
+  encoded[encodedLength] = '\0';
+  response["data"] = encoded;
+  response["nextOffset"] = offset + best;
+  response["eof"] = offset + best == totalBytes;
+  sendUsbRxJson(response);
+  wipeMemory(encoded, sizeof(encoded));
+  wipeMemory(payload, sizeof(payload));
+  wipeMemory(raw, sizeof(raw));
+}
+
+void handleUsbRxCommit(JsonDocument& request, uint32_t requestId) {
+  JsonVariantConst transferValue = request["transferId"];
+  JsonVariantConst totalValue = request["totalBytes"];
+  JsonVariantConst crcValue = request["crc32"];
+  if (!transferValue.is<uint32_t>() || !totalValue.is<uint32_t>() ||
+      !crcValue.is<uint32_t>()) {
+    sendResponse(requestId, false, "invalid_commit");
+    return;
+  }
+  const uint32_t transferId = transferValue.as<uint32_t>();
+  const size_t totalBytes = totalValue.as<uint32_t>();
+  const uint32_t crc32 = crcValue.as<uint32_t>();
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  if (transferId == usbRxLastCommittedId &&
+      totalBytes == usbRxLastCommittedBytes && crc32 == usbRxLastCommittedCrc32) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, true, "rx_committed");
+    return;
+  }
+  if (!usbRxPending || usbRxPendingTransferId != transferId) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, false, "transfer_not_found");
+    return;
+  }
+  if (totalBytes != usbRxPendingBytes || crc32 != usbRxPendingCrc32) {
+    xSemaphoreGive(usbRxMutex);
+    sendResponse(requestId, false, "invalid_commit");
+    return;
+  }
+  usbRxLastCommittedId = usbRxPendingTransferId;
+  usbRxLastCommittedBytes = usbRxPendingBytes;
+  usbRxLastCommittedCrc32 = usbRxPendingCrc32;
+  clearUsbRxLocked();
+  xSemaphoreGive(usbRxMutex);
+  sendResponse(requestId, true, "rx_committed");
+}
+
+void handleUsbRxCancel(uint32_t requestId) {
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  clearUsbRxLocked();
+  xSemaphoreGive(usbRxMutex);
+  sendResponse(requestId, true, "rx_cancelled");
+}
+
+void disableUsbRxOnDisconnect() {
+  xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+  usbRxEnabled.store(false);
+  usbRxDrainBeforeEnable.store(false);
+  clearUsbRxLocked();
+  usbRxLastCommittedId = 0;
+  usbRxLastCommittedBytes = 0;
+  usbRxLastCommittedCrc32 = 0;
+  xSemaphoreGive(usbRxMutex);
 }
 
 const char* connectionState() {
@@ -939,7 +1548,10 @@ void sendInfo(uint32_t requestId) {
   response["deviceId"] = deviceId;
   response["deviceName"] = deviceName;
   response["protocolVersion"] = "1.0";
-  response["protocolExtensionVersion"] = "1.2";
+  response["protocolExtensionVersion"] = "1.3";
+  if (negotiatedMtu.load() >= 500) {
+    response["supportsUsbRx"] = true;
+  }
   response["keyIntervalMs"] = keyIntervalMs.load();
   response["maxCommandBytes"] = kMaxCommandBytes;
   response["maxUsernameBytes"] = kMaxUsernameBytes;
@@ -967,12 +1579,16 @@ void sendCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "capabilities";
-  response["protocolExtensionVersion"] = "1.2";
+  response["protocolExtensionVersion"] = "1.3";
   response["typeTransferTimeoutMs"] = kTypeTransferTimeoutMs;
   response["minFragmentMtu"] = kMinFragmentMtu;
   response["supportsShortcuts"] = true;
   response["supportsInlineText"] = true;
   response["maxInlineTextBytes"] = kMaxInlineTextBytes;
+  if (negotiatedMtu.load() >= 500) {
+    response["supportsUsbRx"] = true;
+    response["rxCapabilities"] = true;
+  }
   JsonArray transferOperations = response["fragmentationOperations"].to<JsonArray>();
   transferOperations.add("typeBegin");
   transferOperations.add("typeChunk");
@@ -1003,7 +1619,7 @@ void sendMacroCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "macroCapabilities";
-  response["protocolExtensionVersion"] = "1.2";
+  response["protocolExtensionVersion"] = "1.3";
   JsonArray modifiers = response["supportedModifiers"].to<JsonArray>();
   modifiers.add("CTRL");
   modifiers.add("ALT");
@@ -1251,6 +1867,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     }
     const bool peerWasBonded = NimBLEDevice::isBonded(info.getIdAddress());
     connectionHandle.store(info.getConnHandle());
+    negotiatedMtu.store(info.getMTU());
     connected.store(true);
     connectionWasBonded.store(peerWasBonded);
     authenticated.store(info.isEncrypted() && info.isAuthenticated() && info.isBonded());
@@ -1269,12 +1886,14 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     }
     authenticated.store(false);
     connected.store(false);
+    negotiatedMtu.store(23);
     connectionWasBonded.store(false);
     eventsSubscribed.store(false);
     connectionHandle.store(UINT16_MAX);
     abortTyping.store(true);
     cancelRequested.store(false);
     clearTypeTransferOnDisconnect();
+    disableUsbRxOnDisconnect();
     lastTypeRequestId = 0;
     sendStatusEvent();
     NimBLEDevice::startAdvertising();
@@ -1295,6 +1914,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     const bool secure = info.isEncrypted() && info.isAuthenticated() && info.isBonded();
     authenticated.store(secure);
     if (!secure) {
+      disableUsbRxOnDisconnect();
       bleServer->disconnect(info);
     } else if (pairingModeActive.exchange(false)) {
       pairingEndedByAuthentication.store(true);
@@ -1319,6 +1939,7 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
 
     std::string payload = characteristic->getValue();
     const uint16_t mtu = info.getMTU();
+    negotiatedMtu.store(mtu);
     const size_t maxWriteBytes = mtu > 3 ? mtu - 3 : 0;
     if (payload.empty() || payload.size() > kMaxCommandBytes ||
         payload.size() > maxWriteBytes) {
@@ -1361,6 +1982,20 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       sendCapabilities(requestId);
     } else if (strcmp(operation, "macroCapabilities") == 0) {
       sendMacroCapabilities(requestId);
+    } else if (strcmp(operation, "rxCapabilities") == 0) {
+      sendUsbRxCapabilities(requestId);
+    } else if (strcmp(operation, "rxEnable") == 0) {
+      handleUsbRxEnable(requestId);
+    } else if (strcmp(operation, "rxDisable") == 0) {
+      handleUsbRxDisable(requestId);
+    } else if (strcmp(operation, "rxStatus") == 0) {
+      handleUsbRxStatus(requestId);
+    } else if (strcmp(operation, "rxRead") == 0) {
+      handleUsbRxRead(request, requestId);
+    } else if (strcmp(operation, "rxCommit") == 0) {
+      handleUsbRxCommit(request, requestId);
+    } else if (strcmp(operation, "rxCancel") == 0) {
+      handleUsbRxCancel(requestId);
     } else if (strcmp(operation, "ping") == 0) {
       sendResponse(requestId, true, "pong");
     } else if (strcmp(operation, "status") == 0) {
@@ -1708,6 +2343,11 @@ void setup() {
     Serial.println("PassMgr transfer: mutex initialization failed");
     abort();
   }
+  usbRxMutex = xSemaphoreCreateMutexStatic(&usbRxMutexStorage);
+  if (usbRxMutex == nullptr) {
+    Serial.println("PassMgr RX: mutex initialization failed");
+    abort();
+  }
   if (!ensureActiveCpu()) {
     Serial.println("PassMgr CPU: startup at full frequency failed");
   }
@@ -1733,6 +2373,7 @@ void setup() {
 void loop() {
   serviceCpuCommandRequest();
   serviceTypeTransferTimeout();
+  serviceUsbSerialRx();
   if (connected.load() && !cpuActiveFailed &&
       getCpuFrequencyMhz() != kCpuActiveMhz) {
     ensureActiveCpu();

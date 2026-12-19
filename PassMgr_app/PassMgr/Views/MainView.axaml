@@ -141,7 +141,7 @@
       <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
     </Style>
     <Style Selector="TextBlock.scheme-header-count.expanded">
-      <Setter Property="Foreground" Value="{Binding #EntrySchemesHeaderLabel.Foreground}" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
     </Style>
     <Style Selector="ToggleButton.text-shortcuts, Button.text-shortcuts-help">
       <Setter Property="Width" Value="48" />
@@ -167,6 +167,40 @@
       <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="Path.receive-inbox">
+      <Setter Property="Stroke" Value="{DynamicResource SecondaryTextBrush}" />
+    </Style>
+    <Style Selector="Path.receive-inbox.active">
+      <Setter Property="Stroke" Value="{DynamicResource SecondaryBrush}" />
+    </Style>
+    <Style Selector="Path.receive-inbox.has-data">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="Path.receive-inbox.error">
+      <Setter Property="Stroke" Value="{DynamicResource ErrorBrush}" />
+    </Style>
+    <Style Selector="Button.receive-action">
+      <Setter Property="Height" Value="48" />
+      <Setter Property="MinWidth" Value="48" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.receive-stop">
+      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="Foreground" Value="#291018" />
+    </Style>
+    <Style Selector="Button.receive-stop /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="Foreground" Value="#291018" />
+    </Style>
+    <Style Selector="Button.receive-stop:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
     </Style>
     <Style Selector="Border.quick-action-editor Button">
       <Setter Property="FontSize" Value="16" />
@@ -460,9 +494,41 @@
       <Border Grid.Row="2" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="16,16,0,0"
               BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12">
         <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="6">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
             <TextBlock Text="WYŚLIJ TEKST" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
-            <ToggleButton Grid.Column="1" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
+            <Button x:Name="ReceiveInboxButton" Grid.Column="1" Classes="icon-button top-bar-action text-shortcuts-help"
+                    Background="{DynamicResource CardSurfaceBrush}"
+                    IsEnabled="{Binding Unlocked}" Click="OpenReceivedDataClicked"
+                    AutomationProperties.Name="{Binding ReceiveIndicatorDescription}"
+                    ToolTip.Tip="{Binding ReceiveIndicatorDescription}">
+              <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path x:Name="ReceiveInboxIcon" Width="24" Height="24" Stretch="None"
+                      Classes="receive-inbox" Classes.active="{Binding ReceiveIndicatorActive}"
+                      Classes.has-data="{Binding ReceiveIndicatorActiveWithData}"
+                      Classes.error="{Binding ReceiveIndicatorError}"
+                      IsVisible="{Binding !ReceiveIndicatorReceiving}" StrokeThickness="2"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      Data="M 3,5 H 21 V 20 H 3 Z M 3,14 H 8 L 10,17 H 14 L 16,14 H 21" />
+                <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryBrush}"
+                      IsVisible="{Binding ReceiveIndicatorReceiving}" StrokeThickness="2"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      Data="M 12,3 V 14 M 8,10 L 12,14 L 16,10 M 4,16 V 20 H 20 V 16" />
+                <Ellipse Width="8" Height="8" Canvas.Left="16" Canvas.Top="0"
+                         Fill="{DynamicResource PrimaryBrush}" IsVisible="{Binding ReceiveIndicatorHasData}" />
+                <Ellipse Width="10" Height="10" Canvas.Left="14" Canvas.Top="0"
+                         Fill="{DynamicResource SecondaryBrush}" IsVisible="{Binding ReceiveIndicatorActive}" />
+                <Path Width="10" Height="10" Canvas.Left="14" Canvas.Top="0" Stretch="None"
+                      Stroke="{DynamicResource OnPrimaryBrush}" StrokeThickness="1.5"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      IsVisible="{Binding ReceiveIndicatorActive}" Data="M 2,5 L 4,7 L 8,3" />
+                <Ellipse Width="10" Height="10" Canvas.Left="14" Canvas.Top="0"
+                         Fill="{DynamicResource ErrorBrush}" IsVisible="{Binding ReceiveIndicatorError}" />
+                <Path Width="10" Height="10" Canvas.Left="14" Canvas.Top="0" Stretch="None"
+                      Stroke="#291018" StrokeThickness="1.5" StrokeLineCap="Round"
+                      IsVisible="{Binding ReceiveIndicatorError}" Data="M 5,2 V 5 M 5,7 V 7.1" />
+              </Canvas>
+            </Button>
+            <ToggleButton Grid.Column="2" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
                           IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Interpretuj sekwencje klawiszowe"
                           ToolTip.Tip="Interpretuj sekwencje klawiszowe">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -474,7 +540,7 @@
                 </Canvas>
               </Viewbox>
             </ToggleButton>
-            <Button Grid.Column="2" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
+            <Button Grid.Column="3" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
                     IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Pomoc sekwencji klawiszowych" ToolTip.Tip="Pomoc">
               <TextBlock Text="?" FontWeight="Bold" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
@@ -1322,5 +1388,71 @@
         </Grid>
       </Border>
     </Grid>
+  <Grid IsVisible="{Binding ReceivedDataOpen}" Background="{DynamicResource DialogOverlayBrush}">
+    <InputPaneAwareDecorator Behavior="Resize">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+              MaxWidth="620" VerticalAlignment="Stretch">
+        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Odebrane dane" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="icon-button top-bar-action" Click="CloseReceivedDataClicked"
+                    AutomationProperties.Name="Zamknij odebrane dane" ToolTip.Tip="Zamknij">
+              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+            </Button>
+          </Grid>
+          <StackPanel Grid.Row="1" Spacing="3">
+            <TextBlock Text="{Binding ReceiveStatusText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding ReceiveBufferText}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+          </StackPanel>
+          <TextBox Grid.Row="2" Text="{Binding ReceivedText}" IsReadOnly="True"
+                   AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
+                   FontFamily="monospace" VerticalContentAlignment="Top"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   AutomationProperties.Name="Treść odebranych danych" />
+          <Button x:Name="ReceiveToggleButton" Grid.Row="3"
+                  Classes.accent="{Binding !ReceiveActive}" Classes.receive-stop="{Binding ReceiveActive}"
+                  Height="56" HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                  IsEnabled="{Binding CanToggleReceive}"
+                  Click="ToggleReceiveClicked">
+            <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Grid Width="20" Height="20">
+                  <Path Width="20" Height="20" Stretch="Uniform" IsVisible="{Binding !ReceiveActive}"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 12,3 V 14 M 8,10 L 12,14 L 16,10 M 4,16 V 20 H 20 V 16" />
+                  <Path Width="20" Height="20" Stretch="Uniform" IsVisible="{Binding ReceiveActive}"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round" Data="M 5,5 H 19 V 19 H 5 Z" />
+                </Grid>
+                <TextBlock Text="{Binding ReceiveToggleText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Viewbox>
+          </Button>
+          <Grid Grid.Row="4" ColumnDefinitions="*,*,*" ColumnSpacing="8">
+            <Button x:Name="ReceiveCopyButton" Classes="receive-action" IsEnabled="{Binding CanReceiveClipboardActions}"
+                    Click="CopyReceivedDataClicked" AutomationProperties.Name="Kopiuj odebrane dane" ToolTip.Tip="Kopiuj">
+              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                    StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                    Data="M 8,8 H 20 V 20 H 8 Z M 4,16 V 4 H 16" />
+            </Button>
+            <Button x:Name="ReceiveShareButton" Grid.Column="1" Classes="receive-action" IsEnabled="{Binding CanReceiveClipboardActions}"
+                    Click="ShareReceivedDataClicked" AutomationProperties.Name="Udostępnij odebrane dane" ToolTip.Tip="Udostępnij">
+              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                    StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                    Data="M 12,3 V 15 M 7,8 L 12,3 L 17,8 M 5,12 V 20 H 19 V 12" />
+            </Button>
+            <Button x:Name="ReceiveClearButton" Grid.Column="2" Classes="receive-action destructive" IsEnabled="{Binding CanReceiveClipboardActions}"
+                    Click="ClearReceivedDataClicked" AutomationProperties.Name="Wyczyść odebrane dane" ToolTip.Tip="Wyczyść">
+              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                    StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                    Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,10 V 17 M 14,10 V 17" />
+            </Button>
+          </Grid>
+        </Grid>
+      </Border>
+    </InputPaneAwareDecorator>
+  </Grid>
   </Grid>
 </UserControl>

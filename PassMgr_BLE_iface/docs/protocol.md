@@ -1,6 +1,6 @@
 # PassMgr BLE / USB HID protocol
 
-Protocol base version **1.0**, with the additive **1.2 extension**, for the
+Protocol base version **1.0**, with additive **1.2** and **1.3 extensions**, for the
 LilyGo T-Dongle-S3 firmware. The phone is the BLE central and sends commands;
 the dongle is the BLE peripheral and acts as a USB HID keyboard connected to
 the computer. BLE is used only for control and delivery of a user-approved
@@ -98,12 +98,15 @@ firmware attempts to release all keys and stops the sequence.
 
 Returns `code:"info"`, `deviceId`, `deviceName`, `protocolVersion`,
 `keyIntervalMs`, `maxCommandBytes`, `maxUsernameBytes`, `maxPasswordBytes`,
-and the supported `operations` list, as before. The 1.2 firmware keeps
+and the supported `operations` list, as before. Firmware 1.3 keeps
 `protocolVersion:"1.0"` as the base-version field and reports these extension
 fields. The `operations` list includes the additive `macroCapabilities`
 operation:
 
-- `protocolExtensionVersion:"1.2"`
+- `protocolExtensionVersion:"1.3"`
+- `supportsUsbRx:true` when the negotiated ATT MTU is at least 500; at smaller
+  MTUs use `capabilities`/`rxCapabilities` to discover the feature without
+  exceeding the legacy 480-byte notification size.
 - `maxSequenceActions:32`
 - `maxCustomTextBytes:256`
 - `maxDelayMs:5000`
@@ -123,14 +126,17 @@ details while keeping `info` small enough for BLE notifications:
 {"v":1,"id":2,"op":"capabilities"}
 ```
 
-The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.2"`,
+The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.3"`,
 `typeTransferTimeoutMs:30000`, and `minFragmentMtu:81`.
 `supportedKeys` contains `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
 `PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
 `ARROW_RIGHT`, `WIN`, `DELETE`, and `INSERT`. `WIN` sends the left GUI key.
 `fragmentationOperations` lists `typeBegin`, `typeChunk`, and `typeCommit`.
 The reply also includes `supportsShortcuts:true`, `supportsInlineText:true`,
-and `maxInlineTextBytes:256`. Other numeric limits are reported by `info`.
+and `maxInlineTextBytes:256`. At an ATT MTU of at least 500 it additionally
+includes `supportsUsbRx:true` and `rxCapabilities:true`; at smaller MTUs use
+the `rxCapabilities` operation directly. Other numeric limits are reported by
+`info`.
 `minFragmentMtu` is the minimum ATT MTU for a one-byte chunk and its largest
 `chunk_received` reply to fit; 483 or greater is still recommended.
 
@@ -140,7 +146,7 @@ and `maxInlineTextBytes:256`. Other numeric limits are reported by `info`.
 {"v":1,"id":3,"op":"macroCapabilities"}
 ```
 
-The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.2"`,
+The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.3"`,
 `supportedModifiers:["CTRL","ALT","SHIFT","WIN","RALT"]`, and
 `supportedKeyRanges:["A-Z","0-9","F1-F12"]`. These ranges denote the individual
 case-sensitive key names `A` through `Z`, `0` through `9`, and `F1` through
@@ -364,6 +370,162 @@ Other transfer errors include `transfer_in_progress`, `transfer_not_found`,
 and `invalid_length`. No HID action is generated until the entire request has
 passed the same validation as an unfragmented `type`.
 
+### USB CDC reverse text channel (extension 1.3)
+
+The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware 1.3
+advertises `protocolExtensionVersion:"1.3"`; at ATT MTU 500 or greater `info`
+also includes `supportsUsbRx:true`. `rxCapabilities` always returns the support
+flag, detailed limits, and operation list. All seven
+operations below are additive. Older applications can continue using their
+existing requests unchanged and may ignore the added fields. The channel is
+disabled by default and is independent of USB HID typing and the fragmented
+`type` upload.
+
+The existing USB CDC `Serial` port at 115200 baud requires the host to assert
+DTR, with RTS disabled, before opening the port. Allow 500 ms after opening for
+the connection to stabilize before sending `PASSMGR-PING`. The port accepts
+this framing only after an authenticated BLE client enables the receiver:
+
+```text
+PASSMGR-RX 1 <totalBytes>\n
+<exactly totalBytes bytes of UTF-8 message body>
+```
+
+The header is ASCII, ends with LF (`0x0a`), and contains an unsigned decimal
+byte count from 0 through 32768. The body immediately follows and is not
+modified, interpreted as a firmware command, logged, saved to flash/NVS, or
+shown on the LCD. It can contain Unicode, CR/LF, tabs, and arbitrary bytes
+including NUL. The count is the UTF-8 byte length, not the character count.
+The header and body may arrive in arbitrarily split USB CDC reads. An
+incomplete header or body expires after 30000 ms of inactivity. A malformed
+header or out-of-range length is rejected before payload allocation. At most
+one complete message is queued; a second valid frame is discarded and reports
+`rx_busy` without replacing the queued message. Data sent while disabled is
+discarded. If a valid frame began while disabled, the firmware retains only
+its expected/remaining byte counters and discards the rest of that frame even
+if it arrives after `rxEnable`; no payload buffer or BLE event is created.
+
+Outside a framed body, the standalone ASCII line `PASSMGR-PING\n` receives
+`PASSMGR-PONG 1.3\n` on CDC. This identity probe is independent of `rxEnable`,
+does not change receiver state, and is never forwarded over BLE. The same bytes
+inside a declared frame body are ordinary content, not a probe. Existing
+diagnostic serial logs remain enabled.
+
+All BLE operations require the existing encrypted, authenticated, bonded BLE
+connection and use the existing `Command` Write Request / `Events` notification
+characteristics. Subscribe to `Events` before using them. Request an ATT MTU
+large enough for the returned metadata; `rxRead` calculates each Base64 chunk
+against the actual negotiated MTU and `sendJson`'s 511-byte serialized JSON
+limit, and emits each response in one notification. Request an MTU of at least
+500 before reading `info` if `supportsUsbRx` is required in that response;
+517 is recommended. `rxCapabilities` fits at the existing minimum MTU 483.
+Practical `rxRead` use requires `minReadMtu`; actual chunks shrink with the
+negotiated MTU. If it cannot fit even a read response, `rxRead` returns
+`mtu_too_small` where the envelope can fit.
+
+```json
+{"v":1,"id":20,"op":"rxCapabilities"}
+```
+
+`rxCapabilities` responds with `code:"rxCapabilities"`,
+`protocolExtensionVersion:"1.3"`, `supportsUsbRx:true`, `maxMessageBytes:32768`,
+`timeoutMs:30000`, `encoding:"UTF-8"`, the framing string, current `attMtu`,
+`maxNotificationBytes` (`min(attMtu-3, 511)`), `maxResponseJsonBytes:511`,
+`minReadMtu:138`, CRC32 variant/representation, and the six receiver
+operations. It
+defines CRC32 as CRC-32/ISO-HDLC (reflected polynomial `0xEDB88320`, initial
+and final XOR `0xFFFFFFFF`). CRC values in JSON are unsigned 32-bit integers
+in decimal notation.
+
+Enable the receiver explicitly:
+
+```json
+{"v":1,"id":21,"op":"rxEnable"}
+```
+
+It responds `code:"rx_enabled"`. Bytes already queued in CDC when enabling are
+drained first; a partial frame that began while disabled is also discarded
+through its declared end before new frames are accepted. Repeating enable is
+idempotent and preserves the current receiver state.
+
+`rxStatus` gives a recoverable snapshot even if an asynchronous event was
+missed:
+
+```json
+{"v":1,"id":22,"op":"rxStatus"}
+```
+
+The `rx_status` response contains booleans `enabled`, `receiving`, and
+`pending`. A pending message also includes `transferId`, `totalBytes`, and
+`crc32`. During an in-progress body it includes `transferId`, `receivedBytes`,
+and `totalBytes`; partial headers have no assigned transfer ID yet.
+
+The receiver emits these `Events` notifications, without request IDs:
+
+```json
+{"v":1,"type":"rxReceiving","transferId":7,"totalBytes":21}
+{"v":1,"type":"rxReady","transferId":7,"totalBytes":21,"crc32":123456789}
+{"v":1,"type":"rxError","code":"timeout"}
+```
+
+`transferId` is independent of BLE request `id`. A missing event never
+consumes the message; query `rxStatus` and then read it explicitly.
+
+`rxRead` reads from an offset in the immutable pending message. The firmware
+chooses the largest Base64 fragment that fits one notification; offsets count
+original message bytes. Repeating the same request/offset returns the same
+data, and reading does not consume any bytes:
+
+```json
+{"v":1,"id":23,"op":"rxRead","transferId":7,"offset":0}
+```
+
+```json
+{"v":1,"id":23,"ok":true,"code":"rx_chunk","transferId":7,"offset":0,"data":"...","nextOffset":200,"eof":false}
+```
+
+Decode `data` from Base64 and continue at `nextOffset`. Continue until `eof`
+is true, then verify the byte length and CRC32 reported in `rxReady`/`rxStatus`.
+An offset beyond the message returns `invalid_offset`; a missing or mismatched
+transfer returns `transfer_not_found`.
+
+Commit only after the client has received and validated the complete message:
+
+```json
+{"v":1,"id":24,"op":"rxCommit","transferId":7,"totalBytes":21,"crc32":123456789}
+```
+
+A matching confirmation responds `code:"rx_committed"` and clears the buffer.
+It must match all three transfer metadata values; `invalid_commit` leaves the
+message intact. Repeating an exact successful commit is idempotent and also
+returns `rx_committed`.
+
+`rxCancel` clears the current partial receive and/or pending message, but keeps
+the channel enabled; it responds `rx_cancelled`. `rxDisable` disables the
+receiver, clears parser/buffer state, and responds `rx_disabled`. BLE
+disconnect or loss of authentication also disables it and securely erases
+its RAM buffer.
+
+Receiver errors are returned asynchronously as `rxError` codes: `invalid_header`
+(malformed or overlong header/length), `rx_busy` (pending message already
+occupies the slot), `insufficient_memory`, and `timeout`. BLE operation errors
+include `invalid_offset`, `transfer_not_found`, `invalid_commit`, and
+`mtu_too_small`. `rxCancel` and `rxDisable` are safe when no message is active.
+
+To send a sample UTF-8 message, run the supplied PowerShell helper from the
+firmware directory. It discovers CDC interfaces with VID/PID `303A:82C1` and
+the CDC interface ID, verifies the device with the PING/PONG exchange, rejects
+ambiguous matches, then sends a Polish multi-line sample:
+
+```powershell
+.\scripts\send_usb_rx.ps1
+```
+
+Pass a different body using `-Text`; no COM number is required. The helper
+uses built-in Windows PowerShell/CIM and serial APIs, needs no administrator
+privileges or extra installation, and does not switch the dongle to a
+bootloader or assert DTR/RTS.
+
 ### `cancel`
 
 ```json
@@ -377,9 +539,10 @@ is aborted.
 
 ## Compatibility and extension
 
-The 1.2 extension is additive: existing operations, UUIDs, request formats,
-`v:1`, and the meaning of existing actions remain unchanged. A 1.0 or 1.1 client
-can continue sending the same requests without modification. New clients should
+The 1.2 and 1.3 extensions are additive: existing operations, UUIDs, request
+formats, `v:1`, and the meaning of existing actions remain unchanged. A 1.0,
+1.1, or 1.2 client can continue sending the same requests without modification.
+New clients should
 use the existing one-write format whenever it fits and use the existing three
 transfer operations only for larger requests. `maxCommandBytes` (480),
 `maxAssembledCommandBytes` (8192), `maxSequenceActions` (32), and `maxDelayMs`
@@ -394,6 +557,11 @@ protocol major version.
 - Credentials exist briefly in RAM while queued/typed and are erased from the
   firmware's job and transfer buffers on completion, cancellation, timeout,
   error, or disconnect.
+- USB CDC RX payloads exist only in the bounded volatile receive buffer; the
+  buffer is wiped on commit, cancellation, disable, timeout, error, or BLE
+  disconnect/authentication loss. No RX payload is sent unless the BLE
+  connection is still encrypted, authenticated, bonded, and subscribed to
+  `Events`.
 - BLE pairing must be completed from the intended Android application/device.
   Remove unknown bonds using the phone's Bluetooth settings; v1 intentionally
   has no unauthenticated remote unpair command.

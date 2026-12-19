@@ -8,6 +8,7 @@
 #include "firmware_extracted.h"
 
 void reset() {
+  clearUsbRxLocked();
   clearPendingJob();
   clearJob(activeJob);
   clearTypeTransferLocked();
@@ -20,6 +21,17 @@ void reset() {
   keyIntervalMs = 50;
   lastTypeRequestId = 0;
   clockMs = 0;
+  usbRxEnabled.store(false);
+  usbRxDrainBeforeEnable.store(false);
+  usbRxNextTransferId = 0;
+  usbRxLastCommittedId = 0;
+  usbRxLastCommittedBytes = 0;
+  usbRxLastCommittedCrc32 = 0;
+  negotiatedMtu.store(517);
+  connected.store(true);
+  authenticated.store(true);
+  eventsSubscribed.store(true);
+  Serial.clear();
   keyboard.writes.clear();
   keyboard.reports.clear();
   keyboard.releases = 0;
@@ -27,6 +39,7 @@ void reset() {
   keyboard.failReport = false;
   events.clear();
   lastJson.clear();
+  eventCharacteristicInstance.notificationCount = 0;
 }
 
 JsonDocument readJson(const std::string& json) {
@@ -307,15 +320,181 @@ void testResponseLimits() {
   reset();
   keyIntervalMs = 500;
   sendInfo(UINT32_MAX);
-  assert(lastJson.size() <= 480);
+  assert(lastJson.size() <= 511);
+  assert(lastJson.find("\"protocolVersion\":\"1.0\"") != std::string::npos);
+  assert(lastJson.find("\"protocolExtensionVersion\":\"1.3\"") != std::string::npos);
+  assert(lastJson.find("\"supportsUsbRx\":true") != std::string::npos);
   assert(lastJson.find("\"macroCapabilities\"") != std::string::npos);
+  negotiatedMtu.store(500);
+  sendInfo(UINT32_MAX);
+  assert(lastJson.size() <= 497);
+  assert(lastJson.find("\"supportsUsbRx\":true") != std::string::npos);
+  sendCapabilities(UINT32_MAX);
+  assert(lastJson.size() <= 497);
+  negotiatedMtu.store(483);
+  sendInfo(UINT32_MAX);
+  assert(lastJson.size() <= 480);
+  assert(lastJson.find("\"supportsUsbRx\"") == std::string::npos);
   sendCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
+  assert(lastJson.find("\"supportsUsbRx\"") == std::string::npos);
+  negotiatedMtu.store(517);
+  sendCapabilities(UINT32_MAX);
+  assert(lastJson.size() <= 511);
   assert(lastJson.find("\"supportsShortcuts\":true") != std::string::npos);
+  assert(lastJson.find("\"supportsUsbRx\":true") != std::string::npos);
+  assert(lastJson.find("\"rxCapabilities\":true") != std::string::npos);
   sendMacroCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
   assert(lastJson.find("\"A-Z\"") != std::string::npos);
   assert(lastJson.find("\"RALT\"") != std::string::npos);
+  sendUsbRxCapabilities(UINT32_MAX);
+  assert(lastJson.size() <= 480);
+  assert(lastJson.find("\"maxMessageBytes\":32768") != std::string::npos);
+  assert(lastJson.find("\"minReadMtu\":138") != std::string::npos);
+  negotiatedMtu.store(483);
+  sendUsbRxCapabilities(UINT32_MAX);
+  assert(lastJson.size() <= 480);
+}
+
+void feedAndService(const std::string& bytes) {
+  Serial.feed(bytes);
+  serviceUsbSerialRx();
+}
+
+void enableUsbRx() {
+  handleUsbRxEnable(1);
+  serviceUsbSerialRx();
+  assert(!usbRxDrainBeforeEnable.load());
+}
+
+void testUsbRxPingAndFraming() {
+  reset();
+  const std::string crcVector = "123456789";
+  assert(calculateUsbRxCrc32(
+             reinterpret_cast<const uint8_t*>(crcVector.data()), crcVector.size()) ==
+         0xcbf43926U);
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(!usbRxEnabled.load() && !usbRxPending);
+  assert(events.empty());
+  handleUsbRxStatus(2);
+  assert(lastJson.find("\"receiving\":false") != std::string::npos);
+
+  feedAndService("PASSMGR-RX 1 ");
+  handleUsbRxStatus(3);
+  assert(lastJson.find("\"receiving\":false") != std::string::npos);
+  assert(!usbRxPending);
+  enableUsbRx();
+  feedAndService("4\nold!");
+  assert(!usbRxPending);
+
+  const std::string text =
+      "\xc5\xbb\xc3\xb3\xc5\x82\xc4\x87\nPASSMGR-PING\nsecond\tline\r!";
+  const std::string header = "PASSMGR-RX 1 " + std::to_string(text.size());
+  feedAndService("PASSMGR-RX 1 ");
+  feedAndService(header.substr(13));
+  feedAndService("\n" + text.substr(0, 5));
+  feedAndService(text.substr(5));
+  assert(usbRxPending);
+  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(usbRxPendingBytes == text.size());
+  assert(usbRxBuffer != nullptr);
+  assert(memcmp(usbRxBuffer, text.data(), text.size()) == 0);
+  assert(usbRxPendingCrc32 ==
+         calculateUsbRxCrc32(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+
+  handleUsbRxStatus(2);
+  assert(lastJson.find("\"pending\":true") != std::string::npos);
+  assert(lastJson.find("\"totalBytes\":" + std::to_string(text.size())) != std::string::npos);
+  const uint32_t transferId = usbRxPendingTransferId;
+  negotiatedMtu.store(128);
+  JsonDocument readRequest;
+  readRequest["transferId"] = transferId;
+  readRequest["offset"] = 0;
+  handleUsbRxRead(readRequest, 3);
+  const std::string firstRead = lastJson;
+  assert(firstRead.size() <= 125);
+  const std::string firstData = readJson(firstRead)["data"].as<const char*>();
+  handleUsbRxRead(readRequest, 4);
+  const std::string repeatedData = readJson(lastJson)["data"].as<const char*>();
+  assert(firstData == repeatedData);
+  assert(usbRxPending);
+  const size_t notifications = eventCharacteristicInstance.notificationCount;
+  eventsSubscribed.store(false);
+  handleUsbRxRead(readRequest, 4);
+  assert(eventCharacteristicInstance.notificationCount == notifications);
+  eventsSubscribed.store(true);
+  authenticated.store(false);
+  handleUsbRxRead(readRequest, 4);
+  assert(eventCharacteristicInstance.notificationCount == notifications);
+  authenticated.store(true);
+
+  JsonDocument invalidCommit;
+  invalidCommit["transferId"] = transferId;
+  invalidCommit["totalBytes"] = text.size();
+  invalidCommit["crc32"] = usbRxPendingCrc32 ^ 1U;
+  handleUsbRxCommit(invalidCommit, 5);
+  assert(usbRxPending && events.back() == "invalid_commit");
+  invalidCommit["crc32"] = usbRxPendingCrc32;
+  handleUsbRxCommit(invalidCommit, 6);
+  assert(!usbRxPending && events.back() == "rx_committed");
+  handleUsbRxCommit(invalidCommit, 7);
+  assert(events.back() == "rx_committed");
+}
+
+void testUsbRxInvalidLengthTimeoutAndDisconnect() {
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 32769\n");
+  assert(!usbRxPending && lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
+  feedAndService("PASSMGR-RX 1 nope\n");
+  assert(lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
+
+  feedAndService("PASSMGR-RX 1 8\nabc");
+  assert(usbRxParserState == UsbRxParserState::Body && usbRxBuffer != nullptr);
+  clockMs += kUsbRxTimeoutMs;
+  serviceUsbSerialRx();
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+  assert(lastJson.find("\"code\":\"timeout\"") != std::string::npos);
+
+  feedAndService("PASSMGR-RX 1 4\ntest");
+  assert(usbRxPending);
+  handleUsbRxDisable(8);
+  assert(!usbRxEnabled.load() && !usbRxPending && usbRxBuffer == nullptr);
+  assert(events.back() == "rx_disabled");
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 4\ntest");
+  assert(usbRxPending);
+  disableUsbRxOnDisconnect();
+  assert(!usbRxEnabled.load() && !usbRxPending && usbRxBuffer == nullptr);
+}
+
+void testUsbRxBusyBufferAndPingIsolation() {
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 3\none");
+  assert(usbRxPending);
+  const std::string original(reinterpret_cast<const char*>(usbRxBuffer), usbRxPendingBytes);
+  feedAndService("PASSMGR-RX 1 3\ntwo");
+  assert(usbRxPending);
+  assert(std::string(reinterpret_cast<const char*>(usbRxBuffer), usbRxPendingBytes) == original);
+  assert(lastJson.find("\"type\":\"rxError\"") != std::string::npos);
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(usbRxPending);
+}
+
+void testUsbRxDiscardAcrossEnable() {
+  reset();
+  feedAndService("PASSMGR-RX 1 5\nab");
+  assert(usbRxDiscardOnly && usbRxBuffer == nullptr && !usbRxPending);
+  enableUsbRx();
+  feedAndService("cde");
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+  feedAndService("PASSMGR-RX 1 2\nok");
+  assert(usbRxPending && usbRxPendingBytes == 2);
+  assert(memcmp(usbRxBuffer, "ok", 2) == 0);
 }
 
 int main() {
@@ -325,5 +504,9 @@ int main() {
   testFragmentationAndLimits();
   testCancellation();
   testResponseLimits();
-  std::puts("PASS: firmware parser, HID scheduling, cancellation, fragmentation and limits");
+  testUsbRxPingAndFraming();
+  testUsbRxInvalidLengthTimeoutAndDisconnect();
+  testUsbRxBusyBufferAndPingIsolation();
+  testUsbRxDiscardAcrossEnable();
+  std::puts("PASS: firmware parser, HID scheduling, cancellation, fragmentation, USB RX and limits");
 }

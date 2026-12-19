@@ -37,6 +37,9 @@ public partial class MainView : UserControl
     private bool _generateLongPressTriggered;
     private IPointer? _schemeActionDismissPointer;
     private Point _schemeActionDismissStart;
+    private CancellationTokenSource? _receiveHold;
+    private IPointer? _receivePointer;
+    private bool _receiveLongPressTriggered;
 
     public MainView()
     {
@@ -47,11 +50,18 @@ public partial class MainView : UserControl
         generateButton.AddHandler(PointerReleasedEvent, GeneratePasswordReleased, RoutingStrategies.Tunnel, true);
         generateButton.AddHandler(PointerCaptureLostEvent, GeneratePasswordCaptureLost,
             RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
+        var receiveButton = this.FindControl<Button>("ReceiveInboxButton")!;
+        receiveButton.AddHandler(PointerPressedEvent, ReceivePressed, RoutingStrategies.Tunnel, true);
+        receiveButton.AddHandler(PointerMovedEvent, ReceiveMoved, RoutingStrategies.Tunnel, true);
+        receiveButton.AddHandler(PointerReleasedEvent, ReceiveReleased, RoutingStrategies.Tunnel, true);
+        receiveButton.AddHandler(PointerCaptureLostEvent, ReceiveCaptureLost,
+            RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
         Loaded += MainViewLoaded;
         Unloaded += MainViewUnloaded;
         App.CloseTextDrawer = () =>
         {
             if (DataContext is not MainViewModel vm) return false;
+            if (vm.CloseReceivedData()) return true;
             if (vm.SchemeActionOverlayOpen)
             {
                 vm.CloseSchemeAction();
@@ -65,6 +75,65 @@ public partial class MainView : UserControl
             return vm.CloseTextDrawer();
         };
         App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
+    }
+
+    private void ReceivePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not MainViewModel vm || !vm.Unlocked ||
+            e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
+        _receivePointer = e.Pointer;
+        _receiveLongPressTriggered = false;
+        var hold = _receiveHold = new CancellationTokenSource();
+        e.Pointer.Capture(button);
+        _ = ReceiveHoldAsync(vm, hold.Token);
+    }
+
+    private async Task ReceiveHoldAsync(MainViewModel vm, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(500, token);
+            if (!token.IsCancellationRequested)
+            {
+                _receiveLongPressTriggered = true;
+                await vm.ToggleReceiveAsync();
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void ReceiveMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Button button || e.Pointer != _receivePointer) return;
+        var point = e.GetPosition(button);
+        if (point.X < 0 || point.Y < 0 || point.X > button.Bounds.Width || point.Y > button.Bounds.Height)
+        {
+            _receiveHold?.Cancel();
+            _receivePointer = null;
+            e.Pointer.Capture(null);
+        }
+    }
+
+    private void ReceiveReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != _receivePointer) return;
+        var wasLongPress = _receiveLongPressTriggered;
+        _receiveHold?.Cancel();
+        _receiveHold = null;
+        _receivePointer = null;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+        if (!wasLongPress && DataContext is MainViewModel vm)
+            vm.OpenReceivedData();
+    }
+
+    private void ReceiveCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (e.Pointer == _receivePointer)
+        {
+            _receiveHold?.Cancel();
+            _receivePointer = null;
+        }
     }
 
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)
@@ -88,6 +157,9 @@ public partial class MainView : UserControl
         _pressedGenerateButton = null;
         _generatePointer = null;
         CancelGeneratePasswordHold();
+        _receiveHold?.Cancel();
+        _receiveHold = null;
+        _receivePointer = null;
     }
 
     private void ViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -133,6 +205,43 @@ public partial class MainView : UserControl
         var bottom = card?.TranslatePoint(new Point(0, card.Bounds.Height), this)?.Y ?? 0;
         vm.SetDrawerHeight(height, Math.Clamp(bottom, 0, Math.Max(0, height - 60)));
     }
+
+    private void OpenReceivedDataClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.OpenReceivedData();
+
+    private void CloseReceivedDataClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.CloseReceivedData();
+
+    private async void ToggleReceiveClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.ToggleReceiveAsync();
+    }
+
+    private async void CopyReceivedDataClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
+                ?? throw new InvalidOperationException("Schowek jest niedostępny.");
+            await clipboard.SetTextAsync(vm.ReceivedText);
+            App.ClipboardRegisterOwnText?.Invoke(vm.ReceivedText);
+        }
+        catch (Exception ex)
+        {
+            vm.ReceiveStatusText = "Nie udało się skopiować danych: " + ex.Message;
+        }
+    }
+
+    private void ShareReceivedDataClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            App.ShareReceivedText?.Invoke(vm.ReceivedText);
+    }
+
+    private void ClearReceivedDataClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.ClearReceivedData();
 
     private async void ToggleTextDrawerClicked(object? sender, RoutedEventArgs e)
     {

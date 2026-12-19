@@ -20,25 +20,35 @@ $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 The PlatformIO environment uses the application CDC port (`COM14` in the
 current setup). Upload opens that port at 1200 baud to request ROM bootloader
 mode, waits for the bootloader's new USB serial port, and then runs esptool.
-After flashing, esptool resets the dongle and the application re-enumerates as
-the CDC/HID composite device. Do not select the ROM bootloader port as
-`upload_port`; it disappears when the application is running.
+After flashing, esptool attempts to reset the dongle; the application should
+re-enumerate as a CDC/HID composite device. Do not select the ROM bootloader
+port as `upload_port` when starting an upload from the running application.
 
 If automatic upload fails, hold BOOT while reconnecting the dongle to enter
-download mode, release BOOT, then retry. If the screen remains black after a
-successful upload and the port still identifies as USB Serial/JTAG, the board
-may still be in the bootloader. Disconnect and reconnect it without holding
-BOOT. Alternatively, while it is in download mode, restart it with:
+download mode, release BOOT, then retry.
+
+### Restart after flashing
+
+The default esptool reset via RTS may leave the dongle in the bootloader even
+after a successful, hash-verified upload. If the screen remains black and the
+port still identifies as USB Serial/JTAG (`VID_303A&PID_1001&MI_00`), close
+any serial monitor and run the following in PowerShell. Replace `COM5` with
+the current bootloader port of the intended dongle:
 
 ```powershell
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" `
   "$env:USERPROFILE\.platformio\packages\tool-esptoolpy\esptool.py" `
-  --chip esp32s3 --port COM13 --before no_reset --after watchdog_reset chip_id
+  --chip esp32s3 --port COM5 --before no_reset --after watchdog_reset run
 ```
 
-In normal operation USB changes to TinyUSB HID and CDC, and Windows may assign
-the serial interface a different COM number. Use that number for the monitor;
-the bootloader's upload port may still be `COM13`.
+This watchdog restart was verified on the T-Dongle-S3 with esptool 4.11.0.
+Windows may report a serial exception because the bootloader port disappears
+during the reset; this alone does not confirm success. Check that the normal
+CDC interface (`VID_303A&PID_1001&MI_01`) appears, possibly under a different
+COM number, and verify `PASSMGR-PING` / `PASSMGR-PONG 1.3` with DTR enabled,
+RTS disabled, and a 500 ms wait after opening. In the verified case COM5
+became COM6. If the application does not start, disconnect and reconnect the
+dongle without holding BOOT.
 
 The project includes its own board definition in `boards/` because the
 PlatformIO release used here does not ship LilyGo's `dongles3` board profile.
@@ -80,7 +90,15 @@ replace testing BLE and USB timing and stability on the actual device.
 ## Protocol
 
 Discovery, BLE security, GATT UUIDs, request/response JSON, command limits,
-and keyboard actions are specified in [docs/protocol.md](docs/protocol.md).
+keyboard actions, and the 1.3 USB CDC receive channel are specified in
+[docs/protocol.md](docs/protocol.md).
+
+To send a UTF-8 sample over the active CDC port without entering bootloader
+mode, run `.\scripts\send_usb_rx.ps1` in PowerShell. The script locates the
+board's CDC interface, verifies it with `PASSMGR-PING`/`PASSMGR-PONG`, and
+refuses ambiguous or busy matches before sending a frame. USB CDC requires DTR
+enabled and RTS disabled; the script waits 500 ms after opening before probing.
+The BLE client must enable `rxEnable` first.
 
 ## Host protocol tests
 
@@ -91,6 +109,7 @@ Visual Studio C++ developer command prompt:
 python test\host\run_tests.py
 ```
 
-The tests execute the firmware's parser, transfer, and typing code with mocked
-BLE and USB HID; they do not replace testing on the physical device.
+The tests execute the firmware's parser, USB RX framing/CRC/read lifecycle,
+transfer, and typing code with mocked BLE, Serial, and USB HID; they do not
+replace testing on the physical device.
 

@@ -27,6 +27,7 @@ def main():
             section("bool copyAsciiText(", "void sendInfo("),
             section("void sendInfo(", "bool typeTransferInProgress("),
             section("bool typeTransferInProgress(", "class ServerCallbacks"),
+            section("bool rxNotificationReady()", "const char* connectionState()"),
             section("void finishTyping(", "void initializeDisplay("),
         ]
     )
