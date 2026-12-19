@@ -159,6 +159,10 @@ odblokowania.
    interpretacja jest **włączona**; edycja i wklejanie nie zmieniają
    przełącznika. Po wyłączeniu znaczniki są wysyłane jako tekst. Przycisk
    `?` pokazuje klawisze, modyfikatory i DELAY dostępne w połączonym donglu.
+   Przycisk ENTER między odbiornikiem a `{ }` opcjonalnie naciska ENTER po
+   całej transmisji, niezależnie od interpretacji znaczników. Nie dodaje
+   kolejnego, jeśli ostatnim naciśniętym klawiszem jest już ENTER. Ustawienie
+   jest domyślnie wyłączone i zapamiętywane; nie zmienia tekstu ani schowka.
 4. Suwak ustawia odstęp między naciśnięciami, także wewnątrz tekstu:
    5–50 ms co 5 ms, domyślnie 10 ms. Firmware akceptuje minimum 10 ms,
    więc wybór 5 ms blokuje wysyłanie i wyświetla komunikat. Ustawienie

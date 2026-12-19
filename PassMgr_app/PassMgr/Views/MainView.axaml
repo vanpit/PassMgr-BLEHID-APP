@@ -497,8 +497,8 @@
       <Border Grid.Row="2" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="16,16,0,0"
               BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12">
         <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="6">
-          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
-            <TextBlock Text="WYŚLIJ TEKST" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4">
+            <TextBlock Text="WYŚLIJ TEKST" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
             <Button x:Name="ReceiveInboxButton" Grid.Column="1" Classes="icon-button top-bar-action text-shortcuts-help"
                     Background="{DynamicResource CardSurfaceBrush}"
                     IsEnabled="{Binding Unlocked}" Click="OpenReceivedDataClicked"
@@ -531,7 +531,19 @@
                       IsVisible="{Binding ReceiveIndicatorError}" Data="M 5,2 V 5 M 5,7 V 7.1" />
               </Canvas>
             </Button>
-            <ToggleButton Grid.Column="2" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
+            <ToggleButton x:Name="AppendEnterButton" Grid.Column="2" Classes="text-shortcuts" IsChecked="{Binding AppendEnterOnSend}"
+                          IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Automatyczny ENTER po wysłaniu"
+                          ToolTip.Tip="Automatyczny ENTER po wysłaniu">
+              <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Canvas Width="24" Height="24">
+                  <Path Width="24" Height="24" Stretch="None"
+                        Stroke="{Binding $parent[ToggleButton].Foreground}" StrokeThickness="2"
+                        StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 20,4 V 11 C 20,13.2 18.2,15 16,15 H 4 M 9,10 L 4,15 L 9,20" />
+                </Canvas>
+              </Viewbox>
+            </ToggleButton>
+            <ToggleButton Grid.Column="3" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
                           IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Interpretuj sekwencje klawiszowe"
                           ToolTip.Tip="Interpretuj sekwencje klawiszowe">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -543,7 +555,7 @@
                 </Canvas>
               </Viewbox>
             </ToggleButton>
-            <Button Grid.Column="3" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
+            <Button Grid.Column="4" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
                     IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Pomoc sekwencji klawiszowych" ToolTip.Tip="Pomoc">
               <TextBlock Text="?" FontWeight="Bold" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>

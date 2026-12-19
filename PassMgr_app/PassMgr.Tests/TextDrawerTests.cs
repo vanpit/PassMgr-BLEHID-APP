@@ -246,6 +246,57 @@ public class TextDrawerTests
         Assert.Equal(vm.DrawerText, string.Concat(ble.Sent.Items.Select(item => item.Step.Text)));
     }
 
+    [Theory]
+    [InlineData("one line", true, true)]
+    [InlineData("one\nsecond", true, true)]
+    [InlineData("line\n", true, false)]
+    [InlineData("line\r\n", false, false)]
+    [InlineData("line\r", true, false)]
+    [InlineData("{{@SRT:ENTER}}", true, false)]
+    [InlineData("{{@SRT:SHIFT+ENTER}}", true, false)]
+    [InlineData("{{@SRT:ENTER}}{{@SRT:DELAY:5}}", true, false)]
+    [InlineData("{{@SRT:ENTER}}", false, true)]
+    [InlineData("{{@SRT:TAB}}", true, true)]
+    public async Task AppendEnterUsesPreparedSequenceWithoutChangingDrawer(string text, bool interpret, bool appended)
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null)
+        {
+            DrawerText = text, InterpretTextShortcuts = interpret, AppendEnterOnSend = true
+        };
+        await vm.SendDrawerTextAsync();
+        Assert.NotNull(ble.Sent);
+        Assert.Equal(appended, ble.Sent.Items.Last().IsAppendedEnter);
+        Assert.Equal(text, vm.DrawerText);
+        Assert.Equal("Wysyłanie zakończone.", vm.TextTransferMessage);
+    }
+
+    [Fact]
+    public async Task AppendEnterPreferencePersistsAndCannotChangeDuringSend()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var settings = new MemoryAutoPasteSettings();
+        var ble = new FakeBle { Completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var vm = new MainViewModel(vault, ble, null, autoPasteSettings: settings) { DrawerText = "text" };
+        Assert.False(vm.AppendEnterOnSend);
+        vm.AppendEnterOnSend = true;
+        Assert.True(settings.AppendEnterOnSend);
+        Assert.True(new MainViewModel(vault, null, null, autoPasteSettings: settings).AppendEnterOnSend);
+
+        var send = vm.SendDrawerTextAsync();
+        await ble.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.AppendEnterOnSend = false;
+        Assert.True(vm.AppendEnterOnSend);
+        Assert.True(settings.AppendEnterOnSend);
+        Assert.NotEqual("Wysyłanie zakończone.", vm.TextTransferMessage);
+        vm.StopDrawerText();
+        await send;
+        Assert.Contains("zatrzymano", vm.TextTransferMessage);
+        vm.AppendEnterOnSend = false;
+        Assert.False(new MainViewModel(vault, null, null, autoPasteSettings: settings).AppendEnterOnSend);
+    }
+
     [Fact]
     public void DelayResetsOnlyForNewClipboardContentOrClear()
     {
@@ -474,5 +525,7 @@ public class TextDrawerTests
     {
         public bool AutoPasteOnDrawerOpen { get; set; } = true;
         public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
+        public bool AppendEnterOnSend { get; private set; }
+        public void SetAppendEnterOnSend(bool enabled) => AppendEnterOnSend = enabled;
     }
 }

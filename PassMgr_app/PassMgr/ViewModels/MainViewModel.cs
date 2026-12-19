@@ -50,6 +50,7 @@ public partial class MainViewModel : ViewModelBase
     private long _clipboardReadVersion;
     private long _automaticClipboardReadVersion;
     private bool _autoPasteOnDrawerOpen = true;
+    private bool _appendEnterOnSend;
     private InputScheme? _pendingScheme;
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
@@ -124,6 +125,29 @@ public partial class MainViewModel : ViewModelBase
     {
         get => _autoPasteOnDrawerOpen;
         private set => SetProperty(ref _autoPasteOnDrawerOpen, value);
+    }
+    public bool AppendEnterOnSend
+    {
+        get => _appendEnterOnSend;
+        set
+        {
+            if (value == _appendEnterOnSend) return;
+            if (Busy || TextSending)
+            {
+                OnPropertyChanged();
+                return;
+            }
+            try
+            {
+                _autoPasteSettings?.SetAppendEnterOnSend(value);
+                SetProperty(ref _appendEnterOnSend, value);
+            }
+            catch (Exception ex)
+            {
+                OnPropertyChanged();
+                TextTransferMessage = "Nie udało się zapisać ustawienia automatycznego ENTER: " + ex.Message;
+            }
+        }
     }
     [ObservableProperty] public partial bool TextSending { get; private set; }
     [ObservableProperty] public partial bool InterpretTextShortcuts { get; set; } = true;
@@ -283,6 +307,7 @@ public partial class MainViewModel : ViewModelBase
         _receivedDataStore = receivedDataStore;
         _autoPasteSettings = autoPasteSettings;
         _autoPasteOnDrawerOpen = autoPasteSettings?.AutoPasteOnDrawerOpen ?? true;
+        _appendEnterOnSend = autoPasteSettings?.AppendEnterOnSend ?? false;
         _receiveBuffer = new ReceiveBuffer();
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
@@ -922,6 +947,7 @@ public partial class MainViewModel : ViewModelBase
         var target = _ble.ActiveDeviceId;
         var text = DrawerText;
         var interpret = InterpretTextShortcuts;
+        var appendEnter = AppendEnterOnSend;
         TextTransferMessage = "";
         TextSent = 0;
         using var cancellation = new CancellationTokenSource();
@@ -931,6 +957,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var parsed = await Task.Run(() => TextShortcutParser.Parse(text, interpret, cancellation.Token), cancellation.Token);
+            if (appendEnter) parsed = TextTransfer.AppendEnter(parsed, text.Length);
             await _ble.SendTextAsync(parsed, (int)TextDelay, target,
                 new Progress<int>(value => TextSent = value), cancellation.Token);
             TextTransferMessage = "Wysyłanie zakończone.";

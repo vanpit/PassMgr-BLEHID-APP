@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using PassMgr.Ble;
 using PassMgr.Vault;
@@ -24,6 +25,59 @@ public sealed class ReceivePresentationTests : IDisposable
     private readonly HeadlessUnitTestSession _session = HeadlessUnitTestSession.StartNew(typeof(GestureTestApp));
 
     public void Dispose() => _session.Dispose();
+
+    [Theory]
+    [InlineData(320, false)]
+    [InlineData(320, true)]
+    [InlineData(360, false)]
+    [InlineData(360, true)]
+    public Task DrawerHeaderKeepsButtonsCenteredAndVisible(double width, bool light) => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new ReceiveBle(), null) { Unlocked = true, TextDrawerOpen = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window
+        {
+            Width = width, Height = 750, FontSize = 28, Content = view,
+            RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark
+        };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            using (window.CaptureRenderedFrame()) { }
+            var inbox = view.FindControl<Button>("ReceiveInboxButton")!;
+            var enter = view.FindControl<ToggleButton>("AppendEnterButton")!;
+            var braces = window.GetVisualDescendants().OfType<ToggleButton>()
+                .Single(button => AutomationProperties.GetName(button) == "Interpretuj sekwencje klawiszowe");
+            var help = window.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Pomoc sekwencji klawiszowych");
+            var buttons = new Control[] { inbox, enter, braces, help };
+            var header = Assert.IsType<Grid>(inbox.Parent);
+            foreach (var button in buttons)
+            {
+                Assert.Equal(new Size(48, 48), button.Bounds.Size);
+                var position = button.TranslatePoint(new Point(), header)!.Value;
+                Assert.InRange(position.X, 0, header.Bounds.Width - button.Bounds.Width);
+            }
+            for (var i = 1; i < buttons.Length; i++)
+                Assert.Equal(4, buttons[i].Bounds.X - buttons[i - 1].Bounds.Right, 2);
+            var icon = Assert.IsType<Viewbox>(enter.Content);
+            Assert.Equal(new Size(24, 24), icon.Bounds.Size);
+            var iconPosition = icon.TranslatePoint(new Point(), enter)!.Value;
+            Assert.InRange(Math.Abs(iconPosition.X + 12 - enter.Bounds.Width / 2), 0, 1);
+            Assert.InRange(Math.Abs(iconPosition.Y + 12 - enter.Bounds.Height / 2), 0, 1);
+            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, Color.Parse("#36D6BD"));
+            Assert.Equal(Color.Parse("#24364D"), ((ISolidColorBrush)enter.Background!).Color);
+            vm.AppendEnterOnSend = true;
+            window.UpdateLayout();
+            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, ((ISolidColorBrush)enter.Background!).Color);
+            vm.Busy = true;
+            Assert.False(enter.IsEnabled);
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
 
     [Fact]
     public Task IndicatorFollowsReceiverBufferAndError() => _session.Dispatch(async () =>
@@ -337,6 +391,8 @@ public sealed class ReceivePresentationTests : IDisposable
     {
         public bool AutoPasteOnDrawerOpen { get; private set; } = true;
         public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
+        public bool AppendEnterOnSend { get; private set; }
+        public void SetAppendEnterOnSend(bool enabled) => AppendEnterOnSend = enabled;
     }
 
     private sealed class ReceiveBle : IBleService

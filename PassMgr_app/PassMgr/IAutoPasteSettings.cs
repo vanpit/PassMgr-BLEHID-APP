@@ -4,4 +4,6 @@ public interface IAutoPasteSettings
 {
     bool AutoPasteOnDrawerOpen { get; }
     void SetAutoPasteOnDrawerOpen(bool enabled);
+    bool AppendEnterOnSend { get; }
+    void SetAppendEnterOnSend(bool enabled);
 }

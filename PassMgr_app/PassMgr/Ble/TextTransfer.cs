@@ -15,6 +15,19 @@ public static class TextTransfer
     // At 100 ms per key, a request occupies the keyboard for at most about two seconds.
     public const int MaximumKeysPerChunk = 20;
 
+    public static ParsedTextTransfer AppendEnter(ParsedTextTransfer parsed, int sourceLength)
+    {
+        var lastKey = parsed.Items.LastOrDefault(item => item.Step.Type != QuickActionStepType.Delay)?.Step;
+        if (lastKey is not null &&
+            lastKey.Type is QuickActionStepType.Key or QuickActionStepType.Shortcut &&
+            lastKey.Key == "ENTER")
+            return parsed;
+        var items = parsed.Items.ToList();
+        items.Add(new TextTransferItem(new QuickActionStep(QuickActionStepType.Key, "ENTER"),
+            0, sourceLength + 1, IsAppendedEnter: true));
+        return new ParsedTextTransfer(items);
+    }
+
     public static IReadOnlyList<TextTransferChunk> Prepare(string text, int extension, int maxTextBytes,
         int maxActions, int maxCommandBytes, bool supportsEnter, bool supportsTab,
         CancellationToken cancellationToken = default)
@@ -69,7 +82,7 @@ public static class TextTransfer
         {
             cancellationToken.ThrowIfCancellationRequested();
             var step = item.Step;
-            if (step.Type == QuickActionStepType.Delay) Flush();
+            if (step.Type == QuickActionStepType.Delay || item.IsAppendedEnter) Flush();
             while (true)
             {
                 var candidate = new List<QuickActionStep>(steps);

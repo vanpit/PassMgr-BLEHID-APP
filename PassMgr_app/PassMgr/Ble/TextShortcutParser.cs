@@ -6,7 +6,7 @@ using System.Threading;
 
 namespace PassMgr.Ble;
 
-public sealed record TextTransferItem(QuickActionStep Step, int SourceLength, int Position);
+public sealed record TextTransferItem(QuickActionStep Step, int SourceLength, int Position, bool IsAppendedEnter = false);
 public sealed record ParsedTextTransfer(IReadOnlyList<TextTransferItem> Items);
 
 public static class TextShortcutParser

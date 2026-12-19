@@ -129,6 +129,54 @@ public class TextTransferTests
         Assert.Equal(new[] { 20 }, reports);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AppendedEnterIsSeparateAndNotSentAfterCancellationOrError(bool cancel)
+    {
+        const string text = "short text";
+        var parsed = TextTransfer.AppendEnter(TextShortcutParser.Parse(text, true), text.Length);
+        var keys = new HashSet<string> { "ENTER", "TAB" };
+        var capabilities = new TextTransferCapabilities(1, 256, 32, 480, keys, new HashSet<string>(), false, 5000);
+        var chunks = TextTransfer.Prepare(parsed, capabilities);
+        Assert.Equal(2, chunks.Count);
+        Assert.Equal("ENTER", Assert.Single(chunks[1].Steps).Key);
+        Assert.Equal(0, chunks[1].SourceLength);
+        using var cts = new CancellationTokenSource();
+        var calls = 0;
+        var send = TextTransfer.SendAsync(chunks, _ =>
+        {
+            calls++;
+            if (cancel) cts.Cancel();
+            else throw new InvalidOperationException("connection failed");
+            return Task.CompletedTask;
+        }, new InlineProgress<int>(_ => { }), cts.Token);
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => send);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task AppendedEnterWaitsForFinalAcknowledgement()
+    {
+        var parsed = TextTransfer.AppendEnter(TextShortcutParser.Parse(new string('x', 45), true), 45);
+        var capabilities = new TextTransferCapabilities(1, 256, 32, 480,
+            new HashSet<string> { "ENTER" }, new HashSet<string>(), false, 5000);
+        var chunks = TextTransfer.Prepare(parsed, capabilities);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var send = TextTransfer.SendAsync(chunks, _ =>
+        {
+            calls++;
+            return calls == chunks.Count ? completion.Task : Task.CompletedTask;
+        }, new InlineProgress<int>(_ => { }), CancellationToken.None);
+        Assert.Equal(chunks.Count, calls);
+        Assert.False(send.IsCompleted);
+        completion.SetResult();
+        await send;
+        Assert.Equal(1, chunks.SelectMany(c => c.Steps).Count(s => s.Key == "ENTER"));
+    }
+
     [Fact]
     public async Task MissingReplyTimesOutWithoutSendingNextChunk()
     {

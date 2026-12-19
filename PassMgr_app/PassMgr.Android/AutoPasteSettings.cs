@@ -7,6 +7,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
 {
     private const string PreferencesName = "passmgr_app";
     private const string SettingName = "auto_paste_on_drawer_open";
+    private const string AppendEnterSettingName = "append_enter_on_send";
     private readonly ISharedPreferences _preferences;
 
     public AutoPasteSettings(Context context)
@@ -16,6 +17,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
     }
 
     public bool AutoPasteOnDrawerOpen => _preferences.GetBoolean(SettingName, true);
+    public bool AppendEnterOnSend => _preferences.GetBoolean(AppendEnterSettingName, false);
 
     public void SetAutoPasteOnDrawerOpen(bool enabled)
     {
@@ -24,5 +26,14 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         editor.PutBoolean(SettingName, enabled);
         if (!editor.Commit())
             throw new InvalidOperationException("Nie można zapisać ustawienia automatycznego wklejania.");
+    }
+
+    public void SetAppendEnterOnSend(bool enabled)
+    {
+        var editor = _preferences.Edit()
+            ?? throw new InvalidOperationException("Nie można zapisać ustawienia automatycznego ENTER.");
+        editor.PutBoolean(AppendEnterSettingName, enabled);
+        if (!editor.Commit())
+            throw new InvalidOperationException("Nie można zapisać ustawienia automatycznego ENTER.");
     }
 }
