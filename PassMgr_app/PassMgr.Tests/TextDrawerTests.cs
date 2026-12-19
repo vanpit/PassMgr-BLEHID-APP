@@ -298,10 +298,16 @@ public class TextDrawerTests
     }
 
     [Fact]
-    public void DelayResetsOnlyForNewClipboardContentOrClear()
+    public void DelayPersistsAcrossContentChangesAndRestart()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
-        var vm = new MainViewModel(vault, new FakeBle(), null) { TextDrawerOpen = true };
+        var settings = new MemoryAutoPasteSettings();
+        var shares = new PendingShareService();
+        shares.SetReady(true);
+        var vm = new MainViewModel(vault, new FakeBle(), null, pendingShares: shares, autoPasteSettings: settings)
+        {
+            Unlocked = true, TextDrawerOpen = true
+        };
         Assert.Equal(10, vm.TextDelay);
         vm.ReplaceDrawerTextFromClipboard("first");
         vm.TextDelay = 25;
@@ -312,13 +318,17 @@ public class TextDrawerTests
         vm.ReplaceDrawerTextFromClipboard("first edited");
         Assert.Equal(25, vm.TextDelay);
         vm.ReplaceDrawerTextFromClipboard("new clipboard");
-        Assert.Equal(10, vm.TextDelay);
+        Assert.Equal(25, vm.TextDelay);
         vm.TextDelay = 45;
         vm.ClearDrawerText();
-        Assert.Equal(10, vm.TextDelay);
-        vm.TextDelay = 20;
-        vm.ClearDrawerText();
-        Assert.Equal(10, vm.TextDelay);
+        Assert.Equal(45, vm.TextDelay);
+        shares.Enqueue("shared");
+        vm.ProcessPendingShare();
+        Assert.Equal(45, vm.TextDelay);
+        vm.SavedContentsOpen = true;
+        vm.LoadSavedTextContent(new SavedTextContent("saved", "content"));
+        Assert.Equal(45, vm.TextDelay);
+        Assert.Equal(45, new MainViewModel(vault, new FakeBle(), null, autoPasteSettings: settings).TextDelay);
     }
 
     [Theory]
@@ -475,18 +485,17 @@ public class TextDrawerTests
     }
 
     [Fact]
-    public async Task UnsupportedFiveMillisecondsDoesNotStartSending()
+    public async Task FiveMillisecondsIsSentWhenSupported()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
-        var ble = new FakeBle();
+        var ble = new FakeBle { KeyIntervalCapabilities = new(5, 50, 500) };
         var vm = new MainViewModel(vault, ble, null) { DrawerText = "text", TextDelay = 5 };
-        Assert.True(vm.TextDelayUnsupported);
-        await vm.SendDrawerTextAsync();
-        Assert.Null(ble.Sent);
-        Assert.Contains("10 ms", vm.TextTransferMessage);
-        vm.TextDelay = 10;
         Assert.False(vm.TextDelayUnsupported);
-        Assert.Empty(vm.TextTransferMessage);
+        await vm.SendDrawerTextAsync();
+        Assert.Equal(new[] { 5 }, ble.Intervals);
+        vm.TextDelay = 10;
+        await vm.SendDrawerTextAsync();
+        Assert.Equal(new[] { 5, 10 }, ble.Intervals);
     }
 
     private sealed class FakeBle : IBleService
@@ -499,6 +508,7 @@ public class TextDrawerTests
         public event Action<string, bool>? StateChanged { add { } remove { } }
         public string Status => "Gotowy";
         public bool IsConnected => true;
+        public KeyIntervalCapabilities KeyIntervalCapabilities { get; set; } = KeyIntervalCapabilities.Legacy;
         public bool SupportsUsbRx => true;
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("OK");
         public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
@@ -527,5 +537,7 @@ public class TextDrawerTests
         public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
         public bool AppendEnterOnSend { get; private set; }
         public void SetAppendEnterOnSend(bool enabled) => AppendEnterOnSend = enabled;
+        public int TextDelay { get; private set; } = 10;
+        public void SetTextDelay(int milliseconds) => TextDelay = milliseconds;
     }
 }

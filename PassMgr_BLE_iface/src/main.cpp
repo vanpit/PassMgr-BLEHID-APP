@@ -42,7 +42,7 @@ constexpr size_t kUsbRxBytesPerLoop = 128;
 constexpr size_t kUsbRxHeaderCapacity = 48;
 constexpr size_t kUsbRxMaxChunkBytes = 360;
 constexpr uint16_t kDefaultKeyIntervalMs = 50;
-constexpr uint16_t kMinKeyIntervalMs = 10;
+constexpr uint16_t kMinKeyIntervalMs = 5;
 constexpr uint16_t kMaxKeyIntervalMs = 500;
 constexpr uint32_t kCpuActiveMhz = 240;
 constexpr uint32_t kCpuIdleMhz = 80;
@@ -1779,6 +1779,18 @@ void sendCapabilities(uint32_t requestId) {
   sendJson(response);
 }
 
+void sendKeyIntervalCapabilities(uint32_t requestId) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "keyIntervalCapabilities";
+  response["minKeyIntervalMs"] = kMinKeyIntervalMs;
+  response["defaultKeyIntervalMs"] = kDefaultKeyIntervalMs;
+  response["maxKeyIntervalMs"] = kMaxKeyIntervalMs;
+  sendJson(response);
+}
+
 void sendMacroCapabilities(uint32_t requestId) {
   JsonDocument response;
   response["v"] = 1;
@@ -2148,6 +2160,8 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       sendInfo(requestId);
     } else if (strcmp(operation, "capabilities") == 0) {
       sendCapabilities(requestId);
+    } else if (strcmp(operation, "keyIntervalCapabilities") == 0) {
+      sendKeyIntervalCapabilities(requestId);
     } else if (strcmp(operation, "macroCapabilities") == 0) {
       sendMacroCapabilities(requestId);
     } else if (strcmp(operation, "rxCapabilities") == 0) {

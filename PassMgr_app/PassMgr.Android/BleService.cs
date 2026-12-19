@@ -70,6 +70,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private int _maxInlineTextBytes = QuickActionRules.MaximumTextBytes;
     private int _maxPasswordBytes = 256;
     private int _keyIntervalMs = 50;
+    private KeyIntervalCapabilities _keyIntervalCapabilities = KeyIntervalCapabilities.Legacy;
     private bool _supportsUsbRx;
     private RxCapabilities? _rxCapabilities;
 
@@ -98,6 +99,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     public bool SupportsUsbRx { get { lock (_sync) return _supportsUsbRx; } }
     public bool IsConnected { get; private set; }
     public bool IsReady { get { lock (_sync) return _ready; } }
+    public KeyIntervalCapabilities KeyIntervalCapabilities { get { lock (_sync) return _keyIntervalCapabilities; } }
     public string ActiveDeviceId { get { lock (_sync) return _activeDeviceId; } }
     public string ActiveDeviceName
     {
@@ -268,6 +270,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         if (!_sending)
         {
             _ready = false;
+            _keyIntervalCapabilities = KeyIntervalCapabilities.Legacy;
             _protocolVersions = null;
             IsConnected = false;
             Status = "Przełączanie aktywnego dongla...";
@@ -640,6 +643,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         FailPendingRepliesLocked(new InvalidOperationException("Połączenie przerwane; wynik operacji może być nieznany."));
         _command = null;
         _ready = false;
+        _keyIntervalCapabilities = KeyIntervalCapabilities.Legacy;
         _protocolVersions = null;
         IsConnected = false;
         var callbacks = _callbacks;
@@ -1246,6 +1250,15 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         _supportedModifiers.Clear();
         _fragmentationOperations = new HashSet<string>(_operations.Where(x =>
             x is "typeBegin" or "typeChunk" or "typeCommit"), StringComparer.Ordinal);
+        var intervals = await Protocol.ReadKeyIntervalCapabilitiesAsync(
+            operation => SendOptionalIntervalOperationAsync(gatt, command, callback, operation, token));
+        lock (_sync)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_callbacks, callback) || callback.Disconnected.Task.IsCompleted)
+                throw new InvalidOperationException("Sesja BLE uległa zmianie podczas negocjacji interwału.");
+            _keyIntervalCapabilities = intervals;
+        }
         if (_protocolExtensionMinor >= 2 && _operations.Contains("capabilities"))
         {
             var capabilities = await SendOperationAsync(gatt, command, callback, "capabilities", token);
@@ -1373,6 +1386,27 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         var id = NextRequestId();
         return await SendRequestAsync(gatt, command, callback, id,
             JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation }), token);
+    }
+
+    private async Task<string?> SendOptionalIntervalOperationAsync(BluetoothGatt gatt,
+        BluetoothGattCharacteristic command, GattCallbacks callback, string operation, CancellationToken token)
+    {
+        var id = NextRequestId();
+        TaskCompletionSource<string> reply;
+        lock (_sync) reply = RegisterReplyLocked(id);
+        try
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = operation });
+            await WriteAsync(gatt, command, callback, payload, token);
+            try { return await reply.Task.WaitAsync(TimeSpan.FromSeconds(3), token); }
+            catch (TimeoutException)
+            {
+                global::Android.Util.Log.Warn("PassMgr.BLE",
+                    "No keyIntervalCapabilities response; using legacy interval limits.");
+                return null;
+            }
+        }
+        finally { lock (_sync) UnregisterReplyLocked(id, reply); }
     }
 
     public Task<RxCapabilities?> ReadRxCapabilitiesAsync(CancellationToken cancellationToken)
@@ -1807,8 +1841,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (_run is null || _sending || _gatt is null || _command is null || !_ready ||
                 !string.Equals(expectedDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Dongiel jest niedostępny albo trwa inna sekwencja.");
-            if (intervalMs is < 10 or > 50 || intervalMs % 5 != 0)
-                throw new ArgumentException("Dongiel obsługuje opóźnienie od 10 do 50 ms co 5 ms.");
+            if (intervalMs < _keyIntervalCapabilities.MinimumMs ||
+                intervalMs > _keyIntervalCapabilities.MaximumMs || intervalMs > 50 ||
+                intervalMs < 5 || intervalMs % 5 != 0)
+                throw new ArgumentException($"Dongiel obsługuje opóźnienie od {_keyIntervalCapabilities.MinimumMs} " +
+                    $"do {_keyIntervalCapabilities.MaximumMs} ms; suwak używa wartości 5–50 ms co 5 ms.");
             if (!_operations.Contains("setConfig"))
                 throw new InvalidOperationException("Dongiel nie obsługuje regulacji opóźnienia.");
             extension = _protocolExtensionMinor;
@@ -1827,79 +1864,78 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _sending = true;
         }
 
-        var configChanged = false;
         TimeoutException? replyTimeout = null;
         try
         {
             var chunks = await Task.Run(() => TextTransfer.Prepare(text, capabilities, cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (previousInterval != intervalMs)
-            {
-                configChanged = true;
-                SavePendingInterval(expectedDeviceId, previousInterval);
-                await SetTypingIntervalAsync(gatt, command, callback, intervalMs);
-            }
-            var firstChunk = true;
-            var previousWasDelay = false;
-            await TextTransfer.SendAsync(chunks, async chunk =>
-            {
-                if (!firstChunk && !previousWasDelay) await Task.Delay(intervalMs, cancellationToken);
-                firstChunk = false;
-                previousWasDelay = chunk.Steps.Count == 1 && chunk.Steps[0].Type == QuickActionStepType.Delay;
-                cancellationToken.ThrowIfCancellationRequested();
-                var id = NextRequestId();
-                var payload = Protocol.TextCommand(id, chunk.Steps, extension);
-                TaskCompletionSource<string> reply;
-                lock (_sync) { reply = RegisterReplyLocked(id); _activeTypeId = id; }
-                try
+            await TextTransfer.WithTemporaryIntervalAsync(previousInterval != intervalMs,
+                async () =>
                 {
-                    await WriteAsync(gatt, command, callback, payload, CancellationToken.None, cancellationToken, foregroundOnly: true);
-                    string response;
-                    try
-                    {
-                        response = await TextTransfer.WaitForReplyAsync(reply.Task,
-                            _operations.Contains("cancel") ? CancelTypingAsync : null,
-                            TimeSpan.FromSeconds(30), cancellationToken);
-                    }
-                    catch (TimeoutException ex)
-                    {
-                        replyTimeout = ex;
-                        throw;
-                    }
-                    var code = GetReplyCode(response);
-                    if (code is "cancelled" or "błąd: cancelled")
-                        throw new System.OperationCanceledException(cancellationToken);
-                    if (code != "completed")
-                        throw new InvalidOperationException($"Dongiel przerwał wpisywanie: {code}.");
-                }
-                finally
+                    SavePendingInterval(expectedDeviceId, previousInterval);
+                    await SetTypingIntervalAsync(gatt, command, callback, intervalMs);
+                },
+                async () =>
                 {
-                    Array.Clear(payload);
-                    lock (_sync) { UnregisterReplyLocked(id, reply); _activeTypeId = 0; }
-                }
-            }, progress, cancellationToken);
+                    var firstChunk = true;
+                    var previousWasDelay = false;
+                    await TextTransfer.SendAsync(chunks, async chunk =>
+                    {
+                        if (!firstChunk && !previousWasDelay) await Task.Delay(intervalMs, cancellationToken);
+                        firstChunk = false;
+                        previousWasDelay = chunk.Steps.Count == 1 && chunk.Steps[0].Type == QuickActionStepType.Delay;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var id = NextRequestId();
+                        var payload = Protocol.TextCommand(id, chunk.Steps, extension);
+                        TaskCompletionSource<string> reply;
+                        lock (_sync) { reply = RegisterReplyLocked(id); _activeTypeId = id; }
+                        try
+                        {
+                            await WriteAsync(gatt, command, callback, payload, CancellationToken.None, cancellationToken, foregroundOnly: true);
+                            string response;
+                            try
+                            {
+                                response = await TextTransfer.WaitForReplyAsync(reply.Task,
+                                    _operations.Contains("cancel") ? CancelTypingAsync : null,
+                                    TimeSpan.FromSeconds(30), cancellationToken);
+                            }
+                            catch (TimeoutException ex)
+                            {
+                                replyTimeout = ex;
+                                throw;
+                            }
+                            var code = GetReplyCode(response);
+                            if (code is "cancelled" or "błąd: cancelled")
+                                throw new System.OperationCanceledException(cancellationToken);
+                            if (code != "completed")
+                                throw new InvalidOperationException($"Dongiel przerwał wpisywanie: {code}.");
+                        }
+                        finally
+                        {
+                            Array.Clear(payload);
+                            lock (_sync) { UnregisterReplyLocked(id, reply); _activeTypeId = 0; }
+                        }
+                    }, progress, cancellationToken);
+                },
+                async () =>
+                {
+                    if (!callback.Disconnected.Task.IsCompleted)
+                    {
+                        try
+                        {
+                            await SetTypingIntervalAsync(gatt, command, callback, previousInterval);
+                            SavePendingInterval(expectedDeviceId, null);
+                        }
+                        catch (Exception ex) when (replyTimeout is not null)
+                        {
+                            throw new InvalidOperationException(replyTimeout.Message +
+                                " Nie udało się przywrócić opóźnienia dongla: " + ex.Message,
+                                new System.AggregateException(replyTimeout, ex));
+                        }
+                    }
+                });
         }
-        finally
-        {
-            try
-            {
-                if (configChanged && !callback.Disconnected.Task.IsCompleted)
-                {
-                    try
-                    {
-                        await SetTypingIntervalAsync(gatt, command, callback, previousInterval);
-                        SavePendingInterval(expectedDeviceId, null);
-                    }
-                    catch (Exception ex) when (replyTimeout is not null)
-                    {
-                        throw new InvalidOperationException(replyTimeout.Message +
-                            " Nie udało się przywrócić opóźnienia dongla: " + ex.Message,
-                            new System.AggregateException(replyTimeout, ex));
-                    }
-                }
-            }
-            finally { lock (_sync) { _activeTypeId = 0; _sending = false; } }
-        }
+        finally { lock (_sync) { _activeTypeId = 0; _sending = false; } }
     }
 
     private async Task SetTypingIntervalAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command,
@@ -2127,6 +2163,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 if (!_owner._switchRequested && gatt?.Device?.Address is { } address)
                     _owner.InvalidateAdvertisementLocked(address);
                 _owner._ready = false;
+                _owner._keyIntervalCapabilities = KeyIntervalCapabilities.Legacy;
                 _owner._protocolVersions = null;
                 _owner.IsConnected = false;
                 _owner.Status = "Ponowne łączenie…";

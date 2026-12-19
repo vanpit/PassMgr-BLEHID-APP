@@ -47,7 +47,7 @@ public sealed class ReceivePresentationTests : IDisposable
             window.UpdateLayout();
             var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
             var title = texts.Single(text => text.Text == "PassMgr");
-            var version = texts.Single(text => text.Text == "0.8.0");
+            var version = texts.Single(text => text.Text == "0.8.1");
             var header = Assert.IsType<StackPanel>(title.Parent);
             Assert.Equal(11, version.FontSize);
             Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);
@@ -107,6 +107,55 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.Empty(VersionTexts());
             ShowState("B", new DongleProtocolVersions("1.2", null));
             Assert.Equal(new[] { "Protocol 1.2" }, VersionTexts());
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task TextDelaySliderRestoresPreferenceAcrossDongleChanges() => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var settings = new MemoryAutoPasteSettings();
+        var ble = new IntervalBle();
+        var vm = new MainViewModel(vault, ble, null, autoPasteSettings: settings)
+        {
+            Unlocked = true, TextDrawerOpen = true
+        };
+        var view = new MainView { DataContext = vm };
+        var window = new Window { Width = 360, Height = 750, Content = view };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var slider = view.GetVisualDescendants().OfType<Slider>()
+                .Single(item => AutomationProperties.GetName(item) == "Opóźnienie między klawiszami");
+            Assert.Equal(5, slider.Minimum);
+            slider.Value = 5;
+            Assert.Equal(5, settings.TextDelay);
+
+            ble.Switch(new KeyIntervalCapabilities(10, 50, 500));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(10, slider.Minimum);
+            Assert.Equal(10, slider.Value);
+            Assert.Equal(5, settings.TextDelay);
+            var restarted = new MainViewModel(vault, ble, null, autoPasteSettings: settings);
+            Assert.Equal(10, restarted.TextDelay);
+            Assert.Equal(5, settings.TextDelay);
+
+            ble.Switch(new KeyIntervalCapabilities(5, 50, 500));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(5, slider.Minimum);
+            Assert.Equal(5, slider.Value);
+            Assert.Equal(5, restarted.TextDelay);
+            Assert.Equal(5, settings.TextDelay);
+            ble.Switch(new KeyIntervalCapabilities(10, 50, 500));
+            Dispatcher.UIThread.RunJobs();
+            slider.Value = 15;
+            Assert.Equal(15, settings.TextDelay);
+            ble.Switch(new KeyIntervalCapabilities(5, 50, 500));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(15, slider.Value);
             return true;
         }
         finally { window.Close(); }
@@ -506,6 +555,25 @@ public sealed class ReceivePresentationTests : IDisposable
         public void SetAutoPasteOnDrawerOpen(bool enabled) => AutoPasteOnDrawerOpen = enabled;
         public bool AppendEnterOnSend { get; private set; }
         public void SetAppendEnterOnSend(bool enabled) => AppendEnterOnSend = enabled;
+        public int TextDelay { get; private set; } = 10;
+        public void SetTextDelay(int milliseconds) => TextDelay = milliseconds;
+    }
+
+    private sealed class IntervalBle : IBleService
+    {
+        public event Action<string, bool>? StateChanged;
+        public string Status => "Gotowy";
+        public bool IsConnected => true;
+        public KeyIntervalCapabilities KeyIntervalCapabilities { get; private set; } = new(5, 50, 500);
+        public void Switch(KeyIntervalCapabilities capabilities)
+        {
+            KeyIntervalCapabilities = capabilities;
+            StateChanged?.Invoke(Status, true);
+        }
+        public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("");
+        public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
+        public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("");
+        public Task CancelTypingAsync() => Task.CompletedTask;
     }
 
     private sealed class ReceiveBle : IBleService

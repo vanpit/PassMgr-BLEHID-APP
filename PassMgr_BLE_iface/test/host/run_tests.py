@@ -21,13 +21,15 @@ def main():
             section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
             section("enum class ActionKind", "TFT_eSPI display;"),
             '#include "test_stubs.h"',
-            section("void wipeMemory(", "void clearPayload("),
+            section("std::atomic<uint16_t> keyIntervalMs", "std::atomic<uint16_t> connectionHandle"),
+            section("void wipeMemory(", "void clearTypeTransferLocked("),
             section("void clearTypeTransferLocked(", "bool queueTypeJob("),
             section("bool queueTypeJob(", "void sendJson("),
             section("bool copyAsciiText(", "void sendInfo("),
             section("void sendInfo(", "bool typeTransferInProgress("),
             section("bool typeTransferInProgress(", "class ServerCallbacks"),
             section("bool rxNotificationReady()", "const char* connectionState()"),
+            section("class CommandCallbacks", "class EventCallbacks"),
             section("void finishTyping(", "void initializeDisplay("),
         ]
     )

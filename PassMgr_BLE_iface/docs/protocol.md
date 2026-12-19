@@ -140,6 +140,19 @@ the `rxCapabilities` operation directly. Other numeric limits are reported by
 `minFragmentMtu` is the minimum ATT MTU for a one-byte chunk and its largest
 `chunk_received` reply to fit; 483 or greater is still recommended.
 
+### `keyIntervalCapabilities`
+
+```json
+{"v":1,"id":3,"op":"keyIntervalCapabilities"}
+```
+
+The reply has `code:"keyIntervalCapabilities"` and numeric fields
+`minKeyIntervalMs:5`, `defaultKeyIntervalMs:50`, and `maxKeyIntervalMs:500`.
+Request an ATT MTU of at least 483 before using this operation. To keep the
+existing `info` and `capabilities` responses within their size limits, the
+operation is not listed in `info.operations`; clients can probe it directly
+and handle `unsupported_operation` on older firmware.
+
 ### `macroCapabilities`
 
 ```json
@@ -175,7 +188,7 @@ credential data.
 
 Sets the delay between consecutive HID key actions in milliseconds. The
 default is **50 ms**, matching the proof of concept. Accepted range:
-10–500 ms, inclusive. The setting is runtime-only and returns to 50 ms after a
+5–500 ms, inclusive. The setting is runtime-only and returns to 50 ms after a
 reboot.
 
 ### `type`

@@ -5,6 +5,44 @@ namespace PassMgr.Tests;
 
 public class TextTransferTests
 {
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("cancelled")]
+    [InlineData("failed")]
+    [InlineData("apply-failed")]
+    public async Task TemporaryIntervalIsRestoredAfterEveryOutcome(string outcome)
+    {
+        var interval = 50;
+        var changes = new List<int>();
+        async Task Transfer() => await TextTransfer.WithTemporaryIntervalAsync(true,
+            () =>
+            {
+                interval = 5;
+                changes.Add(interval);
+                return outcome == "apply-failed"
+                    ? Task.FromException(new InvalidOperationException("config"))
+                    : Task.CompletedTask;
+            },
+            () => outcome switch
+            {
+                "cancelled" => Task.FromCanceled(new CancellationToken(true)),
+                "failed" => Task.FromException(new InvalidOperationException("send")),
+                _ => Task.CompletedTask
+            },
+            () =>
+            {
+                interval = 50;
+                changes.Add(interval);
+                return Task.CompletedTask;
+            });
+        if (outcome == "cancelled") await Assert.ThrowsAnyAsync<OperationCanceledException>(Transfer);
+        else if (outcome is "failed" or "apply-failed")
+            await Assert.ThrowsAsync<InvalidOperationException>(Transfer);
+        else await Transfer();
+        Assert.Equal(50, interval);
+        Assert.Equal(new[] { 5, 50 }, changes);
+    }
+
     private static IReadOnlyList<TextTransferChunk> Prepare(string text, int maxText = 256,
         int maxActions = 32, int maxBytes = 480, int extension = 1) =>
         TextTransfer.Prepare(text, extension, maxText, maxActions, maxBytes, true, true);

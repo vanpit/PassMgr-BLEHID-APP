@@ -53,6 +53,11 @@ public partial class MainViewModel : ViewModelBase
     private long _automaticClipboardReadVersion;
     private bool _autoPasteOnDrawerOpen = true;
     private bool _appendEnterOnSend;
+    private int _preferredTextDelay = 10;
+    private double _textDelay = 10;
+    private double _textDelayMinimum = 10;
+    private double _textDelayMaximum = 50;
+    private bool _updatingTextDelay;
     private InputScheme? _pendingScheme;
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
@@ -164,7 +169,42 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string SavedContentConfirmationText { get; private set; } = "";
     [ObservableProperty] public partial string TextTransferMessage { get; set; } = "";
     [ObservableProperty] public partial int TextSent { get; private set; }
-    [ObservableProperty] public partial double TextDelay { get; set; } = 10;
+    public double TextDelay
+    {
+        get => _textDelay;
+        set
+        {
+            if (value == _textDelay) return;
+            if (!double.IsFinite(value) || value is < 5 or > 50 || value % 5 != 0 ||
+                (!_updatingTextDelay && (value < TextDelayMinimum || value > TextDelayMaximum)))
+            {
+                OnPropertyChanged();
+                return;
+            }
+            if (!_updatingTextDelay)
+            {
+                try
+                {
+                    _autoPasteSettings?.SetTextDelay((int)value);
+                    _preferredTextDelay = (int)value;
+                }
+                catch (Exception ex)
+                {
+                    OnPropertyChanged();
+                    TextTransferMessage = "Nie udało się zapisać opóźnienia wysyłania tekstu: " + ex.Message;
+                    return;
+                }
+            }
+            if (SetProperty(ref _textDelay, value))
+            {
+                OnPropertyChanged(nameof(TextDelayLabel));
+                OnPropertyChanged(nameof(TextDelayUnsupported));
+                OnPropertyChanged(nameof(CanSendText));
+            }
+        }
+    }
+    public double TextDelayMinimum => _textDelayMinimum;
+    public double TextDelayMaximum => _textDelayMaximum;
     [ObservableProperty] public partial double GlobalTypingDelay { get; set; } = 30;
     [ObservableProperty] public partial bool ReceivedDataOpen { get; set; }
     [ObservableProperty] public partial bool ReceiveActive { get; private set; }
@@ -184,7 +224,7 @@ public partial class MainViewModel : ViewModelBase
     public double DrawerOffset => TextDrawerOpen ? 0 : Math.Max(0, _drawerHeight - 36);
     public double DrawerArrowAngle => TextDrawerOpen ? 180 : 0;
     public string TextShortcutsHelp => _ble?.TextShortcutHelp ?? "Połącz dongiel, aby sprawdzić obsługiwane klawisze.";
-    public bool CanSendText => CanType && DrawerText.Length > 0;
+    public bool CanSendText => CanType && DrawerText.Length > 0 && !TextDelayUnsupported;
     public bool CanReceiveClipboardActions => ReceivedText.Length > 0 && Unlocked;
     public bool SupportsUsbRx => _ble?.SupportsUsbRx == true;
     public bool CanToggleReceive => !ReceiveBusy && !TextSending && Unlocked;
@@ -202,7 +242,12 @@ public partial class MainViewModel : ViewModelBase
     public string TextProgress => $"{TextSent} / {DrawerText.Length} znaków — {(DrawerText.Length == 0 ? 0 : TextSent * 100L / DrawerText.Length)}%";
     public double TextProgressPercent => DrawerText.Length == 0 ? 0 : (double)TextSent * 100 / DrawerText.Length;
     public string TextDelayLabel => $"{TextDelay:0} ms";
-    public bool TextDelayUnsupported => TextDelay < 10;
+    public bool TextDelayUnsupported =>
+        TextDelay < (_ble?.KeyIntervalCapabilities.MinimumMs ?? 10) ||
+        TextDelay > (_ble?.KeyIntervalCapabilities.MaximumMs ?? 500);
+    public string TextDelayUnsupportedMessage =>
+        $"Dongiel obsługuje interwał {_ble?.KeyIntervalCapabilities.MinimumMs ?? 10}–" +
+        $"{_ble?.KeyIntervalCapabilities.MaximumMs ?? 500} ms.";
     public ObservableCollection<EntryViewModel> Entries { get; } = new();
     public ObservableCollection<QuickActionViewModel> QuickActions { get; } = new();
     public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
@@ -310,6 +355,8 @@ public partial class MainViewModel : ViewModelBase
         _autoPasteSettings = autoPasteSettings;
         _autoPasteOnDrawerOpen = autoPasteSettings?.AutoPasteOnDrawerOpen ?? true;
         _appendEnterOnSend = autoPasteSettings?.AppendEnterOnSend ?? false;
+        _preferredTextDelay = autoPasteSettings?.TextDelay ?? 10;
+        UpdateTextDelayRange();
         _receiveBuffer = new ReceiveBuffer();
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
@@ -324,11 +371,13 @@ public partial class MainViewModel : ViewModelBase
             if (!connected) EndReceiveSession(false);
             if (!connected && Confirming)
                 InvalidateTypingConfirmation();
+            UpdateTextDelayRange();
             UpdateDeviceSummary();
         });
         _ble.DevicesChanged += () => Dispatcher.UIThread.Post(() =>
         {
             RefreshDeviceManager();
+            UpdateTextDelayRange();
             if (Confirming && !string.Equals(_confirmedDeviceId, _ble.ActiveDeviceId, StringComparison.Ordinal))
                 InvalidateTypingConfirmation();
         });
@@ -515,12 +564,36 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception ex) { SetResult("Nie udało się ustawić opóźnienia: " + ex.Message); }
     }
 
-    partial void OnTextDelayChanged(double value)
+    private void UpdateTextDelayRange()
     {
-        OnPropertyChanged(nameof(TextDelayLabel));
+        var capabilities = _ble?.KeyIntervalCapabilities ?? KeyIntervalCapabilities.Legacy;
+        var minimum = Math.Clamp(((long)capabilities.MinimumMs + 4) / 5 * 5, 5, 50);
+        var maximum = Math.Clamp((long)capabilities.MaximumMs / 5 * 5, 5, 50);
+        if (minimum > maximum) minimum = maximum;
+        var widening = minimum < _textDelayMinimum || maximum > _textDelayMaximum;
+        _updatingTextDelay = true;
+        try
+        {
+            if (widening)
+            {
+                _textDelayMinimum = minimum;
+                _textDelayMaximum = maximum;
+                OnPropertyChanged(nameof(TextDelayMinimum));
+                OnPropertyChanged(nameof(TextDelayMaximum));
+            }
+            TextDelay = Math.Clamp(_preferredTextDelay, minimum, maximum);
+            if (!widening)
+            {
+                _textDelayMinimum = minimum;
+                _textDelayMaximum = maximum;
+                OnPropertyChanged(nameof(TextDelayMinimum));
+                OnPropertyChanged(nameof(TextDelayMaximum));
+            }
+        }
+        finally { _updatingTextDelay = false; }
         OnPropertyChanged(nameof(TextDelayUnsupported));
-        if (value >= 10 && TextTransferMessage == "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.")
-            TextTransferMessage = "";
+        OnPropertyChanged(nameof(TextDelayUnsupportedMessage));
+        OnPropertyChanged(nameof(CanSendText));
     }
     public async Task PasteDrawerTextAsync(Func<Task<string?>> readTextAsync, Func<string?>? fallback,
         bool automatic = false)
@@ -571,14 +644,12 @@ public partial class MainViewModel : ViewModelBase
         _drawerTextLoadedFromVault = false;
         if (DrawerText == text) return;
         DrawerText = text;
-        TextDelay = 10;
     }
     public void ClearDrawerText()
     {
         _drawerTextFromShare = false;
         _drawerTextLoadedFromVault = false;
         DrawerText = "";
-        TextDelay = 10;
     }
     public void SetDrawerHeight(double height, double statusBottom = 0)
     {
@@ -838,7 +909,6 @@ public partial class MainViewModel : ViewModelBase
         if (DrawerText != text)
         {
             DrawerText = text;
-            TextDelay = 10;
         }
         TextDrawerOpen = true;
         _pendingShares?.RemoveCurrent();
@@ -935,11 +1005,6 @@ public partial class MainViewModel : ViewModelBase
     public async Task SendDrawerTextAsync()
     {
         if (!CanSendText || _ble is null) return;
-        if (TextDelayUnsupported)
-        {
-            TextTransferMessage = "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.";
-            return;
-        }
         await _sendReceiveGate.WaitAsync();
         if (!CanSendText || TextSending)
         {

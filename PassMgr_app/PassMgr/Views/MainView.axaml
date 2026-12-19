@@ -601,7 +601,7 @@
                       Data="M 3,5 H 9 L 11,7 H 21 V 19 H 3 Z M 3,10 H 21" />
               </Canvas>
             </Button>
-            <Slider Grid.Column="3" Minimum="10" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True"
+            <Slider Grid.Column="3" Minimum="{Binding TextDelayMinimum}" Maximum="{Binding TextDelayMaximum}" TickFrequency="5" IsSnapToTickEnabled="True"
                     Value="{Binding TextDelay, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
                     AutomationProperties.Name="Opóźnienie między klawiszami" VerticalAlignment="Center" />
             <TextBlock Grid.Column="4" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
@@ -626,7 +626,7 @@
             </Button>
           </Grid>
           <StackPanel Grid.Row="4" Spacing="4">
-            <TextBlock Text="Dongiel obsługuje co najmniej 10 ms." IsVisible="{Binding TextDelayUnsupported}"
+            <TextBlock Text="{Binding TextDelayUnsupportedMessage}" IsVisible="{Binding TextDelayUnsupported}"
                        Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" FontSize="12" />
             <ProgressBar Minimum="0" Maximum="100" Value="{Binding TextProgressPercent}" IsVisible="{Binding TextSending}" Height="6" />
             <TextBlock Text="{Binding TextProgress}" IsVisible="{Binding TextSending}" FontSize="12" />

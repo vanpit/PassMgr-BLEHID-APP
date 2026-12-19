@@ -106,6 +106,9 @@ Discovery, BLE security, GATT UUIDs, request/response JSON, command limits,
 keyboard actions, and the 1.3 USB CDC receive channel are specified in
 [docs/protocol.md](docs/protocol.md).
 
+The key interval can be set from 5 to 500 ms; it defaults to 50 ms after reboot.
+The `keyIntervalCapabilities` operation reports these numeric limits.
+
 To send a UTF-8 sample over the active CDC port without entering bootloader
 mode, run `.\scripts\send_usb_rx.ps1` in PowerShell. The script locates the
 board's CDC interface, verifies it with `PASSMGR-PING`/`PASSMGR-PONG`, and

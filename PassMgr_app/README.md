@@ -169,14 +169,16 @@ odblokowania.
    kolejnego, jeśli ostatnim naciśniętym klawiszem jest już ENTER. Ustawienie
    jest domyślnie wyłączone i zapamiętywane; nie zmienia tekstu ani schowka.
 4. Suwak ustawia odstęp między naciśnięciami, także wewnątrz tekstu:
-   5–50 ms co 5 ms, domyślnie 10 ms. Firmware akceptuje minimum 10 ms,
-   więc wybór 5 ms blokuje wysyłanie i wyświetla komunikat. Ustawienie
-   suwaka nie jest trwale zapisywane. Wraca do 10 ms po pobraniu lub
-   wklejeniu **innej** treści ze schowka albo po wyczyszczeniu pola.
-   Edycja, wklejenie tej samej treści, zakończenie, STOP i ponowne wysłanie
-   zachowują wybraną wartość. Poprzedni interwał dongla jest przywracany
-   po operacji; po rozłączeniu aplikacja próbuje go przywrócić po ponownym
-   połączeniu.
+   5–50 ms co 5 ms dla zgodnego dongla, a dla starszego 10–50 ms. Domyślna
+   wartość to 10 ms; ostatni wybór jest zapamiętywany niezależnie od globalnej
+   szybkości wpisywania oraz zmiany treści, zamknięcia szuflady i restartu.
+   Jeśli zapamiętane 5 ms nie jest obsługiwane, tymczasowo stosowane jest
+   10 ms bez nadpisywania preferencji; po powrocie do zgodnego dongla wraca
+   5 ms. Możliwości są pobierane przy połączeniu; brak obsługi polecenia lub
+   brak odpowiedzi powoduje jednorazowe przyjęcie minimum 10 ms. Tylko zmiana
+   suwaka zapisuje nową preferencję. Poprzedni interwał
+   dongla jest przywracany po operacji; po rozłączeniu aplikacja próbuje go
+   przywrócić po ponownym połączeniu.
 5. Ustaw fokus w docelowym oknie na komputerze i nie zmieniaj go do końca
    operacji. Po dotknięciu **Wyślij** aplikacja sprawdza całą zawartość i
    możliwości dongla, po czym natychmiast rozpoczyna wysyłanie — nie ma

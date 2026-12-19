@@ -58,7 +58,6 @@ std::atomic<bool> connected{true}, authenticated{true}, typing{false};
 std::atomic<bool> bootloaderRequested{false}, cpuCommandInProgress{false};
 std::atomic<bool> abortTyping{false}, cancelRequested{false};
 std::atomic<bool> eventsSubscribed{true};
-std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
 std::atomic<uint16_t> negotiatedMtu{517};
 std::atomic<uint16_t> connectionHandle{1};
 int jobMux = 0;
@@ -173,3 +172,29 @@ void sendJson(JsonDocument& document) {
   serializeJson(document, lastJson);
 }
 void publishStatus() {}
+void sendStatusEvent() {}
+
+class CommandCpuGuard {
+ public:
+  bool ready() const { return true; }
+};
+
+class NimBLECharacteristic {
+ public:
+  std::string value;
+  std::string getValue() const { return value; }
+};
+
+class NimBLEConnInfo {
+ public:
+  bool isEncrypted() const { return true; }
+  bool isAuthenticated() const { return true; }
+  bool isBonded() const { return true; }
+  uint16_t getMTU() const { return 517; }
+};
+
+class NimBLECharacteristicCallbacks {
+ public:
+  virtual ~NimBLECharacteristicCallbacks() = default;
+  virtual void onWrite(NimBLECharacteristic*, NimBLEConnInfo&) {}
+};

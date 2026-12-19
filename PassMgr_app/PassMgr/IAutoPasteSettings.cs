@@ -6,4 +6,6 @@ public interface IAutoPasteSettings
     void SetAutoPasteOnDrawerOpen(bool enabled);
     bool AppendEnterOnSend { get; }
     void SetAppendEnterOnSend(bool enabled);
+    int TextDelay { get; }
+    void SetTextDelay(int milliseconds);
 }

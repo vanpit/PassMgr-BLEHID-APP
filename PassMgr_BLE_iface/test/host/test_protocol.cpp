@@ -20,7 +20,7 @@ void reset() {
   cancelRequested = false;
   connected = true;
   authenticated = true;
-  keyIntervalMs = 50;
+  keyIntervalMs = kDefaultKeyIntervalMs;
   lastTypeRequestId = 0;
   clockMs = 0;
   usbRxEnabled.store(false);
@@ -80,6 +80,66 @@ void runUntilDone() {
     clockMs += 50;
   }
   assert(!hasPendingJob && !hasActiveJob);
+}
+
+void testKeyIntervalConfig() {
+  reset();
+  assert(keyIntervalMs.load() == 50);
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  for (int interval = 0; interval <= 501; ++interval) {
+    characteristic.value = "{\"v\":1,\"id\":1,\"op\":\"setConfig\",\"keyIntervalMs\":" +
+                           std::to_string(interval) + "}";
+    const uint16_t before = keyIntervalMs.load();
+    callback.onWrite(&characteristic, info);
+    if (interval >= 5 && interval <= 500) {
+      assert(events.back() == "config_updated");
+      assert(keyIntervalMs.load() == interval);
+    } else {
+      assert(events.back() == "invalid_interval");
+      assert(keyIntervalMs.load() == before);
+    }
+  }
+  for (const char* interval : {"65535", "65536", "-1", "\"5\""}) {
+    characteristic.value = std::string("{\"v\":1,\"id\":1,\"op\":\"setConfig\",\"keyIntervalMs\":") +
+                           interval + "}";
+    callback.onWrite(&characteristic, info);
+    assert(events.back() == "invalid_interval");
+    assert(keyIntervalMs.load() == 500);
+  }
+  reset();
+  assert(keyIntervalMs.load() == 50);
+}
+
+void testFiveMillisecondScheduling() {
+  reset();
+  keyIntervalMs = 5;
+  clockMs = UINT32_MAX - 2;
+  auto doc = readJson(R"({"sequence":[{"text":"ab"},{"key":"TAB"},{"shortcut":{"modifiers":["RALT"],"key":"A"}}]})");
+  handleTypeRequest(doc, 42);
+  processTyping();
+  assert(keyboard.writes == std::vector<uint8_t>({'a'}));
+  clockMs += 4;
+  processTyping();
+  assert(keyboard.writes.size() == 1);
+  ++clockMs;
+  processTyping();
+  assert(keyboard.writes == std::vector<uint8_t>({'a', 'b'}));
+  clockMs += 4;
+  processTyping();
+  assert(keyboard.writes.size() == 2);
+  ++clockMs;
+  processTyping();
+  assert(keyboard.writes == std::vector<uint8_t>({'a', 'b', KEY_TAB}));
+  clockMs += 4;
+  processTyping();
+  assert(keyboard.reports.empty());
+  ++clockMs;
+  processTyping();
+  assert(keyboard.reports.size() == 1);
+  assert(keyboard.reports[0].modifiers == 0x40 && keyboard.reports[0].keys[0] == 0x04);
+  assert(!hasActiveJob && events.back() == "completed");
 }
 
 void testLegacyAndValidation() {
@@ -368,6 +428,26 @@ void testResponseLimits() {
   negotiatedMtu.store(483);
   sendUsbRxCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
+}
+
+void testKeyIntervalCapabilities() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  characteristic.value = R"({"v":1,"id":4294967295,"op":"keyIntervalCapabilities"})";
+  callback.onWrite(&characteristic, info);
+  assert(events.back() == "keyIntervalCapabilities");
+  auto response = readJson(lastJson);
+  assert(response["id"].as<uint32_t>() == UINT32_MAX);
+  assert(response["ok"].as<bool>());
+  assert(response["minKeyIntervalMs"].is<uint16_t>());
+  assert(response["minKeyIntervalMs"].as<uint16_t>() == 5);
+  assert(response["defaultKeyIntervalMs"].is<uint16_t>());
+  assert(response["defaultKeyIntervalMs"].as<uint16_t>() == 50);
+  assert(response["maxKeyIntervalMs"].is<uint16_t>());
+  assert(response["maxKeyIntervalMs"].as<uint16_t>() == 500);
+  assert(lastJson.size() <= 480 && lastJson.size() <= 511);
 }
 
 void feedAndService(const std::string& bytes) {
@@ -668,12 +748,16 @@ void testUsbBootloaderCommand() {
 }
 
 int main() {
+  assert(keyIntervalMs.load() == 50);
+  testKeyIntervalConfig();
+  testFiveMillisecondScheduling();
   testLegacyAndValidation();
   testMixedExecution();
   testAllKeys();
   testFragmentationAndLimits();
   testCancellation();
   testResponseLimits();
+  testKeyIntervalCapabilities();
   testUsbRxPingAndFraming();
   testUsbRxReadSizing();
   testUsbRxInvalidLengthTimeoutAndDisconnect();

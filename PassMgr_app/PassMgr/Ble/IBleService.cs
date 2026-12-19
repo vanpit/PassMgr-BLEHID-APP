@@ -15,6 +15,11 @@ public sealed record RxStatus(bool Enabled, bool Receiving, bool Pending, uint? 
 
 public sealed record RxReadChunk(uint TransferId, int Offset, byte[] Data, int NextOffset, bool Eof);
 
+public sealed record KeyIntervalCapabilities(int MinimumMs, int DefaultMs, int MaximumMs)
+{
+    public static KeyIntervalCapabilities Legacy { get; } = new(10, 50, 500);
+}
+
 public interface IBleService
 {
     event Action<string, bool>? StateChanged;
@@ -39,6 +44,7 @@ public interface IBleService
     Task SelectDeviceAsync(string deviceId) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     void SetAutomaticSelection(bool enabled) { }
     int GlobalTypingDelay => 30;
+    KeyIntervalCapabilities KeyIntervalCapabilities => KeyIntervalCapabilities.Legacy;
     Task SetGlobalTypingDelayAsync(int intervalMs) => intervalMs is >= 10 and <= 100 && intervalMs % 5 == 0
         ? Task.CompletedTask
         : Task.FromException(new ArgumentOutOfRangeException(nameof(intervalMs)));

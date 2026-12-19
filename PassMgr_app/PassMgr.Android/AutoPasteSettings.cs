@@ -8,6 +8,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
     private const string PreferencesName = "passmgr_app";
     private const string SettingName = "auto_paste_on_drawer_open";
     private const string AppendEnterSettingName = "append_enter_on_send";
+    private const string TextDelaySettingName = "text_delay_ms";
     private readonly ISharedPreferences _preferences;
 
     public AutoPasteSettings(Context context)
@@ -18,6 +19,14 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
 
     public bool AutoPasteOnDrawerOpen => _preferences.GetBoolean(SettingName, true);
     public bool AppendEnterOnSend => _preferences.GetBoolean(AppendEnterSettingName, false);
+    public int TextDelay
+    {
+        get
+        {
+            var value = _preferences.GetInt(TextDelaySettingName, 10);
+            return value is >= 5 and <= 50 && value % 5 == 0 ? value : 10;
+        }
+    }
 
     public void SetAutoPasteOnDrawerOpen(bool enabled)
     {
@@ -35,5 +44,14 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         editor.PutBoolean(AppendEnterSettingName, enabled);
         if (!editor.Commit())
             throw new InvalidOperationException("Nie można zapisać ustawienia automatycznego ENTER.");
+    }
+
+    public void SetTextDelay(int milliseconds)
+    {
+        var editor = _preferences.Edit()
+            ?? throw new InvalidOperationException("Nie można zapisać opóźnienia wysyłania tekstu.");
+        editor.PutInt(TextDelaySettingName, milliseconds);
+        if (!editor.Commit())
+            throw new InvalidOperationException("Nie można zapisać opóźnienia wysyłania tekstu.");
     }
 }

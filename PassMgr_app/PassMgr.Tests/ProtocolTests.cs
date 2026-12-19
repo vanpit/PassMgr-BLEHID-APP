@@ -6,6 +6,41 @@ namespace PassMgr.Tests;
 public class ProtocolTests
 {
     [Theory]
+    [InlineData("""{"v":1,"id":1,"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":5,"defaultKeyIntervalMs":50,"maxKeyIntervalMs":500}""", 5)]
+    [InlineData("""{"v":1,"id":1,"ok":false,"code":"unsupported_operation"}""", 10)]
+    [InlineData(null, 10)]
+    public async Task ReadsIntervalCapabilitiesOnceAndFallsBackForLegacy(string? json, int minimum)
+    {
+        var calls = 0;
+        var result = await Protocol.ReadKeyIntervalCapabilitiesAsync(operation =>
+        {
+            Assert.Equal("keyIntervalCapabilities", operation);
+            calls++;
+            return Task.FromResult<string?>(json);
+        });
+        Assert.Equal(1, calls);
+        Assert.Equal(new KeyIntervalCapabilities(minimum, 50, 500), result);
+    }
+
+    [Theory]
+    [InlineData("""{"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":"5","defaultKeyIntervalMs":50,"maxKeyIntervalMs":500}""")]
+    [InlineData("""{"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":55,"defaultKeyIntervalMs":50,"maxKeyIntervalMs":500}""")]
+    [InlineData("""{"ok":false,"code":"busy"}""")]
+    public async Task InvalidIntervalCapabilityResponsesAreNotIgnored(string json)
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Protocol.ReadKeyIntervalCapabilitiesAsync(_ => Task.FromResult<string?>(json)));
+    }
+
+    [Fact]
+    public async Task IntervalCapabilityProbeDoesNotHideCancellation()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Protocol.ReadKeyIntervalCapabilitiesAsync(_ =>
+                Task.FromCanceled<string?>(new CancellationToken(true))));
+    }
+
+    [Theory]
     [InlineData("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.03"}""", "Protocol 1.0 · Ext. 1.03")]
     [InlineData("""{"protocolVersion":"1.0"}""", "Protocol 1.0")]
     [InlineData("""{"protocolVersion":"1.4","protocolExtensionVersion":null}""", "Protocol 1.4")]

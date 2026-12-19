@@ -126,6 +126,20 @@ public static class TextTransfer
         cancellationToken.ThrowIfCancellationRequested();
     }
 
+    public static async Task WithTemporaryIntervalAsync(bool changeInterval,
+        Func<Task> apply, Func<Task> send, Func<Task> restore)
+    {
+        try
+        {
+            if (changeInterval) await apply();
+            await send();
+        }
+        finally
+        {
+            if (changeInterval) await restore();
+        }
+    }
+
     public static async Task<string> WaitForReplyAsync(Task<string> reply, Func<CancellationToken, Task>? cancel,
         TimeSpan timeout, CancellationToken cancellationToken)
     {

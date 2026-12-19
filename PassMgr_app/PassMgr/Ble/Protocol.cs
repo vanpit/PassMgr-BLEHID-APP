@@ -24,6 +24,32 @@ public static class Protocol
         return minor;
     }
 
+    public static async Task<KeyIntervalCapabilities> ReadKeyIntervalCapabilitiesAsync(
+        Func<string, Task<string?>> sendOperation)
+    {
+        var response = await sendOperation("keyIntervalCapabilities");
+        if (response is null) return KeyIntervalCapabilities.Legacy;
+        using var document = JsonDocument.Parse(response);
+        var root = document.RootElement;
+        if (root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False &&
+            root.TryGetProperty("code", out var error) && error.ValueKind == JsonValueKind.String &&
+            error.GetString() == "unsupported_operation")
+            return KeyIntervalCapabilities.Legacy;
+
+        if (!root.TryGetProperty("ok", out ok) || ok.ValueKind != JsonValueKind.True ||
+            !root.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String ||
+            code.GetString() != "keyIntervalCapabilities" ||
+            !root.TryGetProperty("minKeyIntervalMs", out var minimum) ||
+            minimum.ValueKind != JsonValueKind.Number || !minimum.TryGetInt32(out var min) ||
+            !root.TryGetProperty("defaultKeyIntervalMs", out var defaultValue) ||
+            defaultValue.ValueKind != JsonValueKind.Number || !defaultValue.TryGetInt32(out var defaultMs) ||
+            !root.TryGetProperty("maxKeyIntervalMs", out var maximum) ||
+            maximum.ValueKind != JsonValueKind.Number || !maximum.TryGetInt32(out var max) ||
+            min < 1 || min > defaultMs || defaultMs > max || max > ushort.MaxValue)
+            throw new InvalidOperationException("Nieprawidłowa odpowiedź keyIntervalCapabilities.");
+        return new KeyIntervalCapabilities(min, defaultMs, max);
+    }
+
     public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers)> ReadMacroCapabilitiesAsync(
         int protocolExtensionMinor, Func<string, Task<string>> sendOperation)
     {
