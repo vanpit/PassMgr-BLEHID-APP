@@ -55,6 +55,7 @@ struct HidMock {
 uint32_t clockMs = 0;
 uint32_t millis() { return clockMs; }
 std::atomic<bool> connected{true}, authenticated{true}, typing{false};
+std::atomic<bool> bootloaderRequested{false}, cpuCommandInProgress{false};
 std::atomic<bool> abortTyping{false}, cancelRequested{false};
 std::atomic<bool> eventsSubscribed{true};
 std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
@@ -66,6 +67,7 @@ int jobMux = 0;
 #define portMAX_DELAY 0
 #define pdTRUE 1
 int typeTransferMutex = 0;
+int cpuMutex = 0;
 int xSemaphoreTake(int, int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
 int usbRxMutex = 0;
@@ -123,6 +125,25 @@ size_t typeTransferExpectedBytes = 0, typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
+enum class UsbServiceReply : uint8_t { None, Busy, Boot };
+UsbServiceReply usbServiceReply = UsbServiceReply::None;
+size_t usbServiceReplyOffset = 0;
+uint32_t usbServiceReplyStartedMs = 0, bootReplySentMs = 0;
+bool bootReplySent = false, usbRxBootUnsafe = false;
+bool mockCdcConnected = true;
+size_t mockCdcWriteLimit = SIZE_MAX;
+int mockBootRestarts = 0;
+constexpr int RESTART_BOOTLOADER = 1;
+bool tud_cdc_n_connected(int) { return mockCdcConnected; }
+size_t tud_cdc_n_write(int, const void* data, size_t length) {
+  const size_t written = std::min(length, mockCdcWriteLimit);
+  Serial.output.append(static_cast<const char*>(data), written);
+  return written;
+}
+void tud_cdc_n_write_flush(int) {}
+void usb_persist_restart(int mode) {
+  if (mode == RESTART_BOOTLOADER) ++mockBootRestarts;
+}
 enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
 UsbRxParserState usbRxParserState = UsbRxParserState::Header;
 char usbRxHeader[kUsbRxHeaderCapacity]{};

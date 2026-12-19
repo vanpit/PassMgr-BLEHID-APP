@@ -4,6 +4,7 @@
 #include <NimBLEDevice.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <esp32-hal-tinyusb.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
 #include <esp_system.h>
@@ -35,6 +36,8 @@ constexpr uint16_t kMinFragmentMtu = 81;
 constexpr uint16_t kMaxDelayMs = 5000;
 constexpr uint32_t kTypeTransferTimeoutMs = 30000;
 constexpr uint32_t kUsbRxTimeoutMs = 30000;
+constexpr uint32_t kBootReplyTimeoutMs = 2000;
+constexpr uint32_t kBootReplyGraceMs = 300;
 constexpr size_t kUsbRxBytesPerLoop = 128;
 constexpr size_t kUsbRxHeaderCapacity = 48;
 constexpr size_t kUsbRxMaxChunkBytes = 360;
@@ -141,6 +144,14 @@ StaticSemaphore_t usbRxMutexStorage;
 SemaphoreHandle_t usbRxMutex = nullptr;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
+std::atomic<bool> bootloaderRequested{false};
+enum class UsbServiceReply : uint8_t { None, Busy, Boot };
+UsbServiceReply usbServiceReply = UsbServiceReply::None;
+size_t usbServiceReplyOffset = 0;
+uint32_t usbServiceReplyStartedMs = 0;
+uint32_t bootReplySentMs = 0;
+bool bootReplySent = false;
+bool usbRxBootUnsafe = false;
 enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
 UsbRxParserState usbRxParserState = UsbRxParserState::Header;
 char usbRxHeader[kUsbRxHeaderCapacity]{};
@@ -520,8 +531,15 @@ void clearUsbRxLocked() {
   usbRxPendingTransferId = 0;
   usbRxPendingBytes = 0;
   usbRxPendingCrc32 = 0;
-  clearUsbRxParserLocked();
-  clearUsbRxPingProbeLocked();
+  if (usbRxParserState != UsbRxParserState::Header) {
+    usbRxParserState = UsbRxParserState::DiscardBody;
+    usbRxDiscardOnly = true;
+    usbRxTransferId = 0;
+  } else if (usbRxHeaderLength != 0) {
+    usbRxDiscardOnly = true;
+  } else {
+    clearUsbRxParserLocked();
+  }
 }
 
 uint32_t calculateUsbRxCrc32(const uint8_t* data, size_t length) {
@@ -543,14 +561,23 @@ uint32_t updateUsbRxCrc32(uint32_t crc, uint8_t byte) {
   return crc;
 }
 
-bool processUsbRxPingProbeLocked(uint8_t byte) {
+enum class UsbServiceCommand : uint8_t { None, Ping, Boot };
+
+UsbServiceCommand processUsbRxPingProbeLocked(uint8_t byte) {
   if (byte == '\n') {
     constexpr char kPing[] = "PASSMGR-PING";
-    const bool match = !usbRxPingProbeOverflow &&
-                       usbRxPingProbeLength == sizeof(kPing) - 1 &&
-                       memcmp(usbRxPingProbe, kPing, sizeof(kPing) - 1) == 0;
+    constexpr char kBoot[] = "PASSMGR-BOOTLOADER";
+    UsbServiceCommand command = UsbServiceCommand::None;
+    if (!usbRxPingProbeOverflow && usbRxPingProbeLength == sizeof(kPing) - 1 &&
+        memcmp(usbRxPingProbe, kPing, sizeof(kPing) - 1) == 0) {
+      command = UsbServiceCommand::Ping;
+    } else if (!usbRxPingProbeOverflow &&
+               usbRxPingProbeLength == sizeof(kBoot) - 1 &&
+               memcmp(usbRxPingProbe, kBoot, sizeof(kBoot) - 1) == 0) {
+      command = UsbServiceCommand::Boot;
+    }
     clearUsbRxPingProbeLocked();
-    return match;
+    return command;
   }
   if (!usbRxPingProbeOverflow) {
     if (usbRxPingProbeLength + 1 >= sizeof(usbRxPingProbe)) {
@@ -560,10 +587,11 @@ bool processUsbRxPingProbeLocked(uint8_t byte) {
       usbRxPingProbe[usbRxPingProbeLength++] = static_cast<char>(byte);
     }
   }
-  return false;
+  return UsbServiceCommand::None;
 }
 
-bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes) {
+bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes,
+                      bool& lengthOverflow) {
   constexpr char prefix[] = "PASSMGR-RX 1 ";
   constexpr size_t prefixLength = sizeof(prefix) - 1;
   if (length <= prefixLength ||
@@ -577,13 +605,11 @@ bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes) {
       return false;
     }
     const size_t number = static_cast<size_t>(digit - '0');
-    if (value > (kMaxUsbRxMessageBytes - number) / 10) {
+    if (value > (SIZE_MAX - number) / 10) {
+      lengthOverflow = true;
       return false;
     }
     value = value * 10 + number;
-  }
-  if (value > kMaxUsbRxMessageBytes) {
-    return false;
   }
   totalBytes = value;
   return true;
@@ -591,6 +617,72 @@ bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes) {
 
 void respondUsbRxError(const char* code) {
   sendUsbRxEvent("rxError", code);
+}
+
+void requestUsbBootloader(uint32_t now) {
+  bool accepted = false;
+  if (xSemaphoreTake(cpuMutex, 0) == pdTRUE) {
+    if (!cpuCommandInProgress.load() &&
+        xSemaphoreTake(typeTransferMutex, 0) == pdTRUE) {
+      if (xSemaphoreTake(usbRxMutex, 0) == pdTRUE) {
+        portENTER_CRITICAL(&jobMux);
+        const bool busy = bootloaderRequested.load() || typing.load() ||
+                          hasPendingJob || typeTransferActive ||
+                          usbRxEnabled.load() || usbRxPending ||
+                          usbRxParserState != UsbRxParserState::Header ||
+                          usbRxHeaderLength != 0 || usbRxBootUnsafe;
+        if (!busy) {
+          bootloaderRequested.store(true);
+          accepted = true;
+        }
+        portEXIT_CRITICAL(&jobMux);
+        xSemaphoreGive(usbRxMutex);
+      }
+      xSemaphoreGive(typeTransferMutex);
+    }
+    xSemaphoreGive(cpuMutex);
+  }
+  if (accepted) {
+    keyboard.releaseAll();
+  }
+  usbServiceReply = accepted ? UsbServiceReply::Boot : UsbServiceReply::Busy;
+  usbServiceReplyOffset = 0;
+  usbServiceReplyStartedMs = now;
+  bootReplySentMs = 0;
+  bootReplySent = false;
+}
+
+void serviceUsbBootReply() {
+  if (usbServiceReply == UsbServiceReply::None) {
+    return;
+  }
+  const uint32_t now = millis();
+  if (bootReplySent) {
+    if (now - bootReplySentMs >= kBootReplyGraceMs) {
+      usb_persist_restart(RESTART_BOOTLOADER);
+    }
+    return;
+  }
+  const char* reply = usbServiceReply == UsbServiceReply::Boot
+                          ? "PASSMGR-BOOTLOADER-OK\n"
+                          : "PASSMGR-ERROR BUSY\n";
+  const size_t length = strlen(reply);
+  if (tud_cdc_n_connected(0)) {
+    usbServiceReplyOffset += tud_cdc_n_write(
+        0, reply + usbServiceReplyOffset, length - usbServiceReplyOffset);
+    tud_cdc_n_write_flush(0);
+  }
+  if (usbServiceReplyOffset == length) {
+    if (usbServiceReply == UsbServiceReply::Boot) {
+      bootReplySentMs = now;
+      bootReplySent = true;
+    } else {
+      usbServiceReply = UsbServiceReply::None;
+    }
+  } else if (now - usbServiceReplyStartedMs >= kBootReplyTimeoutMs) {
+    bootloaderRequested.store(false);
+    usbServiceReply = UsbServiceReply::None;
+  }
 }
 
 void processUsbRxByte(uint8_t byte, uint32_t now) {
@@ -603,14 +695,18 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
   xSemaphoreTake(usbRxMutex, portMAX_DELAY);
   const bool acceptingFrames = usbRxEnabled.load() &&
                                !usbRxDrainBeforeEnable.load();
-  const bool ping = usbRxParserState == UsbRxParserState::Header
-                        ? processUsbRxPingProbeLocked(byte)
-                        : false;
-  if (ping) {
+  const UsbServiceCommand command = usbRxParserState == UsbRxParserState::Header
+                                        ? processUsbRxPingProbeLocked(byte)
+                                        : UsbServiceCommand::None;
+  if (command != UsbServiceCommand::None) {
     clearUsbRxParserLocked();
     xSemaphoreGive(usbRxMutex);
-    Serial.print("PASSMGR-PONG 1.3\n");
-    logUsbRxDiagnostic("ping", '+');
+    if (command == UsbServiceCommand::Ping) {
+      Serial.print("PASSMGR-PONG 1.3\n");
+      logUsbRxDiagnostic("ping", '+');
+    } else {
+      requestUsbBootloader(now);
+    }
     return;
   }
   if (usbRxParserState == UsbRxParserState::Header) {
@@ -620,6 +716,11 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       }
       if (usbRxHeaderLength + 1 >= sizeof(usbRxHeader)) {
         const bool reportError = acceptingFrames && !usbRxDiscardOnly;
+        constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
+        if (usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
+            memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0) {
+          usbRxBootUnsafe = true;
+        }
         clearUsbRxParserLocked();
         if (reportError) {
           eventType = "rxError";
@@ -631,11 +732,16 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       }
     } else {
       size_t totalBytes = 0;
+      bool lengthOverflow = false;
       const bool discardOnly = usbRxDiscardOnly || !acceptingFrames;
-      const bool valid = parseUsbRxHeader(usbRxHeader, usbRxHeaderLength, totalBytes);
+      const bool valid = parseUsbRxHeader(usbRxHeader, usbRxHeaderLength, totalBytes,
+                                          lengthOverflow);
       wipeMemory(usbRxHeader, sizeof(usbRxHeader));
       usbRxHeaderLength = 0;
       if (!valid) {
+        if (lengthOverflow) {
+          usbRxBootUnsafe = true;
+        }
         clearUsbRxParserLocked();
         if (!discardOnly) {
           eventType = "rxError";
@@ -645,7 +751,14 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
         usbRxExpectedBytes = totalBytes;
         usbRxReceivedBytes = 0;
         usbRxLastActivityMs = now;
-        if (discardOnly) {
+        if (totalBytes > kMaxUsbRxMessageBytes) {
+          usbRxDiscardOnly = true;
+          usbRxParserState = UsbRxParserState::DiscardBody;
+          if (!discardOnly) {
+            eventType = "rxError";
+            errorCode = "invalid_header";
+          }
+        } else if (discardOnly) {
           usbRxDiscardOnly = true;
           usbRxParserState = UsbRxParserState::DiscardBody;
           if (totalBytes == 0) {
@@ -662,7 +775,8 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
           usbRxBuffer = totalBytes == 0 ? nullptr
                                         : static_cast<uint8_t*>(malloc(totalBytes));
           if (totalBytes != 0 && usbRxBuffer == nullptr) {
-            clearUsbRxParserLocked();
+            usbRxDiscardOnly = true;
+            usbRxParserState = UsbRxParserState::DiscardBody;
             eventType = "rxError";
             errorCode = "insufficient_memory";
           } else {
@@ -722,12 +836,18 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
 }
 
 void serviceUsbSerialRx() {
+  if (usbServiceReply != UsbServiceReply::None) {
+    return;
+  }
   for (size_t count = 0; count < kUsbRxBytesPerLoop && Serial.available() > 0; ++count) {
     const int value = Serial.read();
     if (value < 0) {
       break;
     }
     processUsbRxByte(static_cast<uint8_t>(value), millis());
+    if (usbServiceReply != UsbServiceReply::None) {
+      break;
+    }
   }
   if (usbRxDrainBeforeEnable.load() && Serial.available() == 0) {
     usbRxDrainBeforeEnable.store(false);
@@ -740,6 +860,9 @@ void serviceUsbSerialRx() {
                           usbRxParserState != UsbRxParserState::Header;
   if (incomplete && (!usbRxEnabled.load() || !usbRxDrainBeforeEnable.load()) &&
       now - usbRxLastActivityMs >= kUsbRxTimeoutMs) {
+    if (usbRxParserState != UsbRxParserState::Header) {
+      usbRxBootUnsafe = true;
+    }
     if (usbRxParserState == UsbRxParserState::Body && !usbRxPending &&
         !usbRxDiscardOnly) {
       if (usbRxBuffer != nullptr) {
@@ -2019,7 +2142,9 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
     const uint32_t requestId = idValue.as<uint32_t>();
     const char* operation = operationValue.as<const char*>();
 
-    if (strcmp(operation, "info") == 0) {
+    if (bootloaderRequested.load()) {
+      sendResponse(requestId, false, "busy");
+    } else if (strcmp(operation, "info") == 0) {
       sendInfo(requestId);
     } else if (strcmp(operation, "capabilities") == 0) {
       sendCapabilities(requestId);
@@ -2418,6 +2543,11 @@ void loop() {
   serviceCpuCommandRequest();
   serviceTypeTransferTimeout();
   serviceUsbSerialRx();
+  serviceUsbBootReply();
+  if (bootloaderRequested.load()) {
+    delay(1);
+    return;
+  }
   if (connected.load() && !cpuActiveFailed &&
       getCpuFrequencyMhz() != kCpuActiveMhz) {
     ensureActiveCpu();

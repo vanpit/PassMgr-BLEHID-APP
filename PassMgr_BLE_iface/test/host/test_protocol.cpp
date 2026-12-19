@@ -9,6 +9,8 @@
 
 void reset() {
   clearUsbRxLocked();
+  clearUsbRxParserLocked();
+  clearUsbRxPingProbeLocked();
   clearPendingJob();
   clearJob(activeJob);
   clearTypeTransferLocked();
@@ -23,6 +25,17 @@ void reset() {
   clockMs = 0;
   usbRxEnabled.store(false);
   usbRxDrainBeforeEnable.store(false);
+  bootloaderRequested.store(false);
+  cpuCommandInProgress.store(false);
+  usbServiceReply = UsbServiceReply::None;
+  usbServiceReplyOffset = 0;
+  usbServiceReplyStartedMs = 0;
+  bootReplySentMs = 0;
+  bootReplySent = false;
+  usbRxBootUnsafe = false;
+  mockCdcConnected = true;
+  mockCdcWriteLimit = SIZE_MAX;
+  mockBootRestarts = 0;
   usbRxNextTransferId = 0;
   usbRxLastCommittedId = 0;
   usbRxLastCommittedBytes = 0;
@@ -505,6 +518,10 @@ void testUsbRxInvalidLengthTimeoutAndDisconnect() {
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 32769\n");
   assert(!usbRxPending && lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
+  while (usbRxParserState == UsbRxParserState::DiscardBody) {
+    const size_t remaining = usbRxExpectedBytes - usbRxReceivedBytes;
+    feedAndService(std::string(std::min(remaining, kUsbRxBytesPerLoop), 'x'));
+  }
   feedAndService("PASSMGR-RX 1 nope\n");
   assert(lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
 
@@ -554,6 +571,102 @@ void testUsbRxDiscardAcrossEnable() {
   assert(memcmp(usbRxBuffer, "ok", 2) == 0);
 }
 
+void testUsbBootloaderCommand() {
+  reset();
+  connected.store(false);
+  authenticated.store(false);
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  assert(bootloaderRequested.load() && keyboard.releases == 1);
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && mockBootRestarts == 0);
+  clockMs += kBootReplyGraceMs - 1;
+  serviceUsbBootReply();
+  assert(mockBootRestarts == 0);
+  ++clockMs;
+  serviceUsbBootReply();
+  assert(mockBootRestarts == 1);
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+  handleUsbRxDisable(1);
+  typeTransferActive = true;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(!bootloaderRequested.load());
+  assert(Serial.output == "PASSMGR-ERROR BUSY\nPASSMGR-ERROR BUSY\n");
+  typeTransferActive = false;
+  typing.store(true);
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(!bootloaderRequested.load());
+  typing.store(false);
+  hasPendingJob = true;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(!bootloaderRequested.load());
+  assert(Serial.output ==
+         "PASSMGR-ERROR BUSY\nPASSMGR-ERROR BUSY\n"
+         "PASSMGR-ERROR BUSY\nPASSMGR-ERROR BUSY\n");
+
+  reset();
+  usbRxPending = true;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+
+  reset();
+  feedAndService(std::string(kUsbRxHeaderCapacity + 10, 'x') +
+                 "PASSMGR-BOOTLOADER\n");
+  assert(!bootloaderRequested.load() && Serial.output.empty());
+  feedAndService("PASSMGR-BOOTLOADERx\n");
+  assert(!bootloaderRequested.load() && Serial.output.empty());
+
+  reset();
+  const std::string body = "prefix\nPASSMGR-BOOTLOADER\nsuffix";
+  feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\n" + body);
+  assert(!bootloaderRequested.load() && Serial.output.empty());
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\n" + body);
+  assert(usbRxPending && !bootloaderRequested.load() && Serial.output.empty());
+  handleUsbRxDisable(2);
+  feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\nprefix\n");
+  handleUsbRxCancel(3);
+  feedAndService("PASSMGR-BOOTLOADER\nsuffix");
+  assert(!bootloaderRequested.load() && Serial.output.empty());
+
+  reset();
+  feedAndService("PASSMGR-RX 1 32769\nprefix\nPASSMGR-BOOTLOADER\n");
+  assert(usbRxParserState == UsbRxParserState::DiscardBody);
+  assert(!bootloaderRequested.load() && Serial.output.empty());
+  clockMs += kUsbRxTimeoutMs;
+  serviceUsbSerialRx();
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+
+  reset();
+  feedAndService("PASSMGR-RX 1 " + std::string(60, '9') +
+                 "\nPASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+
+  reset();
+  mockCdcWriteLimit = 4;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  for (int i = 0; i < 10 && !bootReplySent; ++i) serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && bootReplySent);
+
+  reset();
+  mockCdcConnected = false;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  clockMs += kBootReplyTimeoutMs;
+  serviceUsbBootReply();
+  assert(!bootloaderRequested.load() && mockBootRestarts == 0);
+}
+
 int main() {
   testLegacyAndValidation();
   testMixedExecution();
@@ -566,5 +679,6 @@ int main() {
   testUsbRxInvalidLengthTimeoutAndDisconnect();
   testUsbRxBusyBufferAndPingIsolation();
   testUsbRxDiscardAcrossEnable();
+  testUsbBootloaderCommand();
   std::puts("PASS: firmware parser, HID scheduling, cancellation, fragmentation, USB RX and limits");
 }

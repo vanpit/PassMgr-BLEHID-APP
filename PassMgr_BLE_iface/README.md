@@ -17,28 +17,36 @@ $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 ```
 
 CDC-triggered reboot is disabled to prevent serial-port line-state changes
-from unexpectedly entering the bootloader. This also disables the 1200-baud
-touch used by automatic PlatformIO upload.
+from unexpectedly entering the bootloader, as observed when closing a Windows
+serial port. This also disables the 1200-baud touch used by automatic
+PlatformIO upload.
 
-To upload, hold BOOT while reconnecting the dongle, then release BOOT. In the
-local `platformio.ini`, temporarily set both `board_upload.use_1200bps_touch`
-and `board_upload.wait_for_upload_port` to `no`. Select the resulting ROM
-bootloader port (replace `COM5` below) and run:
+With the normal firmware running, disable the Android USB receiver and finish
+all transfers. From this directory, run the following and confirm the selected
+device when prompted:
 
 ```powershell
-& $pio run -t upload --upload-port COM5
+.\scripts\enter_bootloader.ps1 -Upload
 ```
 
-Restore those local configuration changes afterward. After flashing, the
-application should re-enumerate as a CDC/HID composite device.
+The helper identifies the CDC port with PING/PONG, requests bootloader mode,
+matches the new USB Serial/JTAG port to the same device, and passes that port
+to PlatformIO. Omit `-Upload` to only enter the bootloader and display its
+port. The service command is available to any local USB host and does not
+authenticate the computer.
+
+As a fallback, hold BOOT while reconnecting the dongle, release BOOT, and run
+`& $pio run -t upload --upload-port COM5`, replacing `COM5` with the detected
+USB Serial/JTAG port. PlatformIO's 1200-baud touch and port-change waiting are
+disabled. The manual upload leaves the dongle in the bootloader; use the
+restart command below afterward.
 
 ### Restart after flashing
 
-The default esptool reset via RTS may leave the dongle in the bootloader even
-after a successful, hash-verified upload. If the screen remains black and the
-port still identifies as USB Serial/JTAG (`VID_303A&PID_1001&MI_00`), close
-any serial monitor and run the following in PowerShell. Replace `COM5` with
-the current bootloader port of the intended dongle:
+The `-Upload` helper runs the watchdog restart automatically and verifies
+CDC, HID, and PING/PONG. After a manual upload, close any serial monitor and
+run the following in PowerShell. Replace `COM5` with the current USB
+Serial/JTAG bootloader port of the intended dongle:
 
 ```powershell
 & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" `

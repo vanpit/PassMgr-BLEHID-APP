@@ -411,6 +411,31 @@ does not change receiver state, and is never forwarded over BLE. The same bytes
 inside a declared frame body are ordinary content, not a probe. Existing
 diagnostic serial logs remain enabled.
 
+The standalone local CDC line `PASSMGR-BOOTLOADER\n` requests the ROM
+bootloader independently of BLE connection or authentication. The entire
+line must match exactly; bytes inside a frame, including a discarded frame,
+are never interpreted as a service command. Service-command recognition
+ignores an overlong line through LF. The firmware responds
+`PASSMGR-ERROR BUSY\n` if HID typing or a
+queued job, a fragmented type upload, the USB receiver, an incomplete frame,
+or a pending RX message is active. The receiver must be disabled first.
+
+When accepted, the firmware blocks new operations, releases HID keys and sends
+`PASSMGR-BOOTLOADER-OK\n`. It waits 300 ms after queuing the complete response
+before restarting into the bootloader. If the response cannot be queued within
+two seconds, the request is cancelled instead of restarting. If an incomplete
+frame body times out, or its declared length cannot be represented, the
+firmware conservatively rejects bootloader requests until the next hardware
+restart because later bytes cannot safely be distinguished from that body.
+Cancelled, disabled and rejected frames are discarded through their declared
+end. This local USB command does **not** authenticate the computer.
+
+CDC line-state and 1200-baud automatic reboot are disabled because closing a
+Windows serial port previously caused an unintended bootloader transition.
+Use `.\scripts\enter_bootloader.ps1 -Upload` and confirm the detected device to
+enter the bootloader and program it; omit `-Upload` to only display the
+bootloader port. The physical BOOT button remains the fallback.
+
 All BLE operations require the existing encrypted, authenticated, bonded BLE
 connection and use the existing `Command` Write Request / `Events` notification
 characteristics. Subscribe to `Events` before using them. Request an ATT MTU
