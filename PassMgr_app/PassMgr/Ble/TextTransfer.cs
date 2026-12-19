@@ -36,6 +36,10 @@ public static class TextTransfer
         {
             cancellationToken.ThrowIfCancellationRequested();
             var step = item.Step;
+            if (step.Type == QuickActionStepType.Shortcut &&
+                step.Modifiers?.Contains("RALT", StringComparer.Ordinal) == true &&
+                !capabilities.Modifiers.Contains("RALT"))
+                throw new ArgumentException("Dongiel nie obsługuje modyfikatora RALT. Polskie znaki i skróty z RALT wymagają aktualizacji firmware dongla.");
             if (step.Type is QuickActionStepType.Key or QuickActionStepType.Shortcut &&
                 !capabilities.Keys.Contains(step.Key))
                 throw new ArgumentException($"Dongiel nie obsługuje klawisza {step.Key} (poz. {item.Position}).");

@@ -34,6 +34,109 @@ public class TextShortcutTests
         Assert.Equal(input, string.Concat(plan.Items.Select(i => i.Step.Text)));
     }
 
+    [Theory]
+    [InlineData("ą", "A", false)]
+    [InlineData("ć", "C", false)]
+    [InlineData("ę", "E", false)]
+    [InlineData("ł", "L", false)]
+    [InlineData("ń", "N", false)]
+    [InlineData("ó", "O", false)]
+    [InlineData("ś", "S", false)]
+    [InlineData("ź", "X", false)]
+    [InlineData("ż", "Z", false)]
+    [InlineData("Ą", "A", true)]
+    [InlineData("Ć", "C", true)]
+    [InlineData("Ę", "E", true)]
+    [InlineData("Ł", "L", true)]
+    [InlineData("Ń", "N", true)]
+    [InlineData("Ó", "O", true)]
+    [InlineData("Ś", "S", true)]
+    [InlineData("Ź", "X", true)]
+    [InlineData("Ż", "Z", true)]
+    public void MapsPolishLettersToRightAltShortcutsRegardlessOfInterpretation(
+        string letter, string key, bool uppercase)
+    {
+        foreach (var interpret in new[] { false, true })
+        {
+            var item = Assert.Single(TextShortcutParser.Parse(letter, interpret).Items);
+            Assert.Equal(QuickActionStepType.Shortcut, item.Step.Type);
+            Assert.Equal(key, item.Step.Key);
+            Assert.Equal(uppercase ? new[] { "RALT", "SHIFT" } : new[] { "RALT" }, item.Step.Modifiers);
+            Assert.Equal(letter.Length, item.SourceLength);
+        }
+    }
+
+    [Theory]
+    [InlineData("a\u0328", "A")]
+    [InlineData("C\u0301", "C")]
+    [InlineData("e\u0328", "E")]
+    [InlineData("N\u0301", "N")]
+    [InlineData("o\u0301", "O")]
+    [InlineData("S\u0301", "S")]
+    [InlineData("z\u0301", "X")]
+    [InlineData("Z\u0307", "Z")]
+    public void MapsDecomposedPolishLettersAndCountsTheirSourceCodeUnits(string letter, string key)
+    {
+        var item = Assert.Single(TextShortcutParser.Parse(letter, false).Items);
+        Assert.Equal(QuickActionStepType.Shortcut, item.Step.Type);
+        Assert.Equal(key, item.Step.Key);
+        Assert.Equal(letter.Length, item.SourceLength);
+    }
+
+    [Fact]
+    public void MixedPolishTextAndShortcutsPreserveSourceProgress()
+    {
+        const string input = "Zażółć gęślą jaźń. ZAŻÓŁĆ GĘŚLĄ JAŹŃ.";
+        var parsed = TextShortcutParser.Parse(input, false);
+        var chunks = TextTransfer.Prepare(parsed, Capabilities());
+        var shortcuts = chunks.SelectMany(c => c.Steps)
+            .Where(s => s.Type == QuickActionStepType.Shortcut).ToArray();
+
+        Assert.Equal(18, shortcuts.Length);
+        Assert.Equal(input.Length, chunks.Sum(c => c.SourceLength));
+        Assert.Equal(37, parsed.Items.Count);
+        Assert.All(shortcuts, step =>
+        {
+            Assert.NotNull(step.Modifiers);
+            Assert.Contains("RALT", step.Modifiers);
+        });
+    }
+
+    [Fact]
+    public void MultilinePolishTextKeepsTabsDigitsAndPunctuationInOrder()
+    {
+        const string input = "Zażółć 123,!?\r\ngęślą\tjaźń.";
+        var chunks = TextTransfer.Prepare(TextShortcutParser.Parse(input, false), Capabilities());
+        var steps = chunks.SelectMany(c => c.Steps).ToArray();
+
+        Assert.Equal(input.Length, chunks.Sum(c => c.SourceLength));
+        Assert.Equal(new[] { "ENTER", "TAB" }, steps.Where(s => s.Type == QuickActionStepType.Key).Select(s => s.Key));
+        Assert.Equal("Za 123,!?glja.", string.Concat(steps.Where(s => s.Type == QuickActionStepType.Text).Select(s => s.Text)));
+    }
+
+    [Fact]
+    public async Task PolishShortcutsSurviveChunkBoundariesAndPreserveProgressOnCancellation()
+    {
+        var input = new string('a', 19) + "ą" + new string('b', 20);
+        var parsed = TextShortcutParser.Parse(input, false);
+        var chunks = TextTransfer.Prepare(parsed, Capabilities() with { MaxTextBytes = 20, MaxCommandBytes = 480 });
+
+        Assert.Equal(new[] { 20, 20 }, chunks.Select(c => c.SourceLength));
+        Assert.Equal("A", Assert.Single(chunks[0].Steps, s => s.Type == QuickActionStepType.Shortcut).Key);
+
+        using var cancellation = new CancellationTokenSource();
+        var progress = new List<int>();
+        var sends = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TextTransfer.SendAsync(chunks, _ =>
+        {
+            sends++;
+            cancellation.Cancel();
+            return Task.CompletedTask;
+        }, new InlineProgress<int>(progress.Add), cancellation.Token));
+        Assert.Equal(1, sends);
+        Assert.Equal(new[] { 20 }, progress);
+    }
+
     [Fact]
     public void RecognizesEveryProtocolKeyAndModifier()
     {
@@ -48,6 +151,11 @@ public class TextShortcutTests
             Assert.Equal(QuickActionStepType.Shortcut, item.Step.Type);
             Assert.Equal(new[] { modifier }, item.Step.Modifiers);
         }
+        var ralt = Assert.Single(TextShortcutParser.Parse("{{@SRT:RALT+A}}", true).Items).Step;
+        QuickActionRules.Validate(new QuickAction(Guid.NewGuid(), "RALT", 0, new[] { ralt }));
+        using var json = JsonDocument.Parse(Protocol.QuickActionCommand(1, new[] { ralt }));
+        Assert.Equal("RALT", json.RootElement.GetProperty("sequence")[0]
+            .GetProperty("shortcut").GetProperty("modifiers")[0].GetString());
     }
 
     [Theory]
@@ -122,5 +230,27 @@ public class TextShortcutTests
         var key = TextShortcutParser.Parse("hello{{@SRT:ESC}}", true);
         Assert.Throws<ArgumentException>(() => TextTransfer.Prepare(key,
             Capabilities() with { Keys = new HashSet<string>(StringComparer.Ordinal) { "ENTER", "TAB" } }));
+    }
+
+    [Fact]
+    public void PolishTextRequiresRaltCapabilityBeforeTransferPreparation()
+    {
+        var parsed = TextShortcutParser.Parse("oką", false);
+        var capabilities = Capabilities() with
+        {
+            Modifiers = new HashSet<string>(QuickActionRules.Modifiers
+                .Where(m => m != "RALT"), StringComparer.Ordinal)
+        };
+
+        var error = Assert.Throws<ArgumentException>(() => TextTransfer.Prepare(parsed, capabilities));
+        Assert.Contains("aktualizacji firmware dongla", error.Message);
+        var oldFirmwareError = Assert.Throws<ArgumentException>(() =>
+            TextTransfer.Prepare("ą", 0, 256, 32, 480, true, true));
+        Assert.Contains("aktualizacji firmware dongla", oldFirmwareError.Message);
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
     }
 }

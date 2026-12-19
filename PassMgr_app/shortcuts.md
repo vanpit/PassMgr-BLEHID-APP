@@ -58,6 +58,7 @@ kombinacji. Litery oznaczają fizyczne klawisze US, bez domyślnego SHIFT.
 | `ALT` | lewy Alt |
 | `SHIFT` | lewy Shift |
 | `WIN` | lewy GUI / Windows |
+| `RALT` | prawy Alt / AltGr |
 
 Składnia to `{{@SRT:MODYFIKATOR[+MODYFIKATOR...]+KLAWISZ}}`.
 Dozwolony jest jeden lub więcej różnych modyfikatorów z tabeli, w dowolnej
@@ -86,9 +87,14 @@ Są dostępne tylko wtedy, gdy dongiel zgłasza odpowiednie klawisze i modyfikat
   tabulatory, spacje, wcięcia oraz końcowy znak nowej linii są zachowane.
   Nie jest dodawany końcowy ENTER, którego nie ma w źródle.
 - Tekst może zawierać drukowalne ASCII `0x20`–`0x7E` oraz CR, LF i TAB.
-  Niedozwolone są m.in. polskie litery, emoji i inne znaki sterujące.
-  Nic nie jest transliterowane ani usuwane. Komputer musi mieć układ
-  klawiatury zgodny z US HID; inne układy mogą dać inne znaki.
+  Polskie litery ą, ć, ę, ł, ń, ó, ś, ź i ż (  także wielkie oraz zapisane w postaci dekomponowanej) są automatycznie
+  wysyłane jako skróty z `RALT`, niezależnie
+  od ustawienia interpretacji. Wielkie litery dodają `SHIFT`. Wymagają
+  firmware obsługującego `RALT`; przy braku tej możliwości aplikacja blokuje
+  całą transmisję i prosi o aktualizację firmware. Inne znaki spoza ASCII,
+  emoji i nieobsługiwane znaki sterujące są odrzucane — nic nie jest
+  transliterowane ani usuwane. Komputer musi mieć układ klawiatury zgodny
+  z US HID; inne układy mogą dać inne znaki.
 - Cała zawartość jest sprawdzana przed pierwszym fragmentem, również przy
   wyłączonej interpretacji. Nieobsługiwane znaki są zgłaszane z pozycjami;
   nieznana nazwa, powtórzony lub nieznany modyfikator, błędny DELAY,
@@ -158,8 +164,10 @@ przejrzyj je przed wysłaniem.
 ### Instrukcja dla modeli LLM
 
 Generuj wyłącznie zawartość do wklejenia w **Wyślij tekst** PassMgr, bez
-ogrodzeń Markdown i objaśnień w wyniku. Używaj drukowalnego ASCII, CR/LF i
-TAB; komputer docelowy musi używać układu US. Przy włączonej interpretacji
+ogrodzeń Markdown i objaśnień w wyniku. Używaj drukowalnego ASCII, polskich
+liter, CR/LF i TAB; polskie litery są automatycznie mapowane przez `RALT`
+również przy wyłączonej interpretacji. Dongiel musi zgłaszać obsługę `RALT`.
+Komputer docelowy musi używać układu US. Przy włączonej interpretacji
 zapisuj akcje jako `{{@SRT:NAZWA}}`, `{{@SRT:MODYFIKATOR+KLAWISZ}}` lub
 `{{@SRT:DELAY:liczba_ms}}`. Nazwy nie rozróżniają wielkości liter; spacje
 wokół `+` są dozwolone. Klawisze: `A`–`Z`, `0`–`9`, `F1`–`F12`, `ENTER`,
@@ -229,6 +237,7 @@ combination. Letters denote physical US keys and do not imply SHIFT.
 | `ALT` | Left Alt |
 | `SHIFT` | Left Shift |
 | `WIN` | Left GUI / Windows |
+| `RALT` | Right Alt / AltGr |
 
 Use `{{@SRT:MODIFIER[+MODIFIER...]+KEY}}`: one or more distinct modifiers
 from the table, in any order, followed by one main key from the key table,
@@ -255,10 +264,14 @@ They require the dongle to report the corresponding keys and modifiers.
   A literal TAB becomes TAB, not spaces. Consecutive blank lines, tabs,
   spaces, indentation, and a final newline are preserved. No final ENTER is
   added unless present in the input.
-- Text permits printable ASCII `0x20`–`0x7E`, CR, LF, and TAB. Non-ASCII
-  characters, emoji, and other controls are rejected, not transliterated or
-  removed. The target computer must use a US-compatible HID keyboard layout;
-  another layout may produce different characters.
+- Text permits printable ASCII `0x20`–`0x7E`, CR, LF, and TAB. Polish letters
+  ą, ć, ę, ł, ń, ó, ś, ź, ż (including uppercase and decomposed forms) are
+  automatically sent as `RALT` shortcuts, regardless of interpretation;
+  uppercase letters add `SHIFT`. Firmware must support `RALT`; otherwise the
+  app blocks the entire transfer and asks for a firmware update. Other
+  non-ASCII characters, emoji, and unsupported controls are rejected, not
+  transliterated or removed. The target computer must use a US-compatible HID
+  keyboard layout; another layout may produce different characters.
 - The entire input is validated before the first chunk, even with
   interpretation disabled. Unsupported characters are reported with
   positions. Unknown keys, unknown or duplicate modifiers, invalid DELAY,
@@ -325,8 +338,10 @@ Macros act in the focused window: review them before sending.
 ### Instructions for LLMs
 
 Generate only content to paste into PassMgr **Send text**, without Markdown
-fences or explanations in the output. Use printable ASCII, CR/LF and TAB;
-the target uses a US keyboard layout. With interpretation enabled, use
+fences or explanations in the output. Use printable ASCII, Polish letters,
+CR/LF and TAB; Polish letters are automatically mapped using `RALT` even
+when interpretation is disabled, so the dongle must report `RALT` support.
+The target uses a US keyboard layout. With interpretation enabled, use
 `{{@SRT:NAME}}`, `{{@SRT:MODIFIER+KEY}}`, or
 `{{@SRT:DELAY:milliseconds}}`. Names are case-insensitive; spaces around
 `+` are allowed. Keys: `A`–`Z`, `0`–`9`, `F1`–`F12`, `ENTER`, `TAB`, `ESC`,

@@ -44,7 +44,7 @@ public static class QuickActionRules
         "WIN", "DELETE", "INSERT"
     };
 
-    public static readonly string[] Modifiers = { "CTRL", "ALT", "SHIFT", "WIN" };
+    public static readonly string[] Modifiers = { "CTRL", "ALT", "SHIFT", "WIN", "RALT" };
 
     public static void Validate(QuickAction action)
     {

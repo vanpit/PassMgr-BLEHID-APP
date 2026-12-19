@@ -66,7 +66,7 @@ public class ProtocolTests
             operations.Add(op);
             return Task.FromResult("""
                 {"v":1,"id":3,"ok":true,"code":"macroCapabilities","protocolExtensionVersion":"1.2",
-                 "supportedModifiers":["CTRL","ALT","SHIFT","WIN"],"supportedKeyRanges":["A-Z","0-9","F1-F12"]}
+                 "supportedModifiers":["CTRL","ALT","SHIFT","WIN","RALT"],"supportedKeyRanges":["A-Z","0-9","F1-F12"]}
                 """);
         });
         Assert.Equal(new[] { "macroCapabilities" }, operations);

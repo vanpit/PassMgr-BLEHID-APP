@@ -105,9 +105,9 @@ public class TextTransferTests
     [Fact]
     public void RejectsAllUnsupportedCharactersBeforeProducingChunks()
     {
-        var error = Assert.Throws<ArgumentException>(() => Prepare("ok\u0001ą😀"));
+        var error = Assert.Throws<ArgumentException>(() => Prepare("ok\u0001漢😀"));
         Assert.Contains("U+0001 (poz. 3)", error.Message);
-        Assert.Contains("„ą” U+0105 (poz. 4)", error.Message);
+        Assert.Contains("„漢” U+6F22 (poz. 4)", error.Message);
         Assert.Contains("„😀” U+1F600 (poz. 5)", error.Message);
     }
 
