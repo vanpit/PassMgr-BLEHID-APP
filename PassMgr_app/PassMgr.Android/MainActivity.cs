@@ -43,6 +43,7 @@ public class MainActivity : AvaloniaMainActivity
         _biometric = new BiometricUnlock(this);
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
+        App.ClipboardTextFallback = ReadClipboardText;
         App.BleVaultStateChanged = OnVaultStateChanged;
         App.PinnedSchemeDragHaptic = SchemeDragHaptic;
         base.OnCreate(savedInstanceState);
@@ -209,8 +210,11 @@ public class MainActivity : AvaloniaMainActivity
         if (App.BleVaultStateChanged == OnVaultStateChanged) App.BleVaultStateChanged = null;
         if (App.BleService == _ble) App.BleService = null;
         if (App.BiometricUnlock == _biometric) App.BiometricUnlock = null;
+        if (App.ClipboardTextFallback == ReadClipboardText) App.ClipboardTextFallback = null;
         base.OnDestroy();
     }
+
+    private string? ReadClipboardText() => AndroidClipboard.ReadText(this);
 
     private void SchemeDragHaptic() =>
         Window?.DecorView?.PerformHapticFeedback(FeedbackConstants.LongPress);

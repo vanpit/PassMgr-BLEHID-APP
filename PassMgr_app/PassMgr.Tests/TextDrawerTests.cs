@@ -140,6 +140,64 @@ public class TextDrawerTests
         Assert.Equal(10, vm.TextDelay);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task ClipboardFallbackPreservesUnicodeAndLineBreaks(string? standardText)
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeBle(), null) { TextDrawerOpen = true, DrawerText = "old" };
+        const string text = "Zażółć 😀\r\n第二行\n";
+
+        await vm.PasteDrawerTextAsync(() => Task.FromResult(standardText), () => text);
+
+        Assert.Equal(text, vm.DrawerText);
+    }
+
+    [Fact]
+    public async Task ClipboardUsesStandardTextWithoutCallingFallback()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeBle(), null) { TextDrawerOpen = true };
+        var called = false;
+        await vm.PasteDrawerTextAsync(() => Task.FromResult<string?>("standard"), () =>
+        {
+            called = true;
+            return "fallback";
+        });
+        Assert.Equal("standard", vm.DrawerText);
+        Assert.False(called);
+    }
+
+    [Theory]
+    [InlineData(null, "old")]
+    [InlineData("", "")]
+    public async Task EmptyFallbackPreservesStandardClipboardBehavior(string? standardText, string expected)
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeBle(), null) { TextDrawerOpen = true, DrawerText = "old" };
+        await vm.PasteDrawerTextAsync(() => Task.FromResult(standardText), () => null);
+        Assert.Equal(expected, vm.DrawerText);
+    }
+
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("close")]
+    [InlineData("busy")]
+    public async Task ClipboardFallbackDoesNotOverwriteChangesDuringRead(string change)
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeBle(), null) { TextDrawerOpen = true, DrawerText = "old" };
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var paste = vm.PasteDrawerTextAsync(() => pending.Task, () => "fallback");
+        if (change == "edit") vm.DrawerText = "edited";
+        if (change == "close") vm.TextDrawerOpen = false;
+        if (change == "busy") vm.Busy = true;
+        pending.SetResult(null);
+        await paste;
+        Assert.Equal(change == "edit" ? "edited" : "old", vm.DrawerText);
+    }
+
     [Fact]
     public async Task SelectedDelaySurvivesSendingAndResending()
     {

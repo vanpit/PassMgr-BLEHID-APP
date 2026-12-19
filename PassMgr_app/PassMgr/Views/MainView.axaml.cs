@@ -138,10 +138,7 @@ public partial class MainView : UserControl
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
                 ?? throw new InvalidOperationException("Schowek jest niedostępny.");
-            var previousText = vm.DrawerText;
-            var text = await clipboard.TryGetTextAsync();
-            if (text is not null && vm.TextDrawerOpen && !vm.Busy && vm.DrawerText == previousText)
-                vm.ReplaceDrawerTextFromClipboard(text);
+            await vm.PasteDrawerTextAsync(clipboard.TryGetTextAsync, App.ClipboardTextFallback);
         }
         catch (Exception ex) { vm.TextTransferMessage = "Nie udało się odczytać schowka: " + ex.Message; }
     }

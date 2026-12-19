@@ -136,6 +136,10 @@ w limitach protokołu, w tym łącznym limicie długości polecenia BLE.
    pozostaje. Pole można edytować i przewijać. Ikona kosza czyści pole,
    a ikona schowka wkleja jego aktualną zawartość, zastępując tekst.
    Samo otwarcie lub wklejenie nie wysyła danych.
+   Jeśli odczyt Avalonia nie zwróci tekstu, Android próbuje odczytu natywnego.
+   Diagnostyka tej próby w logcat (`PassMgr.Clipboard`) podaje fokus okna,
+   dostępność schowka, liczbę elementów, typy MIME i wynik bez treści tekstu.
+   Android 10 i nowsze ograniczają dostęp aplikacji bez fokusu okna.
 3. Przycisk `{ }` włącza lub wyłącza interpretację znaczników, np.
    `{{@SRT:ENTER}}` lub `{{@SRT:WIN+R}}`. Przy każdym otwarciu szuflady
    interpretacja jest **włączona**; edycja i wklejanie nie zmieniają

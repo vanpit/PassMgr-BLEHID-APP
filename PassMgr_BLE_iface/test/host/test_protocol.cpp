@@ -70,6 +70,8 @@ void testLegacyAndValidation() {
   rejects(R"({"sequence":[{"shortcut":{"modifiers":["BAD"],"key":"A"}}]})", "invalid_shortcut");
   rejects(R"({"sequence":[{"shortcut":{"modifiers":["CTRL",7],"key":"A"}}]})", "invalid_shortcut");
   rejects(R"({"sequence":[{"shortcut":{"modifiers":["CTRL","ALT","SHIFT","WIN","CTRL"],"key":"A"}}]})", "invalid_shortcut");
+  rejects(R"({"sequence":[{"shortcut":{"modifiers":["CTRL","ALT","SHIFT","WIN","RALT"],"key":"A"}}]})", "invalid_shortcut");
+  rejects(R"({"sequence":[{"shortcut":{"modifiers":["RALT","RALT"],"key":"A"}}]})", "invalid_shortcut");
   rejects(R"({"sequence":[{"shortcut":{"modifiers":["CTRL"],"key":"F13"}}]})", "unsupported_key");
   rejects(R"({"sequence":[{"shortcut":{"modifiers":["CTRL"],"key":"A","extra":1}}]})", "invalid_shortcut");
   rejects(R"({"sequence":[{"shortcut":{"modifiers":"CTRL","key":"A"}}]})", "invalid_shortcut");
@@ -125,9 +127,9 @@ void testMixedExecution() {
 
 void testAllKeys() {
   reset();
-  const char* modifiers[] = {"CTRL", "ALT", "SHIFT", "WIN"};
-  const uint8_t masks[] = {1, 4, 2, 8};
-  for (int i = 0; i < 4; ++i) {
+  const char* modifiers[] = {"CTRL", "ALT", "SHIFT", "WIN", "RALT"};
+  const uint8_t masks[] = {0x01, 0x04, 0x02, 0x08, 0x40};
+  for (int i = 0; i < 5; ++i) {
     auto doc = readJson(std::string("{\"sequence\":[{\"shortcut\":{\"modifiers\":[\"") +
                         modifiers[i] + "\"],\"key\":\"A\"}}]}");
     handleTypeRequest(doc, 100 + i);
@@ -135,6 +137,18 @@ void testAllKeys() {
     assert(keyboard.reports.back().modifiers == masks[i]);
     assert(keyboard.reports.back().keys[0] == 0x04);
   }
+  size_t releasesBeforeCombinedShortcut = keyboard.releases;
+  auto rightAltShift = readJson(R"({"sequence":[{"shortcut":{"modifiers":["RALT","SHIFT"],"key":"A"}}]})");
+  handleTypeRequest(rightAltShift, 150);
+  runUntilDone();
+  assert(keyboard.reports.back().modifiers == 0x42);
+  assert(keyboard.reports.back().keys[0] == 0x04);
+  assert(keyboard.releases == releasesBeforeCombinedShortcut + 2);
+  auto combinedModifiers = readJson(R"({"sequence":[{"shortcut":{"modifiers":["RALT","CTRL","ALT","SHIFT"],"key":"A"}}]})");
+  handleTypeRequest(combinedModifiers, 151);
+  runUntilDone();
+  assert(keyboard.reports.back().modifiers == 0x47);
+  assert(keyboard.reports.back().keys[0] == 0x04);
   auto doc = readJson(R"({"sequence":[{"shortcut":{"modifiers":["CTRL","ALT","SHIFT","WIN"],"key":"F12"}},{"shortcut":{"modifiers":["SHIFT"],"key":"0"}},{"shortcut":{"modifiers":["CTRL"],"key":"WIN"}},{"key":"A"},{"key":"F1"},{"key":"DELETE"},{"key":"INSERT"},{"key":"WIN"}]})");
   handleTypeRequest(doc, 200);
   runUntilDone();
@@ -301,6 +315,7 @@ void testResponseLimits() {
   sendMacroCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
   assert(lastJson.find("\"A-Z\"") != std::string::npos);
+  assert(lastJson.find("\"RALT\"") != std::string::npos);
 }
 
 int main() {

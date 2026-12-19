@@ -141,7 +141,7 @@ and `maxInlineTextBytes:256`. Other numeric limits are reported by `info`.
 ```
 
 The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.2"`,
-`supportedModifiers:["CTRL","ALT","SHIFT","WIN"]`, and
+`supportedModifiers:["CTRL","ALT","SHIFT","WIN","RALT"]`, and
 `supportedKeyRanges:["A-Z","0-9","F1-F12"]`. These ranges denote the individual
 case-sensitive key names `A` through `Z`, `0` through `9`, and `F1` through
 `F12`; they are additional to the named keys in `capabilities`. This separate
@@ -229,15 +229,16 @@ key in one sequence step:
 {"shortcut":{"modifiers":["CTRL","SHIFT"],"key":"ESC"}}
 ```
 
-`modifiers` must be a nonempty array containing only distinct `CTRL`, `ALT`,
-`SHIFT`, and `WIN` strings, in any order. All map to the corresponding left
-USB HID modifier. `key` accepts the same names as an ordinary `key` action,
-including `WIN`. The shortcut object must contain exactly `modifiers` and `key`;
-malformed structures or unknown/duplicate modifiers return `invalid_shortcut`,
-and unknown main keys return `unsupported_key`. The firmware sends all
-modifiers and the key in one HID report, releases all keys immediately
-afterward, and respects `keyIntervalMs`. There are no independent keyDown/keyUp
-actions or modifiers held between steps.
+`modifiers` must be a nonempty array of at most four distinct `CTRL`, `ALT`,
+`SHIFT`, `WIN`, and `RALT` strings, in any order. `ALT` maps to left Alt;
+`RALT` maps to right Alt (USB HID modifier bit `0x40`). The other modifiers
+map to their corresponding left USB HID modifiers. `key` accepts the same
+names as an ordinary `key` action, including `WIN`. The shortcut object must
+contain exactly `modifiers` and `key`; malformed structures or unknown/duplicate
+modifiers return `invalid_shortcut`, and unknown main keys return
+`unsupported_key`. The firmware sends all modifiers and the key in one HID
+report, releases all keys immediately afterward, and respects `keyIntervalMs`.
+There are no independent keyDown/keyUp actions or modifiers held between steps.
 
 The 1.2 `text` action types its own independent string:
 

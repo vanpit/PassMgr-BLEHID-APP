@@ -388,6 +388,16 @@ public partial class MainViewModel : ViewModelBase
         if (value >= 10 && TextTransferMessage == "Dongiel nie obsługuje 5 ms. Minimalne opóźnienie wynosi 10 ms.")
             TextTransferMessage = "";
     }
+    public async Task PasteDrawerTextAsync(Func<Task<string?>> readTextAsync, Func<string?>? fallback)
+    {
+        var previousText = DrawerText;
+        var text = await readTextAsync();
+        if (string.IsNullOrEmpty(text) && fallback is not null)
+            text = fallback() ?? text;
+        if (text is not null && TextDrawerOpen && !Busy && DrawerText == previousText)
+            ReplaceDrawerTextFromClipboard(text);
+    }
+
     public void ReplaceDrawerTextFromClipboard(string text)
     {
         _drawerTextLoadedFromVault = false;

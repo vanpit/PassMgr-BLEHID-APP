@@ -785,6 +785,8 @@ bool parseShortcut(JsonVariantConst value, TypeAction& action, const char*& erro
       bit = 0x04;
     } else if (name == JsonString("WIN")) {
       bit = 0x08;
+    } else if (name == JsonString("RALT")) {
+      bit = 0x40;
     }
     if (bit == 0 || (mask & bit) != 0) {
       errorCode = "invalid_shortcut";
@@ -1007,6 +1009,7 @@ void sendMacroCapabilities(uint32_t requestId) {
   modifiers.add("ALT");
   modifiers.add("SHIFT");
   modifiers.add("WIN");
+  modifiers.add("RALT");
   JsonArray ranges = response["supportedKeyRanges"].to<JsonArray>();
   ranges.add("A-Z");
   ranges.add("0-9");

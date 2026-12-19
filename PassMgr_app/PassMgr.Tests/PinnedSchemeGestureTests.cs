@@ -40,6 +40,34 @@ public class PinnedSchemeGestureTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Fact]
+    public Task DrawerOpeningAndPasteButtonBothUseClipboardFallback() => _session.Dispatch(async () =>
+    {
+        using var fixture = await Fixture.CreateAsync(true);
+        var oldFallback = App.ClipboardTextFallback;
+        try
+        {
+            await fixture.Window.Clipboard!.ClearAsync();
+            var calls = 0;
+            App.ClipboardTextFallback = () => ++calls == 1 ? "pierwszy\ntekst" : "drugi 😀";
+            var buttons = fixture.Window.GetVisualDescendants().OfType<Button>().ToArray();
+            var toggle = buttons.Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Otwórz lub zamknij szufladę tekstową");
+            var paste = buttons.Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Wklej tekst");
+
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(fixture.Vm.TextDrawerOpen);
+            Assert.Equal("pierwszy\ntekst", fixture.Vm.DrawerText);
+            paste.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal("drugi 😀", fixture.Vm.DrawerText);
+            Assert.Equal(2, calls);
+        }
+        finally
+        {
+            App.ClipboardTextFallback = oldFallback;
+        }
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
     public Task SchemeActionOverlayClosesOnDownwardHeaderGesture() => _session.Dispatch(async () =>
     {
         using var fixture = await Fixture.CreateAsync(true);
