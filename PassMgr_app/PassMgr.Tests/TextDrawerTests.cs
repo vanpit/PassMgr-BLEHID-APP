@@ -7,6 +7,104 @@ namespace PassMgr.Tests;
 public class TextDrawerTests
 {
     [Fact]
+    public void HtmlConversionPreservesWhitespaceUnicodeAndDecodedCode()
+    {
+        const string html = "<p>  Zażółć 😀 &amp; 世界</p><pre>\tif (a &lt; b) {\r\n    run();\n}\n</pre><p>https://example.com/?a=1&amp;b=2<br>  następny</p>";
+        Assert.Equal("  Zażółć 😀 & 世界\n\n\tif (a < b) {\r\n    run();\n}\nhttps://example.com/?a=1&b=2\n  następny\n\n",
+            SharedHtmlText.Convert(html));
+    }
+
+    [Fact]
+    public void SharedTextWaitsForReadyUnlockedAndIdleAndIsConsumedOnceWithoutDongle()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = new PendingShareService();
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares);
+        const string text = "  Zażółć 😀\r\n\tif (x < 2) {}\nhttps://example.com/?a=1&b=2\n";
+        shares.Enqueue(text);
+        vm.ProcessPendingShare();
+        shares.SetReady(true);
+        vm.ProcessPendingShare();
+        Assert.False(vm.TextDrawerOpen);
+        Assert.Equal("", vm.DrawerText);
+        vm.Unlocked = true;
+        vm.Busy = true;
+        vm.ProcessPendingShare();
+        Assert.True(shares.HasPending);
+        vm.Busy = false;
+        vm.ProcessPendingShare();
+        Assert.Equal(text, vm.DrawerText);
+        Assert.True(vm.TextDrawerOpen);
+        Assert.False(shares.HasPending);
+        vm.DrawerText = "edited";
+        vm.ProcessPendingShare();
+        Assert.Equal("edited", vm.DrawerText);
+        vm.Unlocked = false;
+        Assert.Equal("", vm.DrawerText);
+    }
+
+    [Fact]
+    public void ConsecutiveSharesConfirmReplacementOrKeepCurrentText()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = new PendingShareService();
+        shares.SetReady(true);
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares) { Unlocked = true, TextDrawerOpen = true };
+        shares.Enqueue("first");
+        vm.ProcessPendingShare();
+        Assert.Equal("first", vm.DrawerText);
+        shares.Enqueue("second");
+        shares.Enqueue("third");
+        vm.ProcessPendingShare();
+        Assert.True(vm.ShareOverwriteConfirming);
+        vm.CancelSharedText();
+        Assert.Equal("first", vm.DrawerText);
+        vm.ProcessPendingShare();
+        Assert.True(vm.ShareOverwriteConfirming);
+        vm.ConfirmSharedText();
+        Assert.Equal("third", vm.DrawerText);
+        Assert.False(shares.HasPending);
+        shares.Enqueue("third");
+        vm.ProcessPendingShare();
+        Assert.False(vm.ShareOverwriteConfirming);
+        Assert.False(shares.HasPending);
+    }
+
+    [Fact]
+    public async Task EarlierClipboardReadCannotReplaceSharedTextEvenWhenTextIsUnchanged()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = new PendingShareService();
+        shares.SetReady(true);
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares)
+        {
+            Unlocked = true, TextDrawerOpen = true, DrawerText = "same"
+        };
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var paste = vm.PasteDrawerTextAsync(() => pending.Task, () => "fallback");
+        shares.Enqueue("same");
+        vm.ProcessPendingShare();
+        pending.SetResult("clipboard");
+        await paste;
+        Assert.Equal("same", vm.DrawerText);
+    }
+
+    [Fact]
+    public void CancelPendingSharesWhileLockedDoesNotApplyAfterUnlock()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = new PendingShareService();
+        shares.SetReady(true);
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares);
+        shares.Enqueue("discard");
+        vm.CancelPendingShares();
+        vm.Unlocked = true;
+        vm.ProcessPendingShare();
+        Assert.False(vm.TextDrawerOpen);
+        Assert.Equal("", vm.DrawerText);
+    }
+
+    [Fact]
     public void BackClosesHelpThenDrawerAndLeavesOtherBackHandlingAvailable()
     {
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));

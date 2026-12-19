@@ -5,6 +5,23 @@ namespace PassMgr.Tests;
 
 public class BiometricUnlockTests
 {
+    [Fact]
+    public async Task CancelingBiometricsDiscardsPendingShares()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var biometric = new FakeBiometric();
+        await biometric.EnableAsync("correct master");
+        biometric.Cancel = true;
+        var shares = new PendingShareService();
+        shares.Enqueue("private");
+        var vm = new MainViewModel(vault, null, biometric, pendingShares: shares) { Creating = false };
+
+        await vm.UnlockBiometricCommand.ExecuteAsync(null);
+
+        Assert.False(shares.HasPending);
+        Assert.False(vm.Unlocked);
+    }
+
     [Theory]
     [InlineData("correct master", true)]
     [InlineData("wrong master", false)]

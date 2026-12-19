@@ -15,7 +15,10 @@ namespace PassMgr.Android;
 
 [Activity(Label = "PassMgr", Theme = "@style/MyTheme.NoActionBar", Icon = "@drawable/app_icon",
     MainLauncher = true, WindowSoftInputMode = SoftInput.AdjustResize,
+    LaunchMode = LaunchMode.SingleTask, Exported = true,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
+[IntentFilter(new[] { Intent.ActionSend }, Categories = new[] { Intent.CategoryDefault },
+    DataMimeTypes = new[] { "text/plain", "text/html" })]
 public class MainActivity : AvaloniaMainActivity
 {
     private BleService? _ble;
@@ -33,6 +36,7 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+        ReceiveShare(Intent, savedInstanceState is null);
         _screenCaptureProtection = App.ScreenCaptureProtection as ScreenCaptureProtection
             ?? new ScreenCaptureProtection(ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));
         _screenCaptureProtection.AttachWindow(Window ?? throw new InvalidOperationException("Okno aplikacji jest niedostępne."));
@@ -49,6 +53,8 @@ public class MainActivity : AvaloniaMainActivity
         base.OnCreate(savedInstanceState);
         BackRequested += (_, args) =>
         {
+            if (!App.IsVaultUnlocked && App.PendingShares.HasPending)
+                App.PendingShares.Clear();
             if (App.CloseTextDrawer?.Invoke() == true) args.Handled = true;
         };
         _screenOffReceiver = new ScreenOffReceiver(this);
@@ -61,6 +67,25 @@ public class MainActivity : AvaloniaMainActivity
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
     }
 
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        ReceiveShare(intent);
+    }
+
+    private static void ReceiveShare(Intent? intent, bool deliver = true)
+    {
+        var text = deliver ? SharedTextNormalizer.Read(intent) : null;
+        if (intent?.Action == Intent.ActionSend)
+        {
+            intent.ReplaceExtras((Bundle?)null);
+            intent.ClipData = null;
+            intent.SetData(null);
+            intent.SetAction(null);
+        }
+        if (text is not null) App.PendingShares.Enqueue(text);
+    }
+
     protected override void OnResume()
     {
         base.OnResume();
@@ -70,6 +95,7 @@ public class MainActivity : AvaloniaMainActivity
         CancelDisconnectTimer();
         if (expired) _ble?.Stop("resume: background deadline expired");
         ReconcileBle("activity resumed");
+        App.PendingShares.SetReady(true);
     }
 
     public override void OnWindowFocusChanged(bool hasFocus)
@@ -122,6 +148,7 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnPause()
     {
+        App.PendingShares.SetReady(false);
         App.CancelPinnedSchemeDrag();
         _resumed = false;
         _biometric?.SetReady(false);

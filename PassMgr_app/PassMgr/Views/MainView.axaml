@@ -344,6 +344,7 @@
           <Button Classes="accent unlock-action" Content="{Binding UnlockButton}" Command="{Binding UnlockCommand}" HorizontalAlignment="Stretch" />
           <Button Classes="subtle unlock-action" Content="Odblokuj odciskiem / biometrią" Command="{Binding UnlockBiometricCommand}" IsVisible="{Binding CanUseBiometrics}" HorizontalAlignment="Stretch" />
           <Button Classes="destructive" Content="Wyłącz biometrię" Command="{Binding DisableBiometricsCommand}" IsVisible="{Binding CanUseBiometrics}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          <Button Content="Anuluj udostępnianie" Click="CancelPendingSharesClicked" IsVisible="{Binding HasPendingShare}" HorizontalAlignment="Stretch" />
         </StackPanel>
         <StackPanel IsVisible="{Binding Unlocked}" IsEnabled="{Binding CanInteract}" Spacing="12">
           <Grid ColumnDefinitions="*,Auto">
@@ -662,6 +663,19 @@
           <Button Classes="accent" Content="Nadpisz" Click="ConfirmSavedTextContentOverwriteClicked"
                   IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
           <Button Content="Anuluj" Click="CancelSavedContentConfirmationClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid IsVisible="{Binding ShareOverwriteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="420" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Zastąpić tekst w szufladzie?" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
+          <TextBlock Text="Udostępniony tekst zastąpi obecną zawartość szuflady." TextWrapping="Wrap" />
+          <Button Classes="accent" Content="Zastąp" Click="ConfirmSharedTextClicked"
+                  IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
+          <Button Content="Anuluj" Click="CancelSharedTextClicked"
                   IsEnabled="{Binding CanInteract}" HorizontalAlignment="Stretch" />
         </StackPanel>
       </Border>

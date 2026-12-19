@@ -128,6 +128,14 @@ w limitach protokołu, w tym łącznym limicie długości polecenia BLE.
 
 **[Pełna specyfikacja formatu `{{@SRT:...}}`, klawisze i przykłady (PL / EN)](./shortcuts.md)**
 
+Na Androidzie można też wybrać **Udostępnij** w innej aplikacji i wskazać
+PassMgr. Po odblokowaniu sejfu tekst trafia do szuflady bez odczytu schowka.
+Jeśli otwarta szuflada zawiera inny tekst, aplikacja zapyta o jego zastąpienie.
+Udostępnienie nie wysyła tekstu automatycznie; działa także bez połączenia
+z donglem. Obsługiwany jest tekst i HTML, nie pliki ani obrazy. Oczekujący
+tekst jest przechowywany tylko w pamięci i można go odrzucić na ekranie
+odblokowania.
+
 1. Połącz dongiel i sprawdź jego identyfikator. Dotknij wyśrodkowanego
    uchwytu na dole ekranu, aby otworzyć szufladę. Ponowne dotknięcie lub
    systemowy przycisk Back ją zamyka, ale nie podczas transmisji.

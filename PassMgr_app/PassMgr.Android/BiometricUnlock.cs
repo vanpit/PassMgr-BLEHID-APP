@@ -183,7 +183,13 @@ public sealed class BiometricUnlock : IBiometricUnlock
         }
 
         public override void OnAuthenticationError(BiometricErrorCode errorCode, Java.Lang.ICharSequence? error)
-            => completion.TrySetException(new InvalidOperationException(error?.ToString() ?? "Uwierzytelnianie biometryczne nie powiodło się."));
+        {
+            var message = error?.ToString() ?? "Uwierzytelnianie biometryczne nie powiodło się.";
+            if ((int)errorCode is 10 or 13)
+                completion.TrySetException(new System.OperationCanceledException(message));
+            else
+                completion.TrySetException(new InvalidOperationException(message));
+        }
     }
 
     private sealed class CancelListener(CancellationSignal cancellation, TaskCompletionSource<Cipher> completion)
@@ -191,8 +197,8 @@ public sealed class BiometricUnlock : IBiometricUnlock
     {
         public void OnClick(IDialogInterface? dialog, int which)
         {
-            cancellation.Cancel();
             completion.TrySetException(new System.OperationCanceledException("Anulowano uwierzytelnianie biometryczne."));
+            cancellation.Cancel();
         }
     }
 }

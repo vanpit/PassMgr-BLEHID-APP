@@ -12,6 +12,7 @@ using PassMgr.Vault;
 using PassMgr.ViewModels;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -21,6 +22,8 @@ namespace PassMgr.Views;
 
 public partial class MainView : UserControl
 {
+    private enum DrawerSource { Clipboard, SharedText }
+    private bool _viewLoaded;
     private readonly Dictionary<QuickActionStepViewModel, Border> _stepRows = new();
     private QuickActionStepViewModel? _draggedStep;
     private CancellationTokenSource? _quickActionHold;
@@ -66,16 +69,40 @@ public partial class MainView : UserControl
 
     private async void MainViewLoaded(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is MainViewModel vm) await vm.StartBiometricUnlockAsync();
+        _viewLoaded = true;
+        App.PendingShares.Changed += PendingSharesChanged;
+        if (DataContext is MainViewModel vm)
+        {
+            vm.PropertyChanged += ViewModelPropertyChanged;
+            PendingSharesChanged();
+            await vm.StartBiometricUnlockAsync();
+        }
     }
 
     private void MainViewUnloaded(object? sender, RoutedEventArgs e)
     {
+        _viewLoaded = false;
+        App.PendingShares.Changed -= PendingSharesChanged;
+        if (DataContext is MainViewModel vm) vm.PropertyChanged -= ViewModelPropertyChanged;
         _pressedGenerateButton?.Classes.Remove("generator-pressed");
         _pressedGenerateButton = null;
         _generatePointer = null;
         CancelGeneratePasswordHold();
     }
+
+    private void ViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.Unlocked) or nameof(MainViewModel.Busy))
+            PendingSharesChanged();
+    }
+
+    private void PendingSharesChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_viewLoaded || DataContext is not MainViewModel vm) return;
+        vm.PendingSharesChanged();
+        if (App.PendingShares.HasPending && App.PendingShares.IsReady && vm.Unlocked && !vm.Busy)
+            _ = OpenTextDrawerAsync(vm, DrawerSource.SharedText);
+    });
 
     private void EntryFormVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
@@ -112,10 +139,29 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         if (vm.TextDrawerOpen) { vm.CloseTextDrawer(); return; }
         if (vm.Busy) return;
+        await OpenTextDrawerAsync(vm, DrawerSource.Clipboard);
+    }
+
+    private async Task OpenTextDrawerAsync(MainViewModel vm, DrawerSource source)
+    {
         UpdateDrawerHeight(Bounds.Height);
+        if (source == DrawerSource.SharedText)
+        {
+            vm.ProcessPendingShare();
+            return;
+        }
         vm.TextDrawerOpen = true;
         await PasteClipboardAsync(vm);
     }
+
+    private void ConfirmSharedTextClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.ConfirmSharedText();
+
+    private void CancelSharedTextClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.CancelSharedText();
+
+    private void CancelPendingSharesClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.CancelPendingShares();
 
     private void TextShortcutsHelpClicked(object? sender, RoutedEventArgs e)
     {

@@ -40,6 +40,41 @@ public class PinnedSchemeGestureTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Fact]
+    public Task SharedTextIsOpenedAfterUnlockWithoutReadingClipboard() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var shares = App.PendingShares;
+        var vm = new MainViewModel(vault, null, null, pendingShares: shares);
+        var oldFallback = App.ClipboardTextFallback;
+        var window = new Window { Width = 440, Height = 1000, Content = new MainView { DataContext = vm } };
+        try
+        {
+            var clipboardReads = 0;
+            App.ClipboardTextFallback = () => { clipboardReads++; return "clipboard"; };
+            window.Show();
+            shares.SetReady(true);
+            shares.Enqueue("Zażółć\n\ttext");
+            await Task.Delay(50);
+            Assert.False(vm.TextDrawerOpen);
+            Assert.Equal("", vm.DrawerText);
+            vm.Unlocked = true;
+            await Task.Delay(50);
+            Assert.True(vm.TextDrawerOpen);
+            Assert.Equal("Zażółć\n\ttext", vm.DrawerText);
+            Assert.Equal(0, clipboardReads);
+            Assert.False(shares.HasPending);
+            return true;
+        }
+        finally
+        {
+            window.Close();
+            shares.Clear();
+            shares.SetReady(false);
+            App.ClipboardTextFallback = oldFallback;
+        }
+    }, CancellationToken.None);
+
+    [Fact]
     public Task DrawerOpeningAndPasteButtonBothUseClipboardFallback() => _session.Dispatch(async () =>
     {
         using var fixture = await Fixture.CreateAsync(true);

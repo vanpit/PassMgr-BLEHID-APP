@@ -23,6 +23,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IBiometricUnlock? _biometric;
     private readonly IScreenCaptureProtection? _screenCaptureProtection;
     private readonly Action<bool>? _onVaultStateChanged;
+    private readonly PendingShareService? _pendingShares;
     private VaultEntry? _selected;
     private TypingMode _typingMode;
     private VaultEntry? _editingEntry;
@@ -43,6 +44,8 @@ public partial class MainViewModel : ViewModelBase
     private CancellationTokenSource? _textCancellation;
     private double _drawerHeight = 400;
     private bool _drawerTextLoadedFromVault;
+    private bool _drawerTextFromShare;
+    private long _clipboardReadVersion;
     private InputScheme? _pendingScheme;
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
@@ -110,6 +113,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool InterpretTextShortcuts { get; set; } = true;
     [ObservableProperty] public partial bool TextShortcutsHelpOpen { get; set; }
     [ObservableProperty] public partial string DrawerText { get; set; } = "";
+    [ObservableProperty] public partial bool ShareOverwriteConfirming { get; private set; }
     [ObservableProperty] public partial bool SavedContentsOpen { get; set; }
     [ObservableProperty] public partial string SavedContentName { get; set; } = "";
     [ObservableProperty] public partial string SavedContentMessage { get; private set; } = "";
@@ -144,6 +148,7 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<InputScheme> InputSchemes { get; } = new();
     public ObservableCollection<InputSchemeSelectionViewModel> InputSchemeSelections { get; } = new();
     public bool Locked => !Unlocked;
+    public bool HasPendingShare => _pendingShares?.HasPending == true;
     public bool CanInteract => !Busy;
     public bool OtherBusy => Busy && !Unlocking && !TextSending;
     public bool CanType => Connected && _ble?.IsReady == true && !Busy;
@@ -219,13 +224,14 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
-        App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection)
+        App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection, App.PendingShares)
     {
         App.ReportVaultState(false);
     }
 
     public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
-        Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null)
+        Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null,
+        PendingShareService? pendingShares = null)
     {
         _vault = vault;
         _ble = ble;
@@ -233,6 +239,7 @@ public partial class MainViewModel : ViewModelBase
         _screenCaptureProtection = screenCaptureProtection;
         _blockScreenCaptures = screenCaptureProtection?.IsEnabled ?? true;
         _onVaultStateChanged = onVaultStateChanged;
+        _pendingShares = pendingShares;
         Creating = !_vault.Exists;
         BiometricsEnabled = _biometric?.IsEnabled == true;
         if (_ble is not null) GlobalTypingDelay = _ble.GlobalTypingDelay;
@@ -282,8 +289,11 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanSaveTextContent));
         if (!value)
         {
-            if (_drawerTextLoadedFromVault || SavedContents.Any(item => item.Content == DrawerText))
+            _clipboardReadVersion++;
+            ShareOverwriteConfirming = false;
+            if (_drawerTextFromShare || _drawerTextLoadedFromVault || SavedContents.Any(item => item.Content == DrawerText))
                 DrawerText = "";
+            _drawerTextFromShare = false;
             _drawerTextLoadedFromVault = false;
             SavedContents.Clear();
             OnPropertyChanged(nameof(HasSavedContents));
@@ -391,15 +401,18 @@ public partial class MainViewModel : ViewModelBase
     public async Task PasteDrawerTextAsync(Func<Task<string?>> readTextAsync, Func<string?>? fallback)
     {
         var previousText = DrawerText;
+        var version = _clipboardReadVersion;
         var text = await readTextAsync();
+        if (version != _clipboardReadVersion) return;
         if (string.IsNullOrEmpty(text) && fallback is not null)
             text = fallback() ?? text;
-        if (text is not null && TextDrawerOpen && !Busy && DrawerText == previousText)
+        if (text is not null && version == _clipboardReadVersion && TextDrawerOpen && !Busy && DrawerText == previousText)
             ReplaceDrawerTextFromClipboard(text);
     }
 
     public void ReplaceDrawerTextFromClipboard(string text)
     {
+        _drawerTextFromShare = false;
         _drawerTextLoadedFromVault = false;
         if (DrawerText == text) return;
         DrawerText = text;
@@ -407,6 +420,7 @@ public partial class MainViewModel : ViewModelBase
     }
     public void ClearDrawerText()
     {
+        _drawerTextFromShare = false;
         _drawerTextLoadedFromVault = false;
         DrawerText = "";
         TextDelay = 10;
@@ -424,6 +438,7 @@ public partial class MainViewModel : ViewModelBase
     }
     public bool CloseTextDrawer()
     {
+        if (ShareOverwriteConfirming) { CancelSharedText(); return true; }
         if (TextShortcutsHelpOpen) { TextShortcutsHelpOpen = false; return true; }
         if (SavedContentOverwriteConfirming || SavedContentDeleteConfirming)
         {
@@ -434,6 +449,50 @@ public partial class MainViewModel : ViewModelBase
         if (!TextDrawerOpen) return false;
         if (!TextSending) TextDrawerOpen = false;
         return true;
+    }
+
+    public void PendingSharesChanged() => OnPropertyChanged(nameof(HasPendingShare));
+
+    public void ProcessPendingShare()
+    {
+        if (_pendingShares is not { IsReady: true, Current: { } text } ||
+            !Unlocked || Busy || ShareOverwriteConfirming) return;
+        _clipboardReadVersion++;
+        if (TextDrawerOpen && DrawerText.Length > 0 && DrawerText != text)
+        {
+            ShareOverwriteConfirming = true;
+            return;
+        }
+        ApplySharedText(text);
+    }
+
+    public void ConfirmSharedText()
+    {
+        if (!ShareOverwriteConfirming || !Unlocked || Busy || _pendingShares is not { IsReady: true, Current: { } text }) return;
+        ShareOverwriteConfirming = false;
+        ApplySharedText(text);
+    }
+
+    public void CancelSharedText()
+    {
+        ShareOverwriteConfirming = false;
+        _pendingShares?.RemoveCurrent();
+    }
+
+    public void CancelPendingShares() => _pendingShares?.Clear();
+
+    private void ApplySharedText(string text)
+    {
+        _clipboardReadVersion++;
+        _drawerTextLoadedFromVault = false;
+        _drawerTextFromShare = true;
+        if (DrawerText != text)
+        {
+            DrawerText = text;
+            TextDelay = 10;
+        }
+        TextDrawerOpen = true;
+        _pendingShares?.RemoveCurrent();
     }
 
     public void OpenSavedContents()
@@ -657,6 +716,12 @@ public partial class MainViewModel : ViewModelBase
             await Task.Run(() => _vault.Open(password));
             Unlocked = true;
             if (Refresh()) ShowInvalidGeneratorSettingsWarning();
+        }
+        catch (OperationCanceledException)
+        {
+            _pendingShares?.Clear();
+            if (_vault.IsOpen || Unlocked) LockCore();
+            SetResult("Anulowano odblokowanie biometryczne.", OperationMessageKind.Information);
         }
         catch (Exception ex)
         {
