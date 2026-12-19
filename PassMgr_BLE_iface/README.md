@@ -13,19 +13,24 @@ be called directly from PowerShell:
 ```powershell
 $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 & $pio run
-& $pio run -t upload
 & $pio device monitor
 ```
 
-The PlatformIO environment uses the application CDC port (`COM14` in the
-current setup). Upload opens that port at 1200 baud to request ROM bootloader
-mode, waits for the bootloader's new USB serial port, and then runs esptool.
-After flashing, esptool attempts to reset the dongle; the application should
-re-enumerate as a CDC/HID composite device. Do not select the ROM bootloader
-port as `upload_port` when starting an upload from the running application.
+CDC-triggered reboot is disabled to prevent serial-port line-state changes
+from unexpectedly entering the bootloader. This also disables the 1200-baud
+touch used by automatic PlatformIO upload.
 
-If automatic upload fails, hold BOOT while reconnecting the dongle to enter
-download mode, release BOOT, then retry.
+To upload, hold BOOT while reconnecting the dongle, then release BOOT. In the
+local `platformio.ini`, temporarily set both `board_upload.use_1200bps_touch`
+and `board_upload.wait_for_upload_port` to `no`. Select the resulting ROM
+bootloader port (replace `COM5` below) and run:
+
+```powershell
+& $pio run -t upload --upload-port COM5
+```
+
+Restore those local configuration changes afterward. After flashing, the
+application should re-enumerate as a CDC/HID composite device.
 
 ### Restart after flashing
 

@@ -2375,6 +2375,7 @@ void serviceBootButton() {
 }  // namespace
 
 void setup() {
+  Serial.enableReboot(false);
   Serial.begin(115200);
   cpuMutex = xSemaphoreCreateMutexStatic(&cpuMutexStorage);
   if (cpuMutex == nullptr) {
