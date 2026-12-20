@@ -18,8 +18,14 @@ public static class Protocol
     public static int ReadExtensionMinor(JsonElement info)
     {
         if (!info.TryGetProperty("protocolExtensionVersion", out var value) ||
-            value.ValueKind != JsonValueKind.String ||
-            value.GetString() is not { } version || !version.StartsWith("1.", StringComparison.Ordinal) ||
+            value.ValueKind != JsonValueKind.String)
+            return 0;
+        return ReadExtensionMinor(value.GetString());
+    }
+
+    public static int ReadExtensionMinor(string? version)
+    {
+        if (version is null || !version.StartsWith("1.", StringComparison.Ordinal) ||
             !int.TryParse(version.AsSpan(2), out var minor)) return 0;
         return minor;
     }

@@ -859,27 +859,38 @@
                                  FontSize="11" />
                       <ProgressBar Minimum="0" Maximum="100" Value="{Binding SignalStrength}"
                                    Height="4" IsVisible="{Binding Available}" />
-                      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
-                        <TextBlock Text="{Binding ProtocolDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
-                                   FontSize="11" VerticalAlignment="Bottom" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" Classes="icon-button subtle" Click="SelectHidDeviceClicked"
+                      <TextBlock Text="{Binding ProtocolDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
+                                 FontSize="11" TextWrapping="Wrap" />
+                      <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                        <Button Classes="icon-button" Click="OpenHidDeviceSettingsClicked"
+                                Width="44" Height="44" MinWidth="44" MinHeight="44"
+                                IsEnabled="{Binding CanOpenDeviceSettings}"
+                                AutomationProperties.Name="Ustawienia dongla"
+                                ToolTip.Tip="{Binding DeviceSettingsToolTip}">
+                          <Path Stroke="{Binding $parent[Button].Foreground}"
+                                Data="M 12,8 A 4,4 0 1 0 12,16 A 4,4 0 1 0 12,8 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 20.92 A 2,2 0 1 1 10.08,20.92 V 20.83 A 1.65,1.65 0 0 0 8.99,19.32 A 1.65,1.65 0 0 0 7.17,19.65 L 7.11,19.71 A 2,2 0 1 1 4.28,16.88 L 4.34,16.82 A 1.65,1.65 0 0 0 4.67,15 A 1.65,1.65 0 0 0 3.16,14 H 3.08 A 2,2 0 1 1 3.08,10 H 3.16 A 1.65,1.65 0 0 0 4.67,8.91 A 1.65,1.65 0 0 0 4.34,7.09 L 4.28,7.03 A 2,2 0 1 1 7.11,4.2 L 7.17,4.26 A 1.65,1.65 0 0 0 8.99,4.59 A 1.65,1.65 0 0 0 10,3.08 V 3 A 2,2 0 1 1 14,3 V 3.08 A 1.65,1.65 0 0 0 15.09,4.59 A 1.65,1.65 0 0 0 16.91,4.26 L 16.97,4.2 A 2,2 0 1 1 19.8,7.03 L 19.74,7.09 A 1.65,1.65 0 0 0 19.41,8.91 A 1.65,1.65 0 0 0 20.92,10 H 21 A 2,2 0 1 1 21,14 H 20.92 A 1.65,1.65 0 0 0 19.4,15 Z" />
+                        </Button>
+                        <Button Classes="icon-button subtle" Click="SelectHidDeviceClicked"
+                                Width="44" Height="44" MinWidth="44" MinHeight="44"
                                 IsEnabled="{Binding CanSelect}" AutomationProperties.Name="Ustaw urządzenie jako aktywne"
                                 ToolTip.Tip="Ustaw jako aktywne">
                           <Path Width="24" Height="16.5" Stroke="{Binding $parent[Button].Foreground}"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Data="M 4,12 L 9,17 L 20,6" />
                         </Button>
-                        <Button Grid.Column="2" Classes="icon-button" Click="RenameHidDeviceClicked"
+                        <Button Classes="icon-button" Click="RenameHidDeviceClicked"
+                                Width="44" Height="44" MinWidth="44" MinHeight="44"
                                 AutomationProperties.Name="Zmień nazwę urządzenia" ToolTip.Tip="Zmień nazwę">
                           <Path Stroke="{Binding $parent[Button].Foreground}"
                                 Data="M 4.5,17 V 19.5 H 7 L 19.5,7 L 17,4.5 Z M 16,5.5 L 18.5,8" />
                         </Button>
-                        <Button Grid.Column="3" Classes="icon-button destructive" Click="DeleteHidDeviceClicked"
+                        <Button Classes="icon-button destructive" Click="DeleteHidDeviceClicked"
+                                Width="44" Height="44" MinWidth="44" MinHeight="44"
                                 AutomationProperties.Name="Usuń zapamiętane urządzenie" ToolTip.Tip="Usuń urządzenie">
                           <Path Stroke="{Binding $parent[Button].Foreground}"
                                 Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,11 V 17 M 14,11 V 17" />
                         </Button>
-                      </Grid>
+                      </StackPanel>
                     </StackPanel>
                   </Border>
                 </DataTemplate>
@@ -918,6 +929,221 @@
                        Classes.error="{Binding ResultIsError}" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <Grid IsVisible="{Binding DeviceSettingsOpen}" Background="{DynamicResource DialogOverlayBrush}">
+      <InputPaneAwareDecorator Behavior="Resize">
+        <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+                MaxWidth="620" VerticalAlignment="Stretch">
+          <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <StackPanel Spacing="2">
+                <TextBlock Text="Ustawienia dongla" FontSize="22" FontWeight="Bold" />
+                <TextBlock Text="{Binding SettingsDeviceName}" FontSize="14" FontWeight="SemiBold"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SettingsDeviceId}" Foreground="{DynamicResource SecondaryTextBrush}"
+                           FontSize="11" TextWrapping="Wrap" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="icon-button"
+                      Click="CloseDeviceSettingsClicked" IsEnabled="{Binding CanCloseDeviceSettings}"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      AutomationProperties.Name="Zamknij ustawienia dongla" ToolTip.Tip="Zamknij">
+                <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+              </Button>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="True">
+              <StackPanel Spacing="14">
+                <TextBlock Text="IDENTYFIKACJA USB" Foreground="{DynamicResource SecondaryTextBrush}"
+                           FontSize="12" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                  <StackPanel Spacing="5">
+                    <TextBlock Text="VID" FontWeight="SemiBold" />
+                    <TextBox Text="{Binding UsbVidText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             MaxLength="4" Height="48" Padding="8,0"
+                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                             TextAlignment="Center"
+                             IsEnabled="{Binding CanEditDeviceSettings}"
+                             AutomationProperties.Name="VID, cztery cyfry HEX" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="5">
+                    <TextBlock Text="PID" FontWeight="SemiBold" />
+                    <TextBox Text="{Binding UsbPidText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             MaxLength="4" Height="48" Padding="8,0"
+                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                             TextAlignment="Center"
+                             IsEnabled="{Binding CanEditDeviceSettings}"
+                             AutomationProperties.Name="PID, cztery cyfry HEX" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Text="{Binding DeviceSettingsValidationMessage}"
+                           Foreground="{DynamicResource ErrorBrush}" FontSize="12" TextWrapping="Wrap"
+                           IsVisible="{Binding DeviceSettingsValidationMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="Wpisz czterocyfrowe wartości HEX. Używaj wyłącznie identyfikatorów, do których masz uprawnienia. Zmiana VID/PID wymaga odłączenia dongla od USB i ponownego podłączenia."
+                           Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+
+                <Border Height="1" Background="{DynamicResource BorderBrush}" />
+                <TextBlock Text="BEZPIECZEŃSTWO" Foreground="{DynamicResource SecondaryTextBrush}"
+                           FontSize="12" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <TextBlock Text="Blokada programowego wejścia w bootloader"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <ToggleSwitch Grid.Column="1" Classes="device-setting" Width="56"
+                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                IsChecked="{Binding BootloaderLocked, Mode=TwoWay}"
+                                IsEnabled="{Binding CanEditDeviceSettings}" OnContent="" OffContent=""
+                                AutomationProperties.Name="Blokada programowego wejścia w bootloader" />
+                </Grid>
+                <TextBlock Text="Włączona blokada odrzuca zdalne polecenie wejścia w bootloader. Zmiana jest stosowana od razu po zapisie."
+                           Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <TextBlock Text="Blokada parowania nowych urządzeń"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <ToggleSwitch Grid.Column="1" Classes="device-setting" Width="56"
+                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                IsChecked="{Binding PairingLocked, Mode=TwoWay}"
+                                IsEnabled="{Binding CanEditDeviceSettings}" OnContent="" OffContent=""
+                                AutomationProperties.Name="Blokada parowania nowych urządzeń" />
+                </Grid>
+                <TextBlock Text="Włączona blokada uniemożliwia nowe parowanie; istniejące połączenie i zapisane parowania pozostają dostępne."
+                           Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+
+                <Expander IsExpanded="{Binding BondedDevicesExpanded, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                  <Expander.Template>
+                    <ControlTemplate>
+                      <StackPanel Spacing="8">
+                        <ToggleButton Content="{TemplateBinding Header}"
+                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
+                                      Background="{DynamicResource CardSurfaceBrush}"
+                                      BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                          <ToggleButton.Template>
+                            <ControlTemplate>
+                              <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                                                Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="{TemplateBinding CornerRadius}"
+                                                Padding="{TemplateBinding Padding}" Margin="0"
+                                                HorizontalContentAlignment="Stretch"
+                                                VerticalContentAlignment="Center" />
+                            </ControlTemplate>
+                          </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          IsVisible="{TemplateBinding IsExpanded}"
+                                          HorizontalContentAlignment="Stretch" />
+                      </StackPanel>
+                    </ControlTemplate>
+                  </Expander.Template>
+                  <Expander.Header>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding BondedDevicesHeader}" FontWeight="SemiBold"
+                                 VerticalAlignment="Center" TextWrapping="Wrap" />
+                      <Canvas Grid.Column="1" Width="24" Height="24"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Path Width="24" Height="24" Stretch="None"
+                              Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="2"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              IsVisible="{Binding !BondedDevicesExpanded}" Data="M 6,9 L 12,15 L 18,9" />
+                        <Path Width="24" Height="24" Stretch="None"
+                              Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="2"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              IsVisible="{Binding BondedDevicesExpanded}" Data="M 6,15 L 12,9 L 18,15" />
+                      </Canvas>
+                    </Grid>
+                  </Expander.Header>
+                  <StackPanel Spacing="6" HorizontalAlignment="Stretch">
+                    <TextBlock Text="Lista parowań jest niedostępna w tym firmware lub wystąpił błąd komunikacji."
+                               IsVisible="{Binding !BondManagementAvailable}"
+                               Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12"
+                               TextWrapping="Wrap" />
+                    <TextBlock Text="Brak zapisanych parowań." IsVisible="{Binding ShowNoBondedDevices}"
+                               Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
+                    <ItemsControl ItemsSource="{Binding BondedDevices}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><StackPanel Spacing="6" /></ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="ble:BondedBleDevice">
+                          <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
+                            <Grid ColumnDefinitions="*,44" ColumnSpacing="8">
+                              <StackPanel Spacing="3" MinWidth="0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Address}" Foreground="{DynamicResource SecondaryTextBrush}"
+                                           FontSize="11" TextWrapping="Wrap" />
+                                <Border Background="{DynamicResource TealSurfaceBrush}" CornerRadius="6"
+                                        Padding="6,2" IsVisible="{Binding Current}"
+                                        HorizontalAlignment="Left">
+                                  <TextBlock Text="POŁĄCZONE" Foreground="{DynamicResource PrimaryBrush}"
+                                             FontSize="9" FontWeight="Bold" />
+                                </Border>
+                              </StackPanel>
+                              <Button Grid.Column="1" Classes="icon-button destructive"
+                                      Click="DeleteBondedDeviceClicked" Width="44" Height="44"
+                                      MinWidth="44" MinHeight="44" IsEnabled="{Binding $parent[ItemsControl].DataContext.CanDeleteBondedDevice}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      AutomationProperties.Name="Usuń zapisane parowanie"
+                                      ToolTip.Tip="Usuń parowanie">
+                                <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{Binding $parent[Button].Foreground}"
+                                      Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,11 V 17 M 14,11 V 17" />
+                              </Button>
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </Expander>
+                <TextBlock Text="{Binding DeviceSettingsMessage}" Classes="operation-message"
+                           Classes.success="{Binding DeviceSettingsMessageIsSuccess}"
+                           Classes.warning="{Binding DeviceSettingsMessageIsWarning}"
+                           Classes.error="{Binding DeviceSettingsMessageIsError}"
+                           TextWrapping="Wrap" />
+                <Button Content="Ponów odczyt" Click="RetryDeviceSettingsReadClicked"
+                        IsVisible="{Binding ShowDeviceSettingsRetry}" IsEnabled="{Binding CanRetryDeviceSettingsRead}"
+                        Height="48" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+              </StackPanel>
+            </ScrollViewer>
+
+            <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="10" HorizontalAlignment="Stretch">
+              <Button Classes="accent" Content="Zapisz" Command="{Binding SaveDeviceSettingsCommand}"
+                      IsEnabled="{Binding CanSaveDeviceSettings}" Height="48" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      Padding="8,0" CornerRadius="10" />
+              <Button Grid.Column="1" Content="Anuluj" Click="CloseDeviceSettingsClicked"
+                      IsEnabled="{Binding CanCloseDeviceSettings}" Height="48" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      Padding="8,0" CornerRadius="10" />
+            </Grid>
+          </Grid>
+        </Border>
+      </InputPaneAwareDecorator>
+    </Grid>
+
+    <Grid IsVisible="{Binding BondDeleteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
+      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+              MaxWidth="440" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="Usuń sparowane urządzenie" FontSize="20" FontWeight="Bold" />
+          <TextBlock Text="{Binding BondDeleteConfirmationText}" TextWrapping="Wrap" />
+          <Button Classes="destructive" Content="Usuń parowanie" Click="ConfirmBondedDeviceDeleteClicked"
+                  IsEnabled="{Binding CanDeleteBondedDevice}" MinHeight="48" HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+          <Button Content="Anuluj" Click="CancelBondedDeviceDeleteClicked"
+                  IsEnabled="{Binding CanDeleteBondedDevice}" MinHeight="48" HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+        </StackPanel>
       </Border>
     </Grid>
 

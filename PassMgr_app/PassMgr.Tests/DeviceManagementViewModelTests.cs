@@ -1,0 +1,318 @@
+using Avalonia.Threading;
+using PassMgr.Ble;
+using PassMgr.Vault;
+using PassMgr.ViewModels;
+
+namespace PassMgr.Tests;
+
+public class DeviceManagementViewModelTests
+{
+    [Fact]
+    public async Task CancellingSettingsDiscardsDraftWithoutSendingWrites()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+        await OpenSettings(vm, ble, "A");
+
+        vm.UsbVidText = "1234";
+        vm.BootloaderLocked = true;
+        vm.CloseDeviceSettings();
+
+        Assert.False(vm.DeviceSettingsOpen);
+        Assert.Empty(ble.WriteAttempts);
+        Assert.Equal((ushort)0x303A, ble.Settings["A"].UsbVid);
+    }
+
+    [Fact]
+    public async Task SettingsCannotBeOpenedForAnotherDongleAndDoNotInitiateConnection()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null);
+        var disconnectedDongle = ble.Devices.Single(device => device.DeviceId == "B");
+
+        await vm.OpenHidDeviceSettingsAsync(disconnectedDongle);
+
+        Assert.False(vm.DeviceSettingsOpen);
+        Assert.Equal("A", ble.ActiveDeviceId);
+        Assert.Equal(0, ble.SettingsReadCount);
+    }
+
+    [Fact]
+    public async Task SettingsCommandRejectsAStaleStatusAfterConnectionDrops()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null);
+        var previouslyReadyDongle = Assert.Single(ble.Devices, device => device.DeviceId == "A");
+        ble.SetConnection("A", ready: false);
+
+        await vm.OpenHidDeviceSettingsAsync(previouslyReadyDongle);
+
+        Assert.False(vm.DeviceSettingsOpen);
+        Assert.Equal(0, ble.SettingsReadCount);
+    }
+
+    [Fact]
+    public void SettingsAvailabilityTracksConnectionAndAuthenticationChanges()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null);
+
+        Assert.True(vm.HidDevices.Single(device => device.DeviceId == "A").CanOpenDeviceSettings);
+        ble.SetConnection("B", ready: false);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(vm.HidDevices.Single(device => device.DeviceId == "B").CanOpenDeviceSettings);
+        ble.SetConnection("B", ready: true);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.False(vm.HidDevices.Single(device => device.DeviceId == "A").CanOpenDeviceSettings);
+        Assert.True(vm.HidDevices.Single(device => device.DeviceId == "B").CanOpenDeviceSettings);
+    }
+
+    [Fact]
+    public async Task PartialWriteFailureRefreshesDongleAndRetrySendsOnlyRemainingChanges()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle { FailNextGroup = "pairing" };
+        var vm = new MainViewModel(vault, ble, null);
+        await OpenSettings(vm, ble, "A");
+        vm.UsbVidText = "1234";
+        vm.PairingLocked = true;
+
+        await vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "usb", "pairing" }, ble.WriteAttempts.Select(change => change.Group));
+        Assert.Equal("1234", vm.UsbVidText);
+        Assert.True(vm.HasDeviceSettingsChanges);
+        Assert.True(vm.CanSaveDeviceSettings);
+        Assert.Contains("możesz ponowić", vm.DeviceSettingsMessage);
+
+        await vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "usb", "pairing", "pairing" }, ble.WriteAttempts.Select(change => change.Group));
+        Assert.Equal((ushort)0x1234, ble.Settings["A"].UsbVid);
+        Assert.True(ble.Settings["A"].PairingLocked);
+        Assert.False(vm.CanSaveDeviceSettings);
+    }
+
+    [Fact]
+    public async Task RepeatedSavePressWhileAwaitingAcknowledgmentDoesNotDuplicateWrites()
+    {
+        using var vault = NewVault();
+        var writeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ble = new FakeBle { WriteGate = writeGate.Task };
+        var vm = new MainViewModel(vault, ble, null);
+        await OpenSettings(vm, ble, "A");
+        vm.UsbVidText = "1234";
+
+        var firstSave = vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+        Assert.True(vm.DeviceSettingsSaving);
+        await vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+        Assert.Single(ble.WriteAttempts);
+
+        writeGate.SetResult();
+        await firstSave;
+        Assert.Single(ble.WriteAttempts);
+    }
+
+    [Fact]
+    public async Task SettingsRemainScopedToTheSelectedDongle()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        ble.Settings["B"] = new DeviceSettingsSnapshot(0x1234, 0x5678, false, true, true, false);
+        var vm = new MainViewModel(vault, ble, null);
+
+        await OpenSettings(vm, ble, "A");
+        Assert.Equal("303A", vm.UsbVidText);
+        vm.CloseDeviceSettings();
+        ble.SetConnection("B", ready: true);
+        await OpenSettings(vm, ble, "B");
+
+        Assert.Equal("1234", vm.UsbVidText);
+        Assert.Equal("5678", vm.UsbPidText);
+        Assert.True(vm.BootloaderLocked);
+        Assert.True(vm.PairingLocked);
+    }
+
+    [Fact]
+    public async Task RemovingInactiveBondUsesBondIdAndRefreshesTheList()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle
+        {
+            Bonds = new[]
+            {
+                new BondedBleDevice("1:AA:BB", "AA:BB:CC:DD:EE:FF", "Phone", false)
+            }
+        };
+        var vm = new MainViewModel(vault, ble, null);
+        await OpenSettings(vm, ble, "A");
+        vm.PrepareBondedDeviceDelete(Assert.Single(vm.BondedDevices));
+
+        await vm.ConfirmBondedDeviceDeleteAsync();
+
+        Assert.Equal("1:AA:BB", ble.RemovedBondId);
+        Assert.False(ble.RemovedBondWasCurrent);
+        Assert.Empty(vm.BondedDevices);
+        Assert.Contains("odświeżona", vm.DeviceSettingsMessage);
+    }
+
+    [Fact]
+    public async Task RemovingCurrentBondWarnsAboutUnsavedSettingsAndPairingLockThenReturnsToDongleList()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle
+        {
+            Settings = { ["A"] = new DeviceSettingsSnapshot(0x303A, 0x1001, true, true, true, false) },
+            Bonds = new[]
+            {
+                new BondedBleDevice("1:AA:BB", "AA:BB:CC:DD:EE:FF", null, true)
+            }
+        };
+        var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+        await OpenSettings(vm, ble, "A");
+        vm.UsbVidText = "1234";
+        var bond = Assert.Single(vm.BondedDevices);
+        vm.PrepareBondedDeviceDelete(bond);
+
+        Assert.Contains("przerwie połączenie", vm.BondDeleteConfirmationText);
+        Assert.Contains("Blokada parowania", vm.BondDeleteConfirmationText);
+        Assert.Contains("Niezapisane zmiany", vm.BondDeleteConfirmationText);
+
+        await vm.ConfirmBondedDeviceDeleteAsync();
+
+        Assert.Equal("1:AA:BB", ble.RemovedBondId);
+        Assert.True(ble.RemovedBondWasCurrent);
+        Assert.False(vm.DeviceSettingsOpen);
+        Assert.True(vm.DeviceManagerOpen);
+        Assert.Contains("Nie można potwierdzić", vm.Result);
+        Assert.Empty(ble.WriteAttempts);
+    }
+
+    private static VaultStore NewVault() =>
+        new(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+
+    private static async Task OpenSettings(MainViewModel vm, FakeBle ble, string deviceId)
+    {
+        await vm.OpenHidDeviceSettingsAsync(Assert.Single(ble.Devices, d => d.DeviceId == deviceId));
+        Assert.True(vm.DeviceSettingsOpen);
+        Assert.False(vm.DeviceSettingsLoading);
+    }
+
+    private sealed class FakeBle : IBleService
+    {
+        private readonly Dictionary<string, DeviceSettingsSnapshot> _settings =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = new DeviceSettingsSnapshot(0x303A, 0x1001, true, false, true, false),
+                ["B"] = new DeviceSettingsSnapshot(0x1111, 0x2222, true, false, true, false)
+            };
+
+        public event Action<string, bool>? StateChanged;
+        public string Status => "Gotowy";
+        public bool IsConnected => IsReady;
+        public bool IsReady { get; private set; } = true;
+        public string ActiveDeviceId { get; private set; } = "A";
+        public string ActiveDeviceName => ActiveDeviceId;
+        public IReadOnlyList<HidDeviceStatus> Devices => new[]
+        {
+            CreateDeviceStatus("A", "Dongle A"),
+            CreateDeviceStatus("B", "Dongle B")
+        };
+        public Dictionary<string, DeviceSettingsSnapshot> Settings => _settings;
+        public IReadOnlyList<BondedBleDevice> Bonds { get; set; } = Array.Empty<BondedBleDevice>();
+        public List<DeviceSettingsWrite> WriteAttempts { get; } = new();
+        public string? FailNextGroup { get; set; }
+        public Task? WriteGate { get; set; }
+        public string? RemovedBondId { get; private set; }
+        public bool RemovedBondWasCurrent { get; private set; }
+        public int SettingsReadCount { get; private set; }
+        public event Action? DevicesChanged;
+
+        public int GetProtocolExtensionMinor(string deviceId) => 4;
+
+        private HidDeviceStatus CreateDeviceStatus(string deviceId, string name)
+        {
+            var active = string.Equals(ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+            return new HidDeviceStatus(deviceId, name, -50, active && IsReady, active)
+            {
+                Authenticated = active && IsReady,
+                ProtocolVersions = new DongleProtocolVersions("1.0", "1.4")
+            };
+        }
+
+        public void SetConnection(string deviceId, bool ready)
+        {
+            ActiveDeviceId = deviceId;
+            IsReady = ready;
+            StateChanged?.Invoke(Status, ready);
+            DevicesChanged?.Invoke();
+        }
+
+        public Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(
+            string deviceId, CancellationToken cancellationToken = default)
+        {
+            SettingsReadCount++;
+            return Task.FromResult(_settings[deviceId]);
+        }
+
+        public Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(
+            string deviceId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Bonds);
+
+        public async Task<DeviceSettingsWriteResult> SetDeviceSettingsAsync(
+            string deviceId, DeviceSettingsWrite change, CancellationToken cancellationToken = default)
+        {
+            WriteAttempts.Add(change);
+            if (WriteGate is not null) await WriteGate;
+            if (FailNextGroup == change.Group)
+            {
+                FailNextGroup = null;
+                throw new InvalidOperationException("simulated write failure");
+            }
+
+            var current = _settings[deviceId];
+            var vid = change.Values.TryGetValue("usbVid", out var usbVid) ? (ushort)(int)usbVid : current.UsbVid;
+            var pid = change.Values.TryGetValue("usbPid", out var usbPid) ? (ushort)(int)usbPid : current.UsbPid;
+            var remoteBootloader = change.Values.TryGetValue("remoteBootloaderEnabled", out var enabled)
+                ? (bool)enabled : current.RemoteBootloaderEnabled;
+            var pairingLocked = change.Values.TryGetValue("pairingLocked", out var locked)
+                ? (bool)locked : current.PairingLocked;
+            _settings[deviceId] = current with
+            {
+                UsbVid = vid,
+                UsbPid = pid,
+                RemoteBootloaderEnabled = remoteBootloader,
+                PairingLocked = pairingLocked,
+                RestartRequired = current.RestartRequired || change.Group == "usb"
+            };
+            return new DeviceSettingsWriteResult(_settings[deviceId].RestartRequired);
+        }
+
+        public Task<BondRemovalResult> RemoveBondedDeviceAsync(
+            string deviceId, string bondId, bool current, CancellationToken cancellationToken = default)
+        {
+            RemovedBondId = bondId;
+            RemovedBondWasCurrent = current;
+            if (current)
+            {
+                IsReady = false;
+                StateChanged?.Invoke("Rozłączono", false);
+                return Task.FromResult(new BondRemovalResult(false, 0, true));
+            }
+
+            Bonds = Bonds.Where(bond => bond.BondId != bondId).ToArray();
+            return Task.FromResult(new BondRemovalResult(true, 1, false));
+        }
+
+        public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) =>
+            Task.FromResult("");
+        public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
+        public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("");
+        public Task CancelTypingAsync() => Task.CompletedTask;
+    }
+}

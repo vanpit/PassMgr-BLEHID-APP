@@ -598,6 +598,40 @@ public partial class MainView : UserControl
             await vm.SelectHidDeviceAsync(device);
     }
 
+    private async void OpenHidDeviceSettingsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: HidDeviceStatus device } &&
+            DataContext is MainViewModel vm)
+            await vm.OpenHidDeviceSettingsAsync(device);
+    }
+
+    private void CloseDeviceSettingsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CloseDeviceSettings();
+    }
+
+    private async void RetryDeviceSettingsReadClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.RetryReadDeviceSettingsCommand.ExecuteAsync(null);
+    }
+
+    private void DeleteBondedDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: BondedBleDevice device } &&
+            DataContext is MainViewModel vm)
+            vm.PrepareBondedDeviceDelete(device);
+    }
+
+    private async void ConfirmBondedDeviceDeleteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.ConfirmBondedDeviceDeleteAsync();
+    }
+
+    private void CancelBondedDeviceDeleteClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.CancelBondedDeviceDelete();
+    }
+
     private void RenameHidDeviceClicked(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: HidDeviceStatus device } &&

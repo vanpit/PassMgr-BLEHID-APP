@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Threading;
 
@@ -37,11 +38,26 @@ public interface IBleService
     int InRangeDeviceCount => IsConnected ? 1 : 0;
     IReadOnlyList<HidDeviceStatus> Devices => Array.Empty<HidDeviceStatus>();
     IReadOnlyList<HidDeviceCandidate> DiscoveredDevices => Array.Empty<HidDeviceCandidate>();
+    int GetProtocolExtensionMinor(string deviceId) =>
+        Devices.FirstOrDefault(device =>
+            string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))?.ProtocolVersions is { } versions
+                ? Protocol.ReadExtensionMinor(versions.ExtensionVersion)
+                : 0;
     Task ScanForDevicesAsync() => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     Task AddDeviceAsync(string bluetoothAddress) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     void RenameDevice(string deviceId, string name) => throw new NotSupportedException("Menedżer urządzeń HID jest niedostępny.");
     void RemoveDevice(string deviceId) => throw new NotSupportedException("Menedżer urządzeń HID jest niedostępny.");
     Task SelectDeviceAsync(string deviceId) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
+    Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(string deviceId, CancellationToken cancellationToken = default) =>
+        Task.FromException<DeviceSettingsSnapshot>(new NotSupportedException("Device Management nie jest obsługiwany."));
+    Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(string deviceId, CancellationToken cancellationToken = default) =>
+        Task.FromException<IReadOnlyList<BondedBleDevice>>(new NotSupportedException("Bond Management nie jest obsługiwany."));
+    Task<DeviceSettingsWriteResult> SetDeviceSettingsAsync(string deviceId, DeviceSettingsWrite change,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<DeviceSettingsWriteResult>(new NotSupportedException("Device Management nie jest obsługiwany."));
+    Task<BondRemovalResult> RemoveBondedDeviceAsync(string deviceId, string bondId, bool current,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<BondRemovalResult>(new NotSupportedException("Bond Management nie jest obsługiwany."));
     void SetAutomaticSelection(bool enabled) { }
     int GlobalTypingDelay => 30;
     KeyIntervalCapabilities KeyIntervalCapabilities => KeyIntervalCapabilities.Legacy;

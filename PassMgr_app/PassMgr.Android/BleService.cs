@@ -45,8 +45,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private bool _ready;
     private string _activeDeviceId = "";
     private DongleProtocolVersions? _protocolVersions;
+    private readonly Dictionary<string, DongleProtocolVersions> _knownProtocolVersions =
+        new(StringComparer.OrdinalIgnoreCase);
     private int? _activeRssi;
     private string? _requestedBluetoothAddress;
+    private string? _suppressedReconnectDeviceId;
     private TaskCompletionSource<bool>? _pendingAdd;
     private bool _addingDevice;
     private bool _switchRequested;
@@ -165,11 +168,22 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     return new HidDeviceStatus(device.DeviceId, device.Name, active && _ready && _activeRssi is not null
                         ? _activeRssi : rssi, active && _ready || rssi is not null, active)
                     {
-                        ProtocolVersions = active && _ready ? _protocolVersions : null
+                        Authenticated = active && _ready,
+                        ProtocolVersions = _knownProtocolVersions.GetValueOrDefault(device.DeviceId) ??
+                            (device.ProtocolVersion is not null
+                                ? new DongleProtocolVersions(device.ProtocolVersion, device.ProtocolExtensionVersion)
+                                : null)
                     };
                 }).ToArray();
             }
         }
+    }
+    public int GetProtocolExtensionMinor(string deviceId)
+    {
+        lock (_sync)
+            return _knownProtocolVersions.TryGetValue(deviceId, out var versions)
+                ? Protocol.ReadExtensionMinor(versions.ExtensionVersion)
+                : 0;
     }
     public IReadOnlyList<HidDeviceCandidate> DiscoveredDevices
     {
@@ -293,6 +307,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     DateTimeOffset.UtcNow - candidate.LastSeen <=
                     TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds)))
                 throw new InvalidOperationException("Wyszukaj i wybierz zgodny dongiel przed rozpoczęciem parowania.");
+            var savedDevice = _deviceSettings.Devices.FirstOrDefault(device =>
+                string.Equals(device.BluetoothAddress, bluetoothAddress, StringComparison.OrdinalIgnoreCase));
+            if (savedDevice is not null &&
+                string.Equals(_suppressedReconnectDeviceId, savedDevice.DeviceId, StringComparison.OrdinalIgnoreCase))
+                _suppressedReconnectDeviceId = null;
             _addingDevice = true;
             _switchRequested = true;
             if (!_sending)
@@ -477,6 +496,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _signals.RemoveAll(signal => string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
             SaveSettingsLocked();
             var activeDeviceRemoved = string.Equals(_activeDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+            _knownProtocolVersions.Remove(deviceId);
             var requestedDeviceRemoved = string.Equals(_requestedBluetoothAddress, removed.BluetoothAddress,
                 StringComparison.OrdinalIgnoreCase);
             if (requestedDeviceRemoved) _requestedBluetoothAddress = null;
@@ -501,6 +521,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
             _deviceSettings = _deviceSettings.SelectManually(device.DeviceId);
+            if (string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+                _suppressedReconnectDeviceId = null;
             SaveSettingsLocked();
             if (!string.Equals(_activeDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
             {
@@ -825,7 +847,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_callbacks, callbacks) || callbacks.Disconnected.Task.IsCompleted)
                     throw callbacks.DisconnectionError ?? new InvalidOperationException("Połączenie z donglem zakończone.");
-                var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter);
+                var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter, protocolVersions);
+                _knownProtocolVersions[deviceId] = protocolVersions;
                 anotherSelectionRequested = _switchRequested && !_sending;
                 if (!anotherSelectionRequested)
                 {
@@ -1002,13 +1025,19 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         lock (_sync)
         {
             if (_requestedBluetoothAddress is not null)
-                return _pendingAdd is not null || CanAttemptConnection(_requestedBluetoothAddress)
-                    ? _requestedBluetoothAddress : null;
+            {
+                if (_pendingAdd is not null) return _requestedBluetoothAddress;
+                if (IsReconnectSuppressedAddressLocked(_requestedBluetoothAddress)) return null;
+                return CanAttemptConnection(_requestedBluetoothAddress) ? _requestedBluetoothAddress : null;
+            }
             if (!_deviceSettings.AutomaticSelection)
             {
-                var manualAddress = _deviceSettings.Devices.FirstOrDefault(device =>
-                    string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
-                    ?.BluetoothAddress;
+                var manualDevice = _deviceSettings.Devices.FirstOrDefault(device =>
+                    string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase));
+                if (manualDevice is not null &&
+                    string.Equals(_suppressedReconnectDeviceId, manualDevice.DeviceId, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                var manualAddress = manualDevice?.BluetoothAddress;
                 return manualAddress is not null && CanAttemptConnection(manualAddress) ? manualAddress : null;
             }
             if (_deviceSettings.Devices.Count == 0)
@@ -1024,7 +1053,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             }
             var activeId = _ready ? _activeDeviceId : null;
             var now = DateTimeOffset.UtcNow;
-            var selectableIds = _deviceSettings.Devices.Where(device => CanAttemptConnection(device.BluetoothAddress))
+            var selectableIds = _deviceSettings.Devices.Where(device =>
+                    !string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase) &&
+                    CanAttemptConnection(device.BluetoothAddress))
                 .Select(device => device.DeviceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             IReadOnlyList<HidDeviceSignal> selectableSignals = _signals.Where(signal =>
                 selectableIds.Contains(signal.DeviceId)).ToArray();
@@ -1036,11 +1067,23 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
     }
 
+    private bool IsReconnectSuppressedAddressLocked(string address)
+    {
+        var saved = _deviceSettings.Devices.FirstOrDefault(device =>
+            string.Equals(device.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase));
+        return saved is not null &&
+            string.Equals(_suppressedReconnectDeviceId, saved.DeviceId, StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool CanAttemptConnection(string address) =>
         _reconnect.CanAttempt(address, _advertisements.GetValueOrDefault(address),
             global::Android.OS.SystemClock.ElapsedRealtimeNanos(), DateTimeOffset.UtcNow);
 
-    private string RegisterAuthenticatedConnection(string deviceId, string address, BluetoothAdapter adapter)
+    private string RegisterAuthenticatedConnection(
+        string deviceId,
+        string address,
+        BluetoothAdapter adapter,
+        DongleProtocolVersions protocolVersions)
     {
         lock (_sync)
         {
@@ -1074,6 +1117,24 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     var defaultName = $"Dongiel PassMgr {deviceId}";
                     _deviceSettings = _deviceSettings.AddAuthenticatedDevice(deviceId, address, defaultName);
                 }
+                SaveSettingsLocked();
+                saved = _deviceSettings.Devices.First(item =>
+                    string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            }
+            if (!string.Equals(saved.ProtocolVersion, protocolVersions.ProtocolVersion, StringComparison.Ordinal) ||
+                !string.Equals(saved.ProtocolExtensionVersion, protocolVersions.ExtensionVersion, StringComparison.Ordinal))
+            {
+                _deviceSettings = _deviceSettings with
+                {
+                    Devices = _deviceSettings.Devices.Select(item =>
+                        string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)
+                            ? item with
+                            {
+                                ProtocolVersion = protocolVersions.ProtocolVersion,
+                                ProtocolExtensionVersion = protocolVersions.ExtensionVersion
+                            }
+                            : item).ToArray()
+                };
                 SaveSettingsLocked();
                 saved = _deviceSettings.Devices.First(item =>
                     string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
@@ -1425,6 +1486,168 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (!_ready || _gatt is null || _command is null || _callbacks is null || !_supportsUsbRx)
                 throw new InvalidOperationException("Kanał odbiorczy nie jest dostępny.");
             return (_gatt, _command, _callbacks);
+        }
+    }
+
+    private (BluetoothGatt Gatt, BluetoothGattCharacteristic Command, GattCallbacks Callback)
+        GetDeviceManagementSession(string deviceId, int minimumMtu)
+    {
+        lock (_sync)
+        {
+            if (!_ready || _gatt is null || _command is null || _callbacks is null ||
+                !string.Equals(_activeDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Połączony dongiel uległ zmianie lub jest niedostępny.");
+            if (!DeviceManagementProtocol.SupportsExtension(_protocolExtensionMinor))
+                throw new NotSupportedException("Device Management wymaga rozszerzenia protokołu EXT 1.4 lub nowszego.");
+            if (_mtu < minimumMtu)
+                throw new InvalidOperationException($"Dongiel uzgodnił MTU {_mtu}; wymagane jest co najmniej {minimumMtu}.");
+            return (_gatt, _command, _callbacks);
+        }
+    }
+
+    private async Task<string> SendDeviceManagementRequestAsync(
+        string deviceId,
+        string operation,
+        int minimumMtu,
+        string? group,
+        IReadOnlyDictionary<string, object>? settings,
+        string? bondId,
+        int? offset,
+        CancellationToken cancellationToken)
+    {
+        var session = GetDeviceManagementSession(deviceId, minimumMtu);
+        var id = NextRequestId();
+        var request = new Dictionary<string, object>
+        {
+            ["v"] = 1,
+            ["id"] = id,
+            ["op"] = operation
+        };
+        if (group is not null) request["group"] = group;
+        if (settings is not null) request["settings"] = settings;
+        if (bondId is not null) request["bondId"] = bondId;
+        if (offset is int pageOffset) request["offset"] = pageOffset;
+        var payload = JsonSerializer.SerializeToUtf8Bytes(request);
+        if (payload.Length > Math.Min(_maxCommandBytes, _mtu - 3))
+            throw new InvalidOperationException("Polecenie Device Management przekracza limit bieżącego połączenia BLE.");
+
+        return await SendRequestAsync(session.Gatt, session.Command, session.Callback,
+            id, payload, cancellationToken);
+    }
+
+    public async Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(
+        string deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = DeviceSettingsSnapshot.Empty;
+        foreach (var group in new[] { "usb", "bootloader", "pairing" })
+        {
+            var response = await SendDeviceManagementRequestAsync(
+                deviceId, "deviceSettingsGet", DeviceManagementProtocol.DeviceSettingsMinimumMtu,
+                group, null, null, null, cancellationToken);
+            using var document = JsonDocument.Parse(response);
+            settings = DeviceManagementProtocol.ReadSettingsGroup(settings, document.RootElement, group);
+        }
+        return settings;
+    }
+
+    public async Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(
+        string deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        return await DeviceManagementProtocol.ReadAllBondedDevicesAsync(async offset =>
+            await SendDeviceManagementRequestAsync(
+                deviceId, "bondedDevicesGet", DeviceManagementProtocol.BondManagementMinimumMtu,
+                null, null, null, offset, cancellationToken));
+    }
+
+    public async Task<DeviceSettingsWriteResult> SetDeviceSettingsAsync(
+        string deviceId,
+        DeviceSettingsWrite change,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidSettingsChange(change))
+            throw new ArgumentException("Nieprawidłowa grupa lub parametry Device Management.", nameof(change));
+
+        var response = await SendDeviceManagementRequestAsync(
+            deviceId, "deviceSettingsSet", DeviceManagementProtocol.DeviceSettingsMinimumMtu,
+            change.Group, change.Values, null, null, cancellationToken);
+        using var document = JsonDocument.Parse(response);
+        var restartRequired = DeviceManagementProtocol.ReadRestartRequired(
+            document.RootElement, "deviceSettingsUpdated", change.Group);
+        return new DeviceSettingsWriteResult(restartRequired);
+    }
+
+    private static bool IsValidSettingsChange(DeviceSettingsWrite change)
+    {
+        var allowed = change.Group switch
+        {
+            "usb" => new[] { "usbVid", "usbPid" },
+            "bootloader" => new[] { "remoteBootloaderEnabled" },
+            "pairing" => new[] { "pairingLocked" },
+            _ => Array.Empty<string>()
+        };
+        if (change.Values.Count == 0 || change.Values.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal)))
+            return false;
+        foreach (var value in change.Values)
+        {
+            if (value.Key is "usbVid" or "usbPid")
+            {
+                if (value.Value is not int id || id is < 1 or > 65534) return false;
+            }
+            else if (value.Value is not bool)
+                return false;
+        }
+        return true;
+    }
+
+    public async Task<BondRemovalResult> RemoveBondedDeviceAsync(
+        string deviceId,
+        string bondId,
+        bool current,
+        CancellationToken cancellationToken = default)
+    {
+        var session = GetDeviceManagementSession(deviceId, DeviceManagementProtocol.BondManagementMinimumMtu);
+        if (string.IsNullOrWhiteSpace(bondId))
+            throw new ArgumentException("Brak identyfikatora bondId.", nameof(bondId));
+        if (current)
+        {
+            lock (_sync) _suppressedReconnectDeviceId = deviceId;
+        }
+
+        try
+        {
+            var response = await SendDeviceManagementRequestAsync(
+                deviceId, "bondedDeviceRemove", DeviceManagementProtocol.BondManagementMinimumMtu,
+                null, null, bondId, null, cancellationToken);
+            using var document = JsonDocument.Parse(response);
+            var result = DeviceManagementProtocol.ReadBondRemoval(document.RootElement);
+            if (result.Disconnecting)
+            {
+                try { await session.Callback.Disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken); }
+                catch (TimeoutException) { }
+            }
+            else if (current)
+            {
+                lock (_sync)
+                    if (string.Equals(_suppressedReconnectDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                        _suppressedReconnectDeviceId = null;
+            }
+            return result;
+        }
+        catch (Exception) when (current && session.Callback.Disconnected.Task.IsCompleted)
+        {
+            return new BondRemovalResult(false, 0, true);
+        }
+        catch
+        {
+            if (current)
+            {
+                lock (_sync)
+                    if (string.Equals(_suppressedReconnectDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                        _suppressedReconnectDeviceId = null;
+            }
+            throw;
         }
     }
 

@@ -5,7 +5,11 @@ using System.Text.Json;
 
 namespace PassMgr.Ble;
 
-public sealed record SavedHidDevice(string DeviceId, string BluetoothAddress, string Name);
+public sealed record SavedHidDevice(string DeviceId, string BluetoothAddress, string Name)
+{
+    public string? ProtocolVersion { get; init; }
+    public string? ProtocolExtensionVersion { get; init; }
+}
 
 public sealed record HidDeviceSignal(string DeviceId, int Rssi, DateTimeOffset ObservedAt);
 
@@ -29,7 +33,16 @@ public sealed record HidDeviceStatus(
     bool Active)
 {
     public DongleProtocolVersions? ProtocolVersions { get; init; }
-    public string? ProtocolDisplay => Active ? ProtocolVersions?.Display : null;
+    public bool Authenticated { get; init; }
+    public string? ProtocolDisplay => ProtocolVersions?.Display;
+    public bool CanOpenDeviceSettings => Active && Authenticated && ProtocolVersions is not null &&
+        DeviceManagementProtocol.SupportsExtension(Protocol.ReadExtensionMinor(ProtocolVersions.ExtensionVersion));
+    public string DeviceSettingsToolTip => ProtocolVersions is not null &&
+        !DeviceManagementProtocol.SupportsExtension(Protocol.ReadExtensionMinor(ProtocolVersions.ExtensionVersion))
+        ? "Device Management wymaga EXT 1.4 lub nowszego."
+        : CanOpenDeviceSettings
+            ? "Ustawienia dongla"
+            : "Połącz się i uwierzytelnij ten dongiel, aby otworzyć ustawienia.";
     public int SignalStrength => Rssi is null ? 0 : Math.Clamp(Rssi.Value + 100, 0, 70) * 100 / 70;
     public string RssiDisplay => Rssi is int rssi ? $"{rssi} dBm" : Available ? "RSSI: —" : "Poza zasięgiem";
     public bool CanSelect => Available && !Active;

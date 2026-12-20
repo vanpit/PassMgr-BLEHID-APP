@@ -47,7 +47,7 @@ public sealed class ReceivePresentationTests : IDisposable
             window.UpdateLayout();
             var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
             var title = texts.Single(text => text.Text == "PassMgr");
-            var version = texts.Single(text => text.Text == "0.8.1");
+            var version = texts.Single(text => text.Text == "0.8.2");
             var header = Assert.IsType<StackPanel>(title.Parent);
             Assert.Equal(11, version.FontSize);
             Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);

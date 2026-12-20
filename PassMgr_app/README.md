@@ -38,6 +38,31 @@ zostaje wstrzymane; przejściowe błędy transportu GATT ponawiają połączenie
 kończenia operacji jako błąd, natomiast niezgodny `deviceId` kończy ją od razu.
 Karta aktywnego połączenia pokazuje wersje protokołu otrzymane od dongla.
 
+Przycisk trybiku przy każdym zapisanym donglu otwiera jego osobne **Ustawienia
+dongla**. Dla zapamiętanego firmware starszego niż EXT 1.4 przycisk jest
+nieaktywny; wersja nieznana jest sprawdzana dopiero po zwykłym połączeniu i
+uwierzytelnieniu, bez uruchamiania parowania. Odczyt konfiguracji i lista
+parowań używają odpowiednio `deviceSettingsGet` dla grup `usb`, `bootloader`,
+`pairing` oraz stronicowanego `bondedDevicesGet`; aplikacja nie dopisuje tych
+danych do ustawień globalnych.
+
+VID i PID edytuje się jako cztery cyfry HEX (wartości `0001`–`FFFE`). Zmiany
+oraz blokady pozostają lokalne do czasu wybrania **Zapisz**; **Anuluj** je
+odrzuca. Blokada zdalnego wejścia w bootloader jest odwrotnością firmware’owego
+`remoteBootloaderEnabled`, a blokada nowych parowań odpowiada bezpośrednio
+`pairingLocked`. Zapis obejmuje tylko zmienione pola i grupy; po częściowym
+błędzie aplikacja ponownie odczytuje stan dongla, aby umożliwić bezpieczne
+ponowienie. Zmiana VID/PID wymaga ręcznego odłączenia i ponownego podłączenia
+USB; aplikacja nie restartuje dongla. Należy używać wyłącznie VID/PID, do
+których używania ma się uprawnienia.
+
+Rozwijana lista parowań pokazuje adres BLE, opcjonalną nazwę i bieżące
+połączenie. Każde usunięcie wymaga potwierdzenia i przekazuje firmware’owy
+`bondId`, nie sam adres. Usunięcie aktywnego parowania zamyka połączenie i
+wymaga ponownego parowania; jeśli blokada parowania jest włączona, należy ją
+najpierw wyłączyć na donglu. Usunięcie parowania działa natychmiast i nie jest
+cofane przez przyciski **Zapisz** ani **Anuluj**.
+
 Wersja aplikacji jest określona w `Directory.Build.props`. Android VersionCode
 jest wyliczany jako `major * 10000 + minor * 100 + patch` (minor i patch
 poniżej 100) i musi rosnąć z każdą aktualizacją.

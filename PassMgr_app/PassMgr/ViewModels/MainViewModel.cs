@@ -45,6 +45,12 @@ public partial class MainViewModel : ViewModelBase
     private string? _deviceToDeleteId;
     private string _lastActiveDeviceId = "";
     private string? _pendingSavedContentDeleteName;
+    private DeviceSettingsSnapshot? _deviceSettingsSnapshot;
+    private string? _settingsDeviceId;
+    private BondedBleDevice? _bondedDeviceToDelete;
+    private long _deviceSettingsRequestVersion;
+    private bool _unconfirmedDeviceSettingsDraft;
+    private CancellationTokenSource? _deviceSettingsLoadCancellation;
     private CancellationTokenSource? _textCancellation;
     private double _drawerHeight = 400;
     private bool _drawerTextLoadedFromVault;
@@ -76,6 +82,22 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string DeviceRangeText { get; private set; } = "W zasięgu: 0 / 0";
     [ObservableProperty] public partial string SelectionModeText { get; private set; } = "Tryb: automatyczny";
     [ObservableProperty] public partial bool DeviceManagerOpen { get; set; }
+    [ObservableProperty] public partial bool DeviceSettingsOpen { get; private set; }
+    [ObservableProperty] public partial bool DeviceSettingsLoading { get; private set; }
+    [ObservableProperty] public partial bool DeviceSettingsSaving { get; private set; }
+    [ObservableProperty] public partial bool BondDeleteConfirming { get; private set; }
+    [ObservableProperty] public partial bool BondDeleteRunning { get; private set; }
+    [ObservableProperty] public partial bool BondManagementAvailable { get; private set; } = true;
+    [ObservableProperty] public partial bool BondedDevicesExpanded { get; set; }
+    [ObservableProperty] public partial string SettingsDeviceName { get; private set; } = "";
+    [ObservableProperty] public partial string SettingsDeviceId { get; private set; } = "";
+    [ObservableProperty] public partial string DeviceSettingsMessage { get; private set; } = "";
+    [ObservableProperty] public partial string DeviceSettingsMessageKind { get; private set; } = "";
+    [ObservableProperty] public partial string BondDeleteConfirmationText { get; private set; } = "";
+    [ObservableProperty] public partial string UsbVidText { get; set; } = "";
+    [ObservableProperty] public partial string UsbPidText { get; set; } = "";
+    [ObservableProperty] public partial bool BootloaderLocked { get; set; }
+    [ObservableProperty] public partial bool PairingLocked { get; set; }
     [ObservableProperty] public partial bool DeviceScanRunning { get; private set; }
     [ObservableProperty] public partial bool DeviceSearchCompleted { get; private set; }
     [ObservableProperty] public partial string ScreenCaptureSettingsError { get; private set; } = "";
@@ -253,6 +275,7 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<QuickActionStepViewModel> QuickActionSteps { get; } = new();
     public ObservableCollection<SavedTextContent> SavedContents { get; } = new();
     public ObservableCollection<HidDeviceStatus> HidDevices { get; } = new();
+    public ObservableCollection<BondedBleDevice> BondedDevices { get; } = new();
     public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
     public ObservableCollection<InputScheme> InputSchemes { get; } = new();
     public ObservableCollection<InputSchemeSelectionViewModel> InputSchemeSelections { get; } = new();
@@ -263,6 +286,40 @@ public partial class MainViewModel : ViewModelBase
     public bool CanType => Connected && _ble?.IsReady == true && !Busy;
     public bool QuickActionsDisconnected => !Connected;
     public bool HasBleDeviceManager => _ble is not null;
+    public bool CanEditDeviceSettings => _deviceSettingsSnapshot?.Writable == true &&
+        !DeviceSettingsLoading && !DeviceSettingsSaving && !BondDeleteRunning;
+    public bool HasDeviceSettingsChanges => _deviceSettingsSnapshot is not null &&
+        DeviceManagementProtocol.TryParseUsbId(UsbVidText, out var vid) &&
+        DeviceManagementProtocol.TryParseUsbId(UsbPidText, out var pid) &&
+        (vid != _deviceSettingsSnapshot.UsbVid || pid != _deviceSettingsSnapshot.UsbPid ||
+         BootloaderLocked != _deviceSettingsSnapshot.BootloaderLocked ||
+         PairingLocked != _deviceSettingsSnapshot.PairingLocked);
+    public bool CanSaveDeviceSettings => CanEditDeviceSettings && HasDeviceSettingsChanges &&
+        string.IsNullOrEmpty(DeviceSettingsValidationMessage);
+    public bool CanRetryDeviceSettingsRead => DeviceSettingsOpen && !DeviceSettingsLoading &&
+        !DeviceSettingsSaving && !string.IsNullOrEmpty(_settingsDeviceId);
+    public bool ShowDeviceSettingsRetry => DeviceSettingsOpen && _deviceSettingsSnapshot is null &&
+        !DeviceSettingsLoading && !string.IsNullOrEmpty(_settingsDeviceId);
+    public bool CanDeleteBondedDevice => !BondDeleteRunning && !DeviceSettingsLoading && !DeviceSettingsSaving;
+    public bool CanCloseDeviceSettings => !BondDeleteRunning && !DeviceSettingsSaving;
+    public string DeviceSettingsValidationMessage
+    {
+        get
+        {
+            if (_deviceSettingsSnapshot is null) return "";
+            if (!DeviceManagementProtocol.TryParseUsbId(UsbVidText, out _))
+                return "VID musi zawierać cztery cyfry HEX z zakresu 0001–FFFE.";
+            if (!DeviceManagementProtocol.TryParseUsbId(UsbPidText, out _))
+                return "PID musi zawierać cztery cyfry HEX z zakresu 0001–FFFE.";
+            if (_deviceSettingsSnapshot is { Writable: false })
+                return "Pamięć konfiguracji dongla jest niedostępna lub ma nieobsługiwaną wersję.";
+            return "";
+        }
+    }
+    public string BondedDevicesHeader => $"Sparowane urządzenia ({BondedDevices.Count})";
+    public bool DeviceSettingsMessageIsError => DeviceSettingsMessageKind == "error";
+    public bool DeviceSettingsMessageIsWarning => DeviceSettingsMessageKind == "warning";
+    public bool DeviceSettingsMessageIsSuccess => DeviceSettingsMessageKind == "success";
     public bool CanScanForDevices => !DeviceScanRunning;
     public bool CanChangeSelectionMode => !DeviceScanRunning;
     public bool HasNoDiscoveredHidDevices => DiscoveredHidDevices.Count == 0;
@@ -270,6 +327,7 @@ public partial class MainViewModel : ViewModelBase
     public bool SavedContentsEmpty => SavedContents.Count == 0;
     public bool HasSavedContentMessage => SavedContentMessage.Length > 0;
     public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
+    public bool ShowNoBondedDevices => BondManagementAvailable && BondedDevices.Count == 0;
     public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór dongla" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
     public double InputSchemeButtonSize => Math.Max(44, (Math.Min(Math.Max(_screenWidth - 56, 240), 720) - 32) / 5);
@@ -436,6 +494,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanToggleReceive));
         if (!value)
         {
+            if (DeviceSettingsOpen && !DeviceSettingsSaving && !BondDeleteRunning)
+                CloseDeviceSettings();
             _clipboardReadVersion++;
             EndReceiveSession(false);
             ReceivedText = "";
@@ -530,6 +590,33 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSavedContentMessageChanged(string value) => OnPropertyChanged(nameof(HasSavedContentMessage));
     partial void OnRestoreMasterPasswordChanged(string value) => OnPropertyChanged(nameof(CanRestore));
     partial void OnEditingQuickActionChanged(bool value) => OnPropertyChanged(nameof(CanSaveQuickAction));
+    partial void OnUsbVidTextChanged(string value)
+    {
+        var uppercase = value.ToUpperInvariant();
+        if (!string.Equals(value, uppercase, StringComparison.Ordinal))
+        {
+            UsbVidText = uppercase;
+            return;
+        }
+        RefreshDeviceSettingsState();
+    }
+    partial void OnUsbPidTextChanged(string value)
+    {
+        var uppercase = value.ToUpperInvariant();
+        if (!string.Equals(value, uppercase, StringComparison.Ordinal))
+        {
+            UsbPidText = uppercase;
+            return;
+        }
+        RefreshDeviceSettingsState();
+    }
+    partial void OnBootloaderLockedChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnPairingLockedChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnDeviceSettingsLoadingChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnDeviceSettingsSavingChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnBondDeleteRunningChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnBondManagementAvailableChanged(bool value) =>
+        OnPropertyChanged(nameof(ShowNoBondedDevices));
     partial void OnTextDrawerOpenChanged(bool value)
     {
         OnPropertyChanged(nameof(DrawerOffset));
@@ -1480,6 +1567,412 @@ public partial class MainViewModel : ViewModelBase
         if (_ble is null) return;
         RefreshDeviceManager();
         DeviceManagerOpen = true;
+    }
+
+    public async Task OpenHidDeviceSettingsAsync(HidDeviceStatus device)
+    {
+        if (_ble is null || DeviceSettingsLoading || DeviceSettingsSaving) return;
+        if (!_ble.IsConnected || !_ble.IsReady || !device.Active || !device.Authenticated ||
+            !string.Equals(_ble.ActiveDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            SetResult("Ustawienia są dostępne tylko dla aktualnie połączonego i uwierzytelnionego dongla.",
+                OperationMessageKind.Warning);
+            return;
+        }
+        if (!device.CanOpenDeviceSettings ||
+            !DeviceManagementProtocol.SupportsExtension(_ble.GetProtocolExtensionMinor(device.DeviceId)))
+        {
+            SetResult("Ustawienia dongla wymagają firmware EXT 1.4 lub nowszego.",
+                OperationMessageKind.Warning);
+            return;
+        }
+
+        var requestVersion = ++_deviceSettingsRequestVersion;
+        _deviceSettingsLoadCancellation?.Cancel();
+        _deviceSettingsLoadCancellation?.Dispose();
+        _deviceSettingsLoadCancellation = new CancellationTokenSource();
+        var cancellationToken = _deviceSettingsLoadCancellation.Token;
+        _settingsDeviceId = device.DeviceId;
+        SettingsDeviceId = device.DeviceId;
+        SettingsDeviceName = device.Name;
+        DeviceSettingsOpen = true;
+        DeviceSettingsLoading = true;
+        _deviceSettingsSnapshot = null;
+        _unconfirmedDeviceSettingsDraft = false;
+        BondedDevices.Clear();
+        BondManagementAvailable = true;
+        BondedDevicesExpanded = false;
+        BondDeleteConfirming = false;
+        SetDeviceSettingsMessage("Odczyt konfiguracji z połączonego dongla…", OperationMessageKind.Information);
+        OnPropertyChanged(nameof(BondedDevicesHeader));
+        RefreshDeviceSettingsState();
+
+        try
+        {
+            if (requestVersion != _deviceSettingsRequestVersion) return;
+
+            if (!DeviceManagementProtocol.SupportsExtension(_ble.GetProtocolExtensionMinor(device.DeviceId)))
+            {
+                DeviceSettingsOpen = false;
+                _settingsDeviceId = null;
+                SetResult("Ten dongiel nie obsługuje Device Management (wymagane EXT 1.4).",
+                    OperationMessageKind.Warning);
+                RefreshDeviceManager();
+                return;
+            }
+
+            var snapshot = await _ble.ReadDeviceSettingsAsync(device.DeviceId, cancellationToken);
+            if (requestVersion != _deviceSettingsRequestVersion) return;
+            ApplyDeviceSettingsSnapshot(snapshot, preserveDraft: false);
+            SetDeviceSettingsMessage(snapshot.Writable
+                ? "Konfiguracja odczytana bezpośrednio z dongla."
+                : "Dongiel zgłasza niedostępną lub nieobsługiwaną pamięć konfiguracji.",
+                snapshot.Writable ? OperationMessageKind.Information : OperationMessageKind.Warning);
+
+            try
+            {
+                var bonds = await _ble.ReadBondedDevicesAsync(device.DeviceId, cancellationToken);
+                if (requestVersion != _deviceSettingsRequestVersion) return;
+                BondedDevices.Clear();
+                foreach (var bond in bonds) BondedDevices.Add(bond);
+                OnPropertyChanged(nameof(BondedDevicesHeader));
+                OnPropertyChanged(nameof(ShowNoBondedDevices));
+            }
+            catch (Exception ex)
+            {
+                if (requestVersion == _deviceSettingsRequestVersion)
+                {
+                    BondManagementAvailable = false;
+                    SetDeviceSettingsMessage("Nie udało się odczytać sparowanych urządzeń: " + ex.Message,
+                        OperationMessageKind.Warning);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (requestVersion == _deviceSettingsRequestVersion)
+                SetDeviceSettingsMessage("Nie udało się otworzyć ustawień dongla: " + ex.Message,
+                    OperationMessageKind.Error);
+        }
+        finally
+        {
+            if (requestVersion == _deviceSettingsRequestVersion)
+            {
+                DeviceSettingsLoading = false;
+                _deviceSettingsLoadCancellation?.Dispose();
+                _deviceSettingsLoadCancellation = null;
+            }
+        }
+    }
+
+    private async Task WaitForDeviceReadyAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        if (_ble is null) throw new InvalidOperationException("Usługa BLE jest niedostępna.");
+        if (_ble.IsReady && string.Equals(_ble.ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void CheckReady(string _, bool __)
+        {
+            if (_ble.IsReady &&
+                string.Equals(_ble.ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                ready.TrySetResult(true);
+        }
+
+        _ble.StateChanged += CheckReady;
+        try
+        {
+            CheckReady(_ble.Status, _ble.IsConnected);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+        }
+        finally
+        {
+            _ble.StateChanged -= CheckReady;
+        }
+    }
+
+    public void CloseDeviceSettings()
+    {
+        if (DeviceSettingsSaving || BondDeleteRunning) return;
+        ++_deviceSettingsRequestVersion;
+        _deviceSettingsLoadCancellation?.Cancel();
+        _deviceSettingsLoadCancellation?.Dispose();
+        _deviceSettingsLoadCancellation = null;
+        DeviceSettingsLoading = false;
+        DeviceSettingsOpen = false;
+        BondDeleteConfirming = false;
+        _bondedDeviceToDelete = null;
+        _unconfirmedDeviceSettingsDraft = false;
+        _settingsDeviceId = null;
+        _deviceSettingsSnapshot = null;
+        RefreshDeviceSettingsState();
+    }
+
+    [RelayCommand]
+    private async Task RetryReadDeviceSettingsAsync()
+    {
+        if (_ble is null || _settingsDeviceId is null || DeviceSettingsLoading || DeviceSettingsSaving)
+            return;
+        var deviceId = _settingsDeviceId;
+        var requestVersion = _deviceSettingsRequestVersion;
+        _deviceSettingsLoadCancellation?.Cancel();
+        _deviceSettingsLoadCancellation?.Dispose();
+        _deviceSettingsLoadCancellation = new CancellationTokenSource();
+        var cancellationToken = _deviceSettingsLoadCancellation.Token;
+        var preserveDraft = _unconfirmedDeviceSettingsDraft;
+        var currentVid = UsbVidText;
+        var currentPid = UsbPidText;
+        var currentBootloaderLocked = BootloaderLocked;
+        var currentPairingLocked = PairingLocked;
+        DeviceSettingsLoading = true;
+        try
+        {
+            if (!_ble.IsReady ||
+                !string.Equals(_ble.ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                await WaitForDeviceReadyAsync(deviceId, cancellationToken);
+            var snapshot = await _ble.ReadDeviceSettingsAsync(deviceId, cancellationToken);
+            if (requestVersion != _deviceSettingsRequestVersion) return;
+            if (!string.Equals(_ble.ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Aktywny dongiel uległ zmianie podczas odczytu.");
+            ApplyDeviceSettingsSnapshot(snapshot, preserveDraft);
+            if (preserveDraft)
+            {
+                UsbVidText = currentVid;
+                UsbPidText = currentPid;
+                BootloaderLocked = currentBootloaderLocked;
+                PairingLocked = currentPairingLocked;
+            }
+            _unconfirmedDeviceSettingsDraft = false;
+            SetDeviceSettingsMessage("Odczytano aktualny stan konfiguracji dongla.",
+                OperationMessageKind.Information);
+        }
+        catch (Exception ex)
+        {
+            if (requestVersion == _deviceSettingsRequestVersion)
+                SetDeviceSettingsMessage("Nie udało się ponownie odczytać konfiguracji: " + ex.Message,
+                    OperationMessageKind.Error);
+        }
+        finally
+        {
+            if (requestVersion == _deviceSettingsRequestVersion)
+            {
+                DeviceSettingsLoading = false;
+                _deviceSettingsLoadCancellation?.Dispose();
+                _deviceSettingsLoadCancellation = null;
+            }
+        }
+    }
+
+    [RelayCommand]
+    private async Task SaveDeviceSettingsAsync()
+    {
+        if (_ble is null || _settingsDeviceId is null || _deviceSettingsSnapshot is null ||
+            !CanSaveDeviceSettings || DeviceSettingsSaving)
+            return;
+
+        IReadOnlyList<DeviceSettingsWrite> changes;
+        try
+        {
+            changes = DeviceManagementProtocol.GetChanges(_deviceSettingsSnapshot,
+                UsbVidText, UsbPidText, BootloaderLocked, PairingLocked);
+        }
+        catch (ArgumentException ex)
+        {
+            SetDeviceSettingsMessage(ex.Message, OperationMessageKind.Warning);
+            return;
+        }
+        if (changes.Count == 0) return;
+
+        var deviceId = _settingsDeviceId;
+        var previousVid = UsbVidText;
+        var previousPid = UsbPidText;
+        var previousBootloaderLocked = BootloaderLocked;
+        var previousPairingLocked = PairingLocked;
+        var completed = 0;
+        var restartRequired = _deviceSettingsSnapshot.RestartRequired;
+        DeviceSettingsSaving = true;
+        SetDeviceSettingsMessage("Zapisywanie zmienionych ustawień…", OperationMessageKind.Information);
+        try
+        {
+            foreach (var change in changes)
+            {
+                var result = await _ble.SetDeviceSettingsAsync(deviceId, change);
+                completed++;
+                restartRequired = result.RestartRequired;
+            }
+
+            var actual = await _ble.ReadDeviceSettingsAsync(deviceId);
+            ApplyDeviceSettingsSnapshot(actual, preserveDraft: false);
+            _unconfirmedDeviceSettingsDraft = false;
+            restartRequired |= actual.RestartRequired;
+            SetDeviceSettingsMessage(restartRequired
+                    ? "Ustawienia zapisano. Aby zastosować identyfikatory USB, odłącz dongiel od USB i podłącz go ponownie."
+                    : "Ustawienia zapisano i potwierdzono odczytem z dongla.",
+                restartRequired ? OperationMessageKind.Warning : OperationMessageKind.Success);
+        }
+        catch (Exception ex)
+        {
+            var saveStatus = $"Potwierdzono {completed} z {changes.Count} grup zapisu.";
+            try
+            {
+                var actual = await _ble.ReadDeviceSettingsAsync(deviceId);
+                ApplyDeviceSettingsSnapshot(actual, preserveDraft: true);
+                _unconfirmedDeviceSettingsDraft = false;
+                UsbVidText = previousVid;
+                UsbPidText = previousPid;
+                BootloaderLocked = previousBootloaderLocked;
+                PairingLocked = previousPairingLocked;
+                SetDeviceSettingsMessage($"{saveStatus} Zapis nie został w pełni zakończony: {ex.Message} " +
+                    "Odczytano stan dongla; możesz ponowić zapis.",
+                    OperationMessageKind.Error);
+            }
+            catch (Exception readException)
+            {
+                _deviceSettingsSnapshot = null;
+                _unconfirmedDeviceSettingsDraft = true;
+                RefreshDeviceSettingsState();
+                SetDeviceSettingsMessage($"{saveStatus} Nie udało się potwierdzić stanu: {readException.Message} " +
+                    "Wprowadzone wartości zachowano; ponów odczyt przed kolejną próbą.",
+                    OperationMessageKind.Error);
+            }
+        }
+        finally { DeviceSettingsSaving = false; }
+    }
+
+    private void ApplyDeviceSettingsSnapshot(DeviceSettingsSnapshot snapshot, bool preserveDraft)
+    {
+        _deviceSettingsSnapshot = snapshot;
+        if (!preserveDraft)
+        {
+            UsbVidText = DeviceManagementProtocol.FormatUsbId(snapshot.UsbVid);
+            UsbPidText = DeviceManagementProtocol.FormatUsbId(snapshot.UsbPid);
+            BootloaderLocked = snapshot.BootloaderLocked;
+            PairingLocked = snapshot.PairingLocked;
+        }
+        RefreshDeviceSettingsState();
+    }
+
+    private void RefreshDeviceSettingsState()
+    {
+        OnPropertyChanged(nameof(CanEditDeviceSettings));
+        OnPropertyChanged(nameof(HasDeviceSettingsChanges));
+        OnPropertyChanged(nameof(CanSaveDeviceSettings));
+        OnPropertyChanged(nameof(CanRetryDeviceSettingsRead));
+        OnPropertyChanged(nameof(ShowDeviceSettingsRetry));
+        OnPropertyChanged(nameof(ShowNoBondedDevices));
+        OnPropertyChanged(nameof(CanDeleteBondedDevice));
+        OnPropertyChanged(nameof(CanCloseDeviceSettings));
+        OnPropertyChanged(nameof(DeviceSettingsValidationMessage));
+        OnPropertyChanged(nameof(DeviceSettingsMessageIsError));
+        OnPropertyChanged(nameof(DeviceSettingsMessageIsWarning));
+        OnPropertyChanged(nameof(DeviceSettingsMessageIsSuccess));
+    }
+
+    private void SetDeviceSettingsMessage(string message, OperationMessageKind kind)
+    {
+        DeviceSettingsMessage = message;
+        DeviceSettingsMessageKind = kind switch
+        {
+            OperationMessageKind.Error => "error",
+            OperationMessageKind.Warning => "warning",
+            OperationMessageKind.Success => "success",
+            _ => "information"
+        };
+        RefreshDeviceSettingsState();
+    }
+
+    public void PrepareBondedDeviceDelete(BondedBleDevice device)
+    {
+        if (!CanDeleteBondedDevice) return;
+        _bondedDeviceToDelete = device;
+        var warnings = new List<string>
+        {
+            $"Usunąć parowanie „{device.DisplayName}” ({device.Address})?"
+        };
+        if (device.Current)
+        {
+            warnings.Add("To jest aktualnie połączone urządzenie. Usunięcie przerwie połączenie i do ponownego połączenia będzie potrzebne ponowne parowanie.");
+            if (_deviceSettingsSnapshot?.PairingLocked == true)
+                warnings.Add("Blokada parowania jest obecnie włączona; wyłącz ją na donglu przed ponownym parowaniem.");
+            if (HasUnsavedDeviceSettingsDraft())
+                warnings.Add("Niezapisane zmiany ustawień zostaną utracone.");
+        }
+        BondDeleteConfirmationText = string.Join("\n\n", warnings);
+        BondDeleteConfirming = true;
+    }
+
+    public void CancelBondedDeviceDelete()
+    {
+        BondDeleteConfirming = false;
+        _bondedDeviceToDelete = null;
+    }
+
+    public async Task ConfirmBondedDeviceDeleteAsync()
+    {
+        if (_ble is null || _settingsDeviceId is null || _bondedDeviceToDelete is null ||
+            BondDeleteRunning)
+            return;
+
+        var device = _bondedDeviceToDelete;
+        var deviceId = _settingsDeviceId;
+        BondDeleteConfirming = false;
+        BondDeleteRunning = true;
+        try
+        {
+            var result = await _ble.RemoveBondedDeviceAsync(deviceId, device.BondId, device.Current);
+            if (device.Current)
+            {
+                var message = result.Acknowledged
+                    ? "Bieżące parowanie usunięto; połączenie BLE zakończono. W razie potrzeby sparuj dongiel ponownie."
+                    : "Połączenie BLE zakończyło się podczas usuwania. Nie można potwierdzić, czy parowanie zostało usunięte.";
+                CloseAfterCurrentBondRemoval();
+                SetResult(message, result.Acknowledged
+                    ? OperationMessageKind.Information
+                    : OperationMessageKind.Warning);
+                return;
+            }
+
+            var bonds = await _ble.ReadBondedDevicesAsync(deviceId);
+            BondedDevices.Clear();
+            foreach (var bond in bonds) BondedDevices.Add(bond);
+            OnPropertyChanged(nameof(BondedDevicesHeader));
+            OnPropertyChanged(nameof(ShowNoBondedDevices));
+            SetDeviceSettingsMessage(result.Acknowledged
+                    ? "Parowanie usunięto. Lista została odświeżona."
+                    : "Nie można potwierdzić usunięcia parowania.",
+                result.Acknowledged ? OperationMessageKind.Success : OperationMessageKind.Warning);
+        }
+        catch (Exception ex)
+        {
+            BondDeleteConfirming = true;
+            SetDeviceSettingsMessage("Nie udało się usunąć parowania: " + ex.Message,
+                OperationMessageKind.Error);
+        }
+        finally
+        {
+            BondDeleteRunning = false;
+            if (BondDeleteConfirming) OnPropertyChanged(nameof(CanDeleteBondedDevice));
+        }
+    }
+
+    private bool HasUnsavedDeviceSettingsDraft() =>
+        _deviceSettingsSnapshot is not null &&
+        (UsbVidText != DeviceManagementProtocol.FormatUsbId(_deviceSettingsSnapshot.UsbVid) ||
+         UsbPidText != DeviceManagementProtocol.FormatUsbId(_deviceSettingsSnapshot.UsbPid) ||
+         BootloaderLocked != _deviceSettingsSnapshot.BootloaderLocked ||
+         PairingLocked != _deviceSettingsSnapshot.PairingLocked);
+
+    private void CloseAfterCurrentBondRemoval()
+    {
+        ++_deviceSettingsRequestVersion;
+        DeviceSettingsOpen = false;
+        BondDeleteConfirming = false;
+        _bondedDeviceToDelete = null;
+        _unconfirmedDeviceSettingsDraft = false;
+        _settingsDeviceId = null;
+        _deviceSettingsSnapshot = null;
+        RefreshDeviceManager();
+        RefreshDeviceSettingsState();
     }
 
     [RelayCommand]

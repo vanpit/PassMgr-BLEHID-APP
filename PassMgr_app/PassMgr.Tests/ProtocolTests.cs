@@ -50,7 +50,7 @@ public class ProtocolTests
         var versions = DongleProtocolVersions.FromInfo(info.RootElement);
         var active = new HidDeviceStatus("A", "A", -50, true, true) { ProtocolVersions = versions };
         Assert.Equal(expected, active.ProtocolDisplay);
-        Assert.Null((active with { Active = false }).ProtocolDisplay);
+        Assert.Equal(expected, (active with { Active = false }).ProtocolDisplay);
         Assert.Null((active with { ProtocolVersions = null }).ProtocolDisplay);
     }
 
