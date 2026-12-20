@@ -282,6 +282,7 @@ public partial class MainViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
     public partial bool AiShellAgentRunning { get; private set; }
     [ObservableProperty] public partial bool AiShellStopVisible { get; private set; }
+    [ObservableProperty] public partial bool AiShellWaitingForLlm { get; private set; }
     [ObservableProperty] public partial string AiShellPrompt { get; set; } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
@@ -986,6 +987,7 @@ public partial class MainViewModel : ViewModelBase
             $"AI Shell closing; receive owner={GetAiShellReceiveOwner()}.");
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
+        AiShellWaitingForLlm = false;
         _aiShellCts?.Cancel();
         _aiEotCompletion?.TrySetCanceled();
         _aiShellSession?.Stop();
@@ -1029,6 +1031,7 @@ public partial class MainViewModel : ViewModelBase
             $"Stop requested; receive owner={GetAiShellReceiveOwner()}.");
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
+        AiShellWaitingForLlm = false;
         AiShellBusy = false;
         _aiEotCompletion?.TrySetCanceled();
         _aiShellCts?.Cancel();
@@ -1180,8 +1183,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var session = _aiShellSession ?? throw new InvalidOperationException("Sesja AI Shell nie jest aktywna.");
         var oversizedCommands = new HashSet<string>(StringComparer.Ordinal);
-        var response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
-            AiShellSelectedModel!, AiShellKind, prompt, cancellationToken);
+        var response = await RequestAiShellResponseAsync(session, prompt, cancellationToken);
         while (response is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1238,8 +1240,7 @@ public partial class MainViewModel : ViewModelBase
                 session.AddTerminalResult(message);
                 ReportAiShellProgress("Przekazywanie błędu rozmiaru wyniku do LLM.");
                 oversizedCommands.Add(response.Command.Trim());
-                response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
-                    AiShellSelectedModel!, AiShellKind,
+                response = await RequestAiShellResponseAsync(session,
                     "Wynik nie został dostarczony w całości. Zdecyduj, co zrobić; możesz zmodyfikować " +
                     "polecenie, aby zwróciło mniej danych. Nie ponawiaj wykonanego polecenia.",
                     cancellationToken);
@@ -1248,10 +1249,26 @@ public partial class MainViewModel : ViewModelBase
             AiShellMessages.Add(new AiShellMessage("result", terminalResult));
             session.AddTerminalResult(terminalResult);
             ReportAiShellProgress("Przekazywanie wyniku do LLM.");
-            response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
-                AiShellSelectedModel!, AiShellKind,
+            response = await RequestAiShellResponseAsync(session,
                 "Terminal zwrócił wynik poprzedniego polecenia. Kontynuuj zadanie.",
                 cancellationToken);
+        }
+    }
+
+    private async Task<AiShellResponse> RequestAiShellResponseAsync(
+        AiShellSession session, string prompt, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        AiShellWaitingForLlm = true;
+        try
+        {
+            return await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
+                AiShellSelectedModel!, AiShellKind, prompt, cancellationToken);
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiShellSession, session))
+                AiShellWaitingForLlm = false;
         }
     }
 

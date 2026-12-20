@@ -292,6 +292,8 @@ Po połączeniu wybierz powłokę, ustaw fokus w jej terminalu i wybierz
 zadań. Po restarcie terminala lub utworzeniu nowej sesji trzeba zainicjalizować
 środowisko ponownie; timeout nie powoduje automatycznego ponowienia polecenia.
 Funkcja wykonawcza pozostaje tylko w pamięci powłoki.
+Podczas oczekiwania na odpowiedź modelu przy polu zadania widoczny jest
+animowany wskaźnik „Model pracuje…”.
 
 Powłoka Bash jest przeznaczona dla Linuksa i wymaga `python3`, `base64`,
 dostępu do sysfs oraz uprawnień do portu USB CDC dongla. Wynik obejmuje stdout,

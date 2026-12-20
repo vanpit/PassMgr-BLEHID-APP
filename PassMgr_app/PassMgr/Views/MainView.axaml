@@ -100,10 +100,10 @@
       <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
     </Style>
     <Style Selector="Border.ai-message.model">
-      <Setter Property="Background" Value="#263B55" />
+      <Setter Property="Background" Value="#214B83" />
     </Style>
     <Style Selector="Border.ai-message.result">
-      <Setter Property="Background" Value="#273D37" />
+      <Setter Property="Background" Value="#22583D" />
     </Style>
     <Style Selector="TextBlock.ai-label">
       <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
@@ -1823,10 +1823,21 @@
                      HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8"
                      Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
                      Foreground="{DynamicResource PrimaryTextBrush}" />
-          <TextBox Grid.Row="3" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
-                   MinHeight="64" MaxHeight="132" TextWrapping="Wrap"
-                   ScrollViewer.VerticalScrollBarVisibility="Auto"
-                   PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
+          <Grid Grid.Row="3" RowDefinitions="20,Auto">
+            <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding AiShellWaitingForLlm}">
+              <Path Classes.unlock-spinner="True" Classes.animating="{Binding AiShellWaitingForLlm}"
+                    Width="14" Height="14" Data="M 20,3 A 17,17 0 1 1 3,20" Stretch="Uniform"
+                    Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="4" StrokeLineCap="Round"
+                    VerticalAlignment="Center" RenderTransformOrigin="50%,50%">
+                <Path.RenderTransform><RotateTransform /></Path.RenderTransform>
+              </Path>
+              <TextBlock Text="Model pracuje…" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBox Grid.Row="1" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
+                     MinHeight="64" MaxHeight="132" TextWrapping="Wrap"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
+          </Grid>
           <Grid Grid.Row="4" RowDefinitions="Auto,Auto" RowSpacing="8">
             <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
                     IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"

@@ -105,8 +105,10 @@ public sealed class AiShellFlowTests : IDisposable
         ble.BlockCommit = true;
         vm.AiShellPrompt = "test";
         var send = vm.SendAiShellPromptAsync();
+        Assert.True(vm.AiShellWaitingForLlm);
         await ble.CommitStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
+        Assert.False(vm.AiShellWaitingForLlm);
         Assert.Single(server.ChatRequests);
         var session = (AiShellSession)typeof(MainViewModel)
             .GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
@@ -122,6 +124,7 @@ public sealed class AiShellFlowTests : IDisposable
         ble.CommitGate.TrySetResult();
         await server.SecondChatReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(AiShellSession.State.WaitingForLlm, session.CurrentState);
+        Assert.True(vm.AiShellWaitingForLlm);
         Assert.Equal(2, server.ChatRequests.Count);
         using var request = JsonDocument.Parse(server.ChatRequests[1]);
         var messages = request.RootElement.GetProperty("messages").EnumerateArray()
@@ -137,6 +140,39 @@ public sealed class AiShellFlowTests : IDisposable
         server.SecondResponseGate.TrySetResult();
         await send.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(AiShellSession.State.Ready, session.CurrentState);
+        Assert.False(vm.AiShellWaitingForLlm);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task LlmIndicatorClearsOnErrorOrCancellation(bool cancel) => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { BlockSecondResponse = true, InvalidSecondResponse = true };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await server.SecondChatReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(vm.AiShellWaitingForLlm);
+
+        if (cancel)
+        {
+            server.DropSecondResponse = true;
+            vm.StopAiShell();
+            Assert.False(vm.AiShellWaitingForLlm);
+        }
+        server.SecondResponseGate.TrySetResult();
+        await send.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(vm.AiShellWaitingForLlm);
+        if (!cancel)
+            Assert.Contains(vm.AiShellMessages, item => item.Kind == "error");
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -664,6 +700,8 @@ public sealed class AiShellFlowTests : IDisposable
         private readonly Task _server;
         public List<string> ChatRequests { get; } = new();
         public bool BlockSecondResponse { get; set; }
+        public bool DropSecondResponse { get; set; }
+        public bool InvalidSecondResponse { get; set; }
         public bool ExecuteSecondRequest { get; set; }
         public string SecondCommand { get; set; } = "Write-Output 'test'";
         public bool ExecuteThirdRequest { get; set; }
@@ -712,12 +750,15 @@ public sealed class AiShellFlowTests : IDisposable
                         {
                             SecondChatReceived.TrySetResult();
                             if (BlockSecondResponse) await SecondResponseGate.Task.WaitAsync(_stop.Token);
+                            if (DropSecondResponse) continue;
                         }
                         var result = ChatRequests.Count == 1 || (ExecuteSecondRequest && ChatRequests.Count == 2) ||
                                      (ExecuteThirdRequest && ChatRequests.Count == 3)
                             ? JsonSerializer.Serialize(new { message = "Wykonuję", action = "execute",
                                 command = ChatRequests.Count == 2 ? SecondCommand : "Write-Output 'test'" })
                             : """{"message":"Gotowe","action":"finish","command":null}""";
+                        if (InvalidSecondResponse && ChatRequests.Count == 2)
+                            result = "invalid";
                         response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result } } } });
                     }
                     var content = Encoding.UTF8.GetBytes(response);
