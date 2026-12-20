@@ -296,7 +296,7 @@ public class AiShellTests
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
         Assert.All(wrapper, character => Assert.InRange((int)character, 32, 126));
         Assert.DoesNotContain("$matches=", wrapper, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("PASSMGR-PONG 1.3", wrapper);
+        Assert.Contains("PASSMGR-PONG 1.4", wrapper);
         Assert.Contains("finally{if($p){$p.Dispose()}}", wrapper);
         if (!OperatingSystem.IsWindows()) return;
 
@@ -328,6 +328,8 @@ public class AiShellTests
         if (!OperatingSystem.IsWindows()) return;
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
         var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd", "Write-Output 'Zażółć'", "def456");
+        var manualScript = await File.ReadAllTextAsync(Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "../../../../scripts/send_usb_rx.ps1")));
         var script = """
 Add-Type -TypeDefinition @'
 using System;
@@ -342,16 +344,29 @@ public class FakePassMgrPort : IDisposable {
     public static FakePassMgrPort Last;
     public static List<FakePassMgrPort> Ports = new List<FakePassMgrPort>();
     public static bool FailFrameWrite;
+    public static string Reply = "ack";
     public List<byte> Sent = new List<byte>();
-    public int Baud, Bits, ReadTimeout, WriteTimeout, WriteCount;
+    public int Baud, Bits, ReadTimeout, WriteTimeout, WriteCount, ReadCount;
     public bool DtrEnable, RtsEnable, Opened, Disposed;
     public object Handshake, Parity, StopBits;
     public FakePassMgrStream BaseStream = new FakePassMgrStream();
-    public bool DisposedAfterFlush, DtrAtDispose;
+    public bool DisposedAfterFlush, DtrAtDispose, ReadAfterFrame;
     public FakePassMgrPort(string name, int baud, object parity, int bits, object stop) { Last=this; Ports.Add(this); Baud=baud; Bits=bits; Parity=parity; StopBits=stop; }
     public void Open() { Opened=true; }
     public void DiscardInBuffer() { }
-    public string ReadLine() { return "PASSMGR-PONG 1.3"; }
+    public string ReadLine() {
+        ReadCount++;
+        if (ReadCount==1) return "PASSMGR-PONG 1.4";
+        ReadAfterFrame = WriteCount==2 && DtrEnable && !Disposed;
+        if (Reply=="timeout") throw new TimeoutException();
+        if (Reply=="nak") return "PASSMGR-RX-NAK 1 RX_BUSY";
+        if (Reply=="mismatch") return "PASSMGR-RX-ACK 1 99999";
+        if (ReadCount==2) return "diagnostic";
+        var text=Encoding.ASCII.GetString(Sent.ToArray());
+        var start=text.IndexOf("PASSMGR-RX 1 ",StringComparison.Ordinal)+13;
+        var end=text.IndexOf('\n',start);
+        return "PASSMGR-RX-ACK 1 "+text.Substring(start,end-start);
+    }
     public void Write(byte[] data, int offset, int count) { WriteCount++; if(FailFrameWrite && Encoding.ASCII.GetString(data,offset,count).StartsWith("PASSMGR-RX ",StringComparison.Ordinal)) throw new IOException("test write failure"); for(int i=offset;i<offset+count;i++) Sent.Add(data[i]); }
     public void Dispose() { DisposedAfterFlush=BaseStream.Flushed; DtrAtDispose=DtrEnable; DtrEnable=false; Disposed=true; }
 }
@@ -360,7 +375,7 @@ $global:deviceCount=1
 function Get-PnpDevice { for($i=0;$i -lt $global:deviceCount;$i++) { [pscustomobject]@{ Class='Ports'; InstanceId='USB\VID_303A&PID_1001&MI_01\123'; FriendlyName='PassMgr (COM17)' } } }
 function Get-PnpDeviceProperty { param($InstanceId,$KeyName,$ErrorAction) [pscustomobject]@{ Data=@('USB\VID_303A&PID_1001&MI_01\123') } }
 $wrapper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__WRAPPER__'))
-$wrapper=$wrapper.Replace('[IO.Ports.SerialPort]::new','[FakePassMgrPort]::new').Replace('Start-Sleep -Milliseconds 500','Start-Sleep -Milliseconds 0')
+$wrapper=$wrapper.Replace('[IO.Ports.SerialPort]::new','[FakePassMgrPort]::new').Replace('Start-Sleep -Milliseconds 500','Start-Sleep -Milliseconds 0').Replace('-lt 5000','-lt 20')
 & ([ScriptBlock]::Create($wrapper))
 & ([ScriptBlock]::Create($wrapper))
 $invoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__INVOCATION__'))
@@ -368,7 +383,7 @@ $invoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__INVOCATIO
 & ([ScriptBlock]::Create($invoke))
 if([FakePassMgrPort]::Ports.Count -ne 3) { throw 'Nieprawidlowa liczba wywolan' }
 foreach($p in [FakePassMgrPort]::Ports) {
-    if(-not $p.Opened -or -not $p.Disposed -or -not $p.DisposedAfterFlush -or -not $p.DtrAtDispose -or $p.WriteCount -ne 2 -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu lub kolejnosc zamkniecia' }
+    if(-not $p.Opened -or -not $p.Disposed -or -not $p.DisposedAfterFlush -or -not $p.DtrAtDispose -or -not $p.ReadAfterFrame -or $p.ReadCount -ne 3 -or $p.WriteCount -ne 2 -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu lub kolejnosc zamkniecia' }
     [Console]::WriteLine('FRAME:'+[Convert]::ToBase64String($p.Sent.ToArray()))
 }
 Remove-Item Function:pm1234abcd
@@ -389,8 +404,34 @@ $global:deviceCount=1
 [FakePassMgrPort]::FailFrameWrite=$true
 & ([ScriptBlock]::Create($wrapper))
 if(-not [FakePassMgrPort]::Last.Disposed) { throw 'Port nie zostal zwolniony po bledzie' }
+Remove-Item Function:pm1234abcd
+[FakePassMgrPort]::FailFrameWrite=$false
+foreach($reply in @('nak','mismatch','timeout')) {
+    [FakePassMgrPort]::Reply=$reply
+    & ([ScriptBlock]::Create($wrapper))
+    if(-not [FakePassMgrPort]::Last.Disposed -or -not [FakePassMgrPort]::Last.ReadAfterFrame -or [FakePassMgrPort]::Last.WriteCount -ne 2) { throw 'Nieprawidlowa obsluga odpowiedzi CDC' }
+    Remove-Item Function:pm1234abcd
+}
+$manual=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__MANUAL__'))
+$manual=$manual -replace '(?m)^\. "\$PSScriptRoot[^\r\n]*', ''
+$manual=$manual.Replace('-lt 5000','-lt 20')
+function Open-PassMgrCdc {
+    $p=[FakePassMgrPort]::new('COM17',115200,'None',8,'One')
+    $p.DtrEnable=$true
+    $p.Open()
+    $p.WriteCount=1
+    $p.ReadCount=1
+    [pscustomobject]@{Port=$p}
+}
+foreach($reply in @('ack','nak','mismatch','timeout')) {
+    [FakePassMgrPort]::Reply=$reply
+    try { & ([ScriptBlock]::Create($manual)) }
+    catch { Write-Host ('MANUAL: '+$_.Exception.Message) }
+    if(-not [FakePassMgrPort]::Last.Disposed -or -not [FakePassMgrPort]::Last.ReadAfterFrame -or [FakePassMgrPort]::Last.WriteCount -ne 2) { throw 'Nieprawidlowa transmisja reczna' }
+}
 """.Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
-   .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)));
+   .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualScript)));
         var start = new ProcessStartInfo("powershell.exe")
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
@@ -410,6 +451,13 @@ if(-not [FakePassMgrPort]::Last.Disposed) { throw 'Port nie zostal zwolniony po 
         Assert.Contains("CDC device count: 0", output + errors);
         Assert.Contains("CDC device count: 2", output + errors);
         Assert.Contains("test write failure", output + errors);
+        Assert.Contains("CDC NAK: RX_BUSY", output + errors);
+        Assert.Contains("transmission outcome unknown; check receiver before retrying: CDC invalid ACK", output + errors);
+        Assert.Contains("transmission outcome unknown; check receiver before retrying: CDC ACK timeout", output + errors);
+        Assert.Contains("ACK: dongle accepted the frame", output + errors);
+        Assert.Contains("MANUAL: CDC NAK: RX_BUSY", output + errors);
+        Assert.Contains("MANUAL: CDC transmission outcome unknown; check the receiver before retrying: CDC invalid ACK", output + errors);
+        Assert.Contains("MANUAL: CDC transmission outcome unknown; check the receiver before retrying: CDC ACK timeout", output + errors);
         var frames = output.Split('\n').Where(line => line.StartsWith("FRAME:", StringComparison.Ordinal)).ToArray();
         Assert.Equal(3, frames.Length);
         for (var i = 0; i < frames.Length; i++)

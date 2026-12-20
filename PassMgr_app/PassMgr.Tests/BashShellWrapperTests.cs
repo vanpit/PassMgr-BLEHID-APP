@@ -23,10 +23,14 @@ public sealed class BashShellWrapperTests
         using var decompressor = new ZLibStream(compressed, CompressionMode.Decompress);
         using var reader = new StreamReader(decompressor, Encoding.UTF8);
         var helper = await reader.ReadToEndAsync();
+        var manualScript = await File.ReadAllTextAsync(Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "../../../../scripts/send_usb_rx.sh")));
+        var manualHelper = manualScript.Replace("\r\n", "\n").Split("python3 - <<'PY'\n", 2)[1].Split("\nPY", 2)[0];
         Assert.Contains("b\"PASSMGR-PING\\n\"", helper);
         Assert.Contains("\"PASSMGR-RX 1 \" + str(len(body)) + \"\\n\"", helper);
         Assert.Contains("tty.TIOCM_DTR", helper);
         Assert.Contains("tty.TIOCM_RTS", helper);
+        Assert.Contains("PASSMGR-PONG 1.4", helper);
 
         var wslDistro = Environment.GetEnvironmentVariable("PASSMGR_TEST_WSL_DISTRO");
         if (!OperatingSystem.IsLinux() && !(OperatingSystem.IsWindows() && !string.IsNullOrEmpty(wslDistro)))
@@ -103,16 +107,25 @@ wrong = device("ttyACM2", "303a", "1001", "00")
 wrong_vendor = device("ttyACM3", "1234", "1001", "01")
 wrong_product = device("ttyACM4", "303a", "9999", "01")
 
-def run(paths, pong=True, payload=body):
-    state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "drained": False, "port_events": []}
-    incoming = [b"boot message\nPASSMGR-PONG 1.", b"3\r\n"]
+def run(paths, pong=True, payload=body, response="ack"):
+    state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "port_events": []}
+    incoming = [b"boot message\nPASSMGR-PONG 1.", b"4\r\n"]
+    responses = {
+        "ack": [b"diagnostic\nPASSMGR-RX-ACK 1 ", str(len(payload)).encode() + b"\r\n"],
+        "nak": [b"PASSMGR-RX-NAK 1 RX_BUSY\n"],
+        "mismatch": [b"PASSMGR-RX-ACK 1 99999\n"],
+        "timeout": []
+    }
     def write(fd, data):
         part = bytes(data[:7])
         state["written"].extend(part)
         return len(part)
     def read(fd, count):
+        state["port_events"].append("read")
         return incoming.pop(0)
     def ready(readers, writers, errors, timeout):
+        if readers and not incoming and b"PASSMGR-RX 1 " in state["written"]:
+            incoming.extend(responses.pop(response, []))
         return (readers if pong and incoming else [], writers, [])
     def ioctl(fd, request, flags, *args):
         if request == termios.TIOCMGET:
@@ -122,9 +135,6 @@ def run(paths, pong=True, payload=body):
     def close(fd):
         state["closed"].append(fd)
         state["port_events"].append("close")
-    def drain(fd):
-        state["drained"] = True
-        state["port_events"].append("drain")
     attrs = [0, 0, 0, 0, 0, 0, [0] * 32]
     out, err = io.StringIO(), io.StringIO()
     with contextlib.ExitStack() as stack:
@@ -139,7 +149,6 @@ def run(paths, pong=True, payload=body):
             ("termios.tcgetattr", {"return_value": attrs}),
             ("termios.tcsetattr", {"side_effect": lambda fd, when, value: state["attrs"].append(value[:])}),
             ("termios.tcflush", {}),
-            ("termios.tcdrain", {"side_effect": drain}),
             ("time.sleep", {}),
             ("sys.stdin", {"new": io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")})
         ]:
@@ -158,8 +167,8 @@ for candidate in (valid, second):
     assert code == 0, err
     header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
     assert state["written"] == b"PASSMGR-PING\n" + header + body
-    assert state["closed"] == [42] and state["drained"]
-    assert state["port_events"] == ["drain", "close"]
+    assert state["closed"] == [42]
+    assert state["port_events"] == ["read", "read", "read", "read", "close"]
     assert state["modem"][0] & termios.TIOCM_DTR
     assert not state["modem"][0] & termios.TIOCM_RTS
     a = state["attrs"][0]
@@ -177,9 +186,28 @@ assert code == 1 and state["closed"] == [42] and "CDC PONG timeout" in err
 assert state["written"] == b"PASSMGR-PING\n"
 code, state, out, err = run([valid], payload=b"x" * 32769)
 assert code == 1 and not state["closed"] and "32768" in err
+for response, expected in (("nak", "CDC NAK: RX_BUSY"),
+                           ("mismatch", "transmission outcome unknown; invalid ACK"),
+                           ("timeout", "transmission outcome unknown; check receiver before retrying")):
+    code, state, out, err = run([valid], response=response)
+    assert code == 1 and state["closed"] == [42] and expected in err
+    header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
+    assert state["written"] == b"PASSMGR-PING\n" + header + body
+
+source = __import__("base64").b64decode("__MANUAL__").decode()
+body = b"PASSMGR-USB-ACK-TEST"
+for response, expected in (("ack", "dongle accepted"), ("nak", "CDC NAK: RX_BUSY"),
+                           ("mismatch", "transmission outcome unknown"),
+                           ("timeout", "transmission outcome unknown")):
+    code, state, out, err = run([valid], payload=body, response=response)
+    assert code == (0 if response == "ack" else 1), err
+    assert expected in out + err and state["closed"] == [42]
+    header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
+    assert state["written"] == b"PASSMGR-PING\n" + header + body
 PY
 """.Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
    .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualHelper)))
    .Replace("\r\n", "\n");
         using var process = Process.Start(start)!;
         await process.StandardInput.WriteAsync(script);

@@ -39,7 +39,7 @@ public static class ShellCommandWrapper
                    "function global:" + functionName + "{param($c,$n);$u=[Text.Encoding]::UTF8;" +
                    "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) 2>&1|Out-String -Width 4096)}" +
                    "catch{$o=$_|Out-String -Width 4096};$ErrorActionPreference='Stop';" +
-                   "$b=$u.GetBytes($o+'__PASSMGR_EOT_'+$n+'__'+[char]10);$p=$null;try{" +
+                   "$b=$u.GetBytes($o+'__PASSMGR_EOT_'+$n+'__'+[char]10);$p=$null;$x=$false;try{" +
                    "$r='(?i)VID_303A&PID_(?:1001|82C1)&MI_01(?:&|\\\\|$)';" +
                    "$d=@(Get-PnpDevice -PresentOnly|Where-Object{$_.Class -eq 'Ports' -and $_.InstanceId -match $r}|" +
                    "Where-Object{$i=(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction Stop).Data;" +
@@ -51,14 +51,21 @@ public static class ShellCommandWrapper
                    "$p.DtrEnable=$true;$p.RtsEnable=$false;$p.Open();Start-Sleep -Milliseconds 500;$p.DiscardInBuffer();" +
                    "$h=$u.GetBytes('PASSMGR-PING'+[char]10);$p.Write($h,0,$h.Length);" +
                    "$t=[Diagnostics.Stopwatch]::StartNew();$q=$false;while($t.ElapsedMilliseconds -lt 1800){" +
-                   "try{if($p.ReadLine().TrimEnd([char]13) -ceq 'PASSMGR-PONG 1.3'){$q=$true;break}}" +
+                   "try{if($p.ReadLine().TrimEnd([char]13) -ceq 'PASSMGR-PONG 1.4'){$q=$true;break}}" +
                    "catch [TimeoutException]{}};if(!$q){throw 'CDC PONG timeout'};" +
                    "if($b.Length -gt 32768){throw 'CDC payload too large'};" +
                    "$h=$u.GetBytes('PASSMGR-RX 1 '+$b.Length+[char]10);" +
                    "$f=[byte[]]::new($h.Length+$b.Length);[Array]::Copy($h,0,$f,0,$h.Length);" +
-                   "[Array]::Copy($b,0,$f,$h.Length,$b.Length);$p.Write($f,0,$f.Length);" +
-                   "$p.BaseStream.Flush()" +
-                   "}catch{Write-Host ('PASSMGR: '+$_.Exception.Message)}finally{if($p){$p.Dispose()}}};" +
+                   "[Array]::Copy($b,0,$f,$h.Length,$b.Length);$x=$true;$p.Write($f,0,$f.Length);" +
+                   "$p.BaseStream.Flush();$t=[Diagnostics.Stopwatch]::StartNew();$q=$false;" +
+                   "while($t.ElapsedMilliseconds -lt 5000){try{$l=$p.ReadLine().TrimEnd([char]13)}" +
+                   "catch [TimeoutException]{continue};" +
+                   "if($l -ceq ('PASSMGR-RX-ACK 1 '+$b.Length)){$q=$true;$x=$false;break};" +
+                   "if($l -match '^PASSMGR-RX-NAK 1 ([A-Z_]+)$'){$x=$false;throw ('CDC NAK: '+$Matches[1])};" +
+                   "if($l -cmatch '^PASSMGR-RX-ACK '){throw 'CDC invalid ACK'}};" +
+                   "if(!$q){throw 'CDC ACK timeout'}" +
+                   "}catch{$m=$_.Exception.Message;if($x){$m='CDC transmission outcome unknown; check receiver before retrying: '+$m};" +
+                   "Write-Host ('PASSMGR: '+$m)}finally{if($p){$p.Dispose()}}};" +
                    invocation + "}";
         }
         var bashInvocation = CreateInvocation(functionName, "printf %s " + ready, executionId);
@@ -179,7 +186,7 @@ def run():
                 continue
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
-                if line.rstrip(b"\r") == b"PASSMGR-PONG 1.3":
+                if line.rstrip(b"\r") == b"PASSMGR-PONG 1.4":
                     pong = True
                     break
             if len(pending) > 4096:
@@ -188,8 +195,32 @@ def run():
             raise TimeoutError("CDC PONG timeout: " + device)
         header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
         frame = header + body
-        write_all(fd, frame)
-        tty.tcdrain(fd)
+        try:
+            write_all(fd, frame)
+            deadline = time.monotonic() + 5.0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                    raise TimeoutError("CDC ACK timeout")
+                try:
+                    pending += os.read(fd, 1024)
+                except BlockingIOError:
+                    continue
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    line = line.rstrip(b"\r")
+                    if line == b"PASSMGR-RX-ACK 1 " + str(len(body)).encode("ascii"):
+                        return
+                    if line.startswith(b"PASSMGR-RX-NAK 1 "):
+                        reason = line[len(b"PASSMGR-RX-NAK 1 "):]
+                        if reason and all(c in b"ABCDEFGHIJKLMNOPQRSTUVWXYZ_" for c in reason):
+                            raise ValueError("CDC NAK: " + reason.decode("ascii"))
+                    if line.startswith(b"PASSMGR-RX-ACK "):
+                        raise RuntimeError("CDC transmission outcome unknown; invalid ACK")
+                if len(pending) > 4096:
+                    pending = pending[-4096:]
+        except (OSError, TimeoutError) as error:
+            raise RuntimeError("CDC transmission outcome unknown; check receiver before retrying: " + str(error)) from error
     finally:
         os.close(fd)
 

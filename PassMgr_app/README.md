@@ -241,6 +241,35 @@ zawartość i włączony `{ }`, a następnie ustaw fokus na pulpicie Windows
 i dotknij **Wyślij**. Zweryfikuj wygenerowane polecenia przed wykonaniem;
 nie wklejaj do usług LLM haseł ani innych poufnych danych.
 
+## Ręczny kanał odbiorczy USB CDC 1.4
+
+Połącz autoryzowany dongiel przez BLE i włącz odbiornik w aplikacji. Na
+komputerze podłączonym do dongla uruchom jeden ze statycznych przykładów:
+
+```powershell
+.\scripts\send_usb_rx.ps1
+```
+
+```bash
+bash ./scripts/send_usb_rx.sh
+```
+
+Polecenia uruchamiaj z katalogu `PassMgr_app`. PowerShell korzysta ze
+wspólnego pomocnika wykrywania portu; Bash wymaga Linuksa, `python3`, dostępu do sysfs
+oraz uprawnień do portu CDC. Oba wysyłają wyłącznie statyczny znacznik
+`PASSMGR-USB-ACK-TEST`, wykrywają dokładnie jeden dongiel i wymagają
+odpowiedzi `PASSMGR-PONG 1.4`.
+
+Ramka `PASSMGR-RX 1 <liczba_bajtów>\n` zawiera następnie dokładnie tyle
+bajtów UTF-8. Port pozostaje otwarty z DTR do odebrania odpowiedzi lub
+upływu 5000 ms. **ACK** potwierdza przyjęcie kompletnej wiadomości przez
+dongiel, a nie jej odczyt przez aplikację przez BLE: sprawdź bufor odbiorczy.
+**NAK** oznacza odrzucenie ramki i podaje przyczynę. Brak ACK/NAK lub
+nieprawidłowy ACK oznacza **nieznany wynik**, nie jednoznaczne odrzucenie;
+przed ewentualnym ponowieniem sprawdź bufor. Skrypty nie retransmitują
+automatycznie. Pełne znaczenie kodów oraz ograniczenia opisuje
+[specyfikacja protokołu](../PassMgr_BLE_iface/docs/protocol.md#usb-cdc-reverse-text-channel-extension-14).
+
 ## AI Shell i LM Studio
 
 Wpisz adres dostępny z telefonu, np. `http://192.168.1.100:1234`; aplikacja
@@ -268,6 +297,11 @@ Powłoka Bash jest przeznaczona dla Linuksa i wymaga `python3`, `base64`,
 dostępu do sysfs oraz uprawnień do portu USB CDC dongla. Wynik obejmuje stdout,
 stderr i kod zakończenia polecenia. Błędy portu i transmisji są wyświetlane w
 terminalu, poza wynikiem dla modelu.
+Obie powłoki wymagają USB CDC 1.4 i oczekują ACK/NAK przed zamknięciem
+portu. ACK potwierdza przyjęcie przez dongiel, nie dostarczenie wyniku do
+aplikacji. Brak lub nieprawidłowy ACK oznacza nieznany wynik transmisji;
+sprawdź aplikację i terminal przed ponownym wykonaniem polecenia. Automatyczne
+ponawianie nie jest stosowane.
 
 ## Sejf i bezpieczeństwo
 
