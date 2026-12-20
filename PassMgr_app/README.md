@@ -303,6 +303,13 @@ aplikacji. Brak lub nieprawidłowy ACK oznacza nieznany wynik transmisji;
 sprawdź aplikację i terminal przed ponownym wykonaniem polecenia. Automatyczne
 ponawianie nie jest stosowane.
 
+Wynik polecenia wraz ze znacznikiem EOT może mieć najwyżej 32768 bajtów
+UTF-8. Przy przekroczeniu limitu aplikacja pokazuje rozmiar wyniku i całej
+wiadomości oraz informuje model, że wynik nie został dostarczony w całości.
+Model może zaproponować lub wykonać zmodyfikowane polecenie zwracające mniej
+danych; identyczne polecenie nie jest ponawiane automatycznie. Zmodyfikowane
+polecenie również może wywołać skutki uboczne.
+
 ## Sejf i bezpieczeństwo
 
 Sejf jest lokalnym plikiem KDBX 4 (ChaCha20, AES-KDF, 600 000 rund)

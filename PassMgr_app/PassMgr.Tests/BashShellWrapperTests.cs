@@ -58,6 +58,7 @@ export testdir
 python3() {
     /usr/bin/python3 -c 'import base64,re,sys,zlib; open(sys.argv[2],"wb").write(zlib.decompress(base64.b64decode(re.search(r"b64decode\(\"([^\"]+)\"",sys.argv[1]).group(1))))' "$3" "$testdir/helper.py"
     cat > "$testdir/body"
+    printf '__PASSMGR_EOT_%s__\n' "$4" >> "$testdir/body"
 }
 wrapper=$(printf %s '__WRAPPER__' | base64 --decode)
 invocation=$(printf %s '__INVOCATION__' | base64 --decode)
@@ -111,7 +112,6 @@ def run(paths, pong=True, payload=body, response="ack"):
     state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "port_events": []}
     incoming = [b"boot message\nPASSMGR-PONG 1.", b"4\r\n"]
     responses = {
-        "ack": [b"diagnostic\nPASSMGR-RX-ACK 1 ", str(len(payload)).encode() + b"\r\n"],
         "nak": [b"PASSMGR-RX-NAK 1 RX_BUSY\n"],
         "mismatch": [b"PASSMGR-RX-ACK 1 99999\n"],
         "timeout": []
@@ -125,6 +125,9 @@ def run(paths, pong=True, payload=body, response="ack"):
         return incoming.pop(0)
     def ready(readers, writers, errors, timeout):
         if readers and not incoming and b"PASSMGR-RX 1 " in state["written"]:
+            if response == "ack" and "ack" not in responses:
+                header = bytes(state["written"]).split(b"\n")[1]
+                responses["ack"] = [b"diagnostic\nPASSMGR-RX-ACK 1 ", header.split()[-1] + b"\r\n"]
             incoming.extend(responses.pop(response, []))
         return (readers if pong and incoming else [], writers, [])
     def ioctl(fd, request, flags, *args):
@@ -150,7 +153,9 @@ def run(paths, pong=True, payload=body, response="ack"):
             ("termios.tcsetattr", {"side_effect": lambda fd, when, value: state["attrs"].append(value[:])}),
             ("termios.tcflush", {}),
             ("time.sleep", {}),
-            ("sys.stdin", {"new": io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")})
+            ("sys.stdin", {"new": io.TextIOWrapper(io.BytesIO(
+                payload.removesuffix(b"__PASSMGR_EOT_def456__\n") if "execution_id = sys.argv[1]" in source else payload), encoding="utf-8")}),
+            ("sys.argv", {"new": ["helper.py", "def456"]})
         ]:
             stack.enter_context(patch(target, **options))
         stack.enter_context(contextlib.redirect_stdout(out))
@@ -184,8 +189,16 @@ assert code == 1 and not state["closed"] and "Multiple CDC devices" in err
 code, state, out, err = run([valid], pong=False)
 assert code == 1 and state["closed"] == [42] and "CDC PONG timeout" in err
 assert state["written"] == b"PASSMGR-PING\n"
-code, state, out, err = run([valid], payload=b"x" * 32769)
-assert code == 1 and not state["closed"] and "32768" in err
+marker = b"__PASSMGR_EOT_def456__\n"
+for payload in (b"x" * (32768 - len(marker)), b"x" * (32769 - len(marker)),
+                b"x" * 100000, "ż".encode() * 16372, "ż".encode() * 16373):
+    size = len(payload)
+    code, state, out, err = run([valid], payload=payload)
+    assert code == 0 and not err
+    frame = bytes(state["written"]).split(b"\n", 2)[2]
+    expected = (payload if size + len(marker) <= 32768 else
+                ("__PASSMGR_SIZE_def456__:" + str(size) + ":" + str(size + len(marker))).encode()) + marker
+    assert frame == expected
 for response, expected in (("nak", "CDC NAK: RX_BUSY"),
                            ("mismatch", "transmission outcome unknown; invalid ACK"),
                            ("timeout", "transmission outcome unknown; check receiver before retrying")):

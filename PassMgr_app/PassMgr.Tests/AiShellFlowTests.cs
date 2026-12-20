@@ -142,6 +142,48 @@ public sealed class AiShellFlowTests : IDisposable
     }, CancellationToken.None);
 
     [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(1, true, false)]
+    [InlineData(0, true, true)]
+    [InlineData(1, true, true)]
+    public Task OversizedResultIsReportedAndOnlyModifiedCommandCanRun(int shellIndex, bool modified, bool retryLater) => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio
+            { ExecuteSecondRequest = true, ExecuteThirdRequest = retryLater,
+                SecondCommand = modified ? "Write-Output 'mniej'" : "Write-Output 'test'" };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null)
+            { Unlocked = true, AiShellServerAddress = server.Address, AiShellKindIndex = shellIndex };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        ble.OversizedResult = true;
+        vm.AiShellPrompt = "test";
+        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(modified ? 4 : 2, ble.Transfers.Count);
+        Assert.Equal(modified ? 3 : 2, server.ChatRequests.Count);
+        Assert.True(vm.AiShellEnvironmentReady);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "error" &&
+            item.Text.Contains("40000 bajtów UTF-8", StringComparison.Ordinal) &&
+            item.Text.Contains("40041 bajtów z narzutem", StringComparison.Ordinal) &&
+            item.Text.Contains("32768", StringComparison.Ordinal));
+        if (!modified || retryLater)
+            Assert.Contains(vm.AiShellMessages, item => item.Text.Contains("Nie ponowiono automatycznie", StringComparison.Ordinal));
+        using var request = JsonDocument.Parse(server.ChatRequests[1]);
+        var messages = request.RootElement.GetProperty("messages").EnumerateArray()
+            .Select(message => message.GetProperty("content").GetString()).ToArray();
+        Assert.Contains(messages, message => message!.Contains("Wynik nie został dostarczony w całości", StringComparison.Ordinal));
+        Assert.Contains(messages, message => message!.Contains("32768 bajtów UTF-8", StringComparison.Ordinal) &&
+            message.Contains("narzutem protokołu aplikacji", StringComparison.Ordinal));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task DoesNotSendEnterAfterFailureOrCancellation(bool cancel) => _session.Dispatch(async () =>
@@ -530,6 +572,7 @@ public sealed class AiShellFlowTests : IDisposable
         public bool FailCommit { get; set; }
         public bool SuppressResponse { get; set; }
         public bool WrongReady { get; set; }
+        public bool OversizedResult { get; set; }
         public string? RxErrorOnReply { get; set; }
         public bool Pending { get; private set; }
         public Action? OnFirstSend { get; set; }
@@ -587,7 +630,9 @@ public sealed class AiShellFlowTests : IDisposable
             var result = isInitialization
                 ? (WrongReady ? "WRONG_READY" : "PASSMGR_READY_" + id) +
                   (wrapper.StartsWith("if builtin type ", StringComparison.Ordinal) ? "\n[exit code: 0]\n" : "\r\n")
-                : "wynik testowy\n";
+                : OversizedResult ? "__PASSMGR_SIZE_" + id + "__:40000:" +
+                  (40000 + Encoding.UTF8.GetByteCount(marker + "\n")) : "wynik testowy\n";
+            if (!isInitialization) OversizedResult = false;
             _body = Encoding.UTF8.GetBytes(result + (IncludeEot ? marker + "\n" : ""));
             Pending = true;
             RxEventReceived?.Invoke(new RxEvent("rxReady", 7, _body.Length, FrameCrc(), null));
@@ -620,6 +665,7 @@ public sealed class AiShellFlowTests : IDisposable
         public List<string> ChatRequests { get; } = new();
         public bool BlockSecondResponse { get; set; }
         public bool ExecuteSecondRequest { get; set; }
+        public string SecondCommand { get; set; } = "Write-Output 'test'";
         public bool ExecuteThirdRequest { get; set; }
         public TaskCompletionSource SecondChatReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondResponseGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -669,7 +715,8 @@ public sealed class AiShellFlowTests : IDisposable
                         }
                         var result = ChatRequests.Count == 1 || (ExecuteSecondRequest && ChatRequests.Count == 2) ||
                                      (ExecuteThirdRequest && ChatRequests.Count == 3)
-                            ? """{"message":"Wykonuję","action":"execute","command":"Write-Output 'test'"}"""
+                            ? JsonSerializer.Serialize(new { message = "Wykonuję", action = "execute",
+                                command = ChatRequests.Count == 2 ? SecondCommand : "Write-Output 'test'" })
                             : """{"message":"Gotowe","action":"finish","command":null}""";
                         response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result } } } });
                     }

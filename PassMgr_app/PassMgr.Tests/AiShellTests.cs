@@ -291,6 +291,21 @@ public class AiShellTests
     }
 
     [Fact]
+    public void OversizeControlMessageRequiresMatchingExecutionAndValidByteCounts()
+    {
+        Assert.True(ShellCommandWrapper.TryParseOversizedResult(
+            "__PASSMGR_SIZE_abc123__:40000:40023", "abc123", out var result, out var payload));
+        Assert.Equal(40000, result);
+        Assert.Equal(40023, payload);
+        Assert.False(ShellCommandWrapper.TryParseOversizedResult(
+            "__PASSMGR_SIZE_other__:40000:40023", "abc123", out _, out _));
+        Assert.False(ShellCommandWrapper.TryParseOversizedResult(
+            "__PASSMGR_SIZE_abc123__:40000:40024", "abc123", out _, out _));
+        Assert.False(ShellCommandWrapper.TryParseOversizedResult(
+            "__PASSMGR_SIZE_abc123__:1:24", "abc123", out _, out _));
+    }
+
+    [Fact]
     public async Task PowerShellInitializationHasValidSyntax()
     {
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
@@ -412,6 +427,26 @@ foreach($reply in @('nak','mismatch','timeout')) {
     if(-not [FakePassMgrPort]::Last.Disposed -or -not [FakePassMgrPort]::Last.ReadAfterFrame -or [FakePassMgrPort]::Last.WriteCount -ne 2) { throw 'Nieprawidlowa obsluga odpowiedzi CDC' }
     Remove-Item Function:pm1234abcd
 }
+[FakePassMgrPort]::Reply='ack'
+& ([ScriptBlock]::Create($wrapper))
+foreach($spec in @(@('x',32743),@('x',32744),@('ż',20000))) {
+    $character=$spec[0]; $count=[int]$spec[1]
+    $command="Write-Output ('$character' * $count)"
+    $output=(& ([ScriptBlock]::Create($command)) 2>&1 | Out-String -Width 4096)
+    $eot="__PASSMGR_EOT_def456__`n"
+    $size=[Text.Encoding]::UTF8.GetByteCount($output)
+    $total=$size+[Text.Encoding]::UTF8.GetByteCount($eot)
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    pm1234abcd $encoded 'def456'
+    $bytes=[FakePassMgrPort]::Last.Sent.ToArray()
+    $pingEnd=[Array]::IndexOf($bytes,[byte]10)
+    $headerEnd=[Array]::IndexOf($bytes,[byte]10,$pingEnd+1)
+    $actual=[Text.Encoding]::UTF8.GetString($bytes,$headerEnd+1,$bytes.Length-$headerEnd-1)
+    $expected=if($total -gt 32768) { "__PASSMGR_SIZE_def456__:${size}:${total}$eot" } else { $output+$eot }
+    if($actual -cne $expected) { throw "Nieprawidlowa ramka rozmiaru: $size / $total" }
+    if($character -eq 'x' -and $total -ne (32768 + ($count - 32743))) { throw "Bledna granica testu: $total" }
+}
+Remove-Item Function:pm1234abcd
 $manual=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__MANUAL__'))
 $manual=$manual -replace '(?m)^\. "\$PSScriptRoot[^\r\n]*', ''
 $manual=$manual.Replace('-lt 5000','-lt 20')
@@ -434,13 +469,16 @@ foreach($reply in @('ack','nak','mismatch','timeout')) {
    .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualScript)));
         var start = new ProcessStartInfo("powershell.exe")
         {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+            UseShellExecute = false, RedirectStandardInput = true, StandardInputEncoding = Encoding.UTF8,
+            RedirectStandardOutput = true, RedirectStandardError = true
         };
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-NonInteractive");
-        start.ArgumentList.Add("-EncodedCommand");
-        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("[Console]::InputEncoding=[Text.Encoding]::UTF8; & ([ScriptBlock]::Create([Console]::In.ReadToEnd()))");
         using var process = Process.Start(start)!;
+        await process.StandardInput.WriteAsync(script);
+        process.StandardInput.Close();
         var outputTask = process.StandardOutput.ReadToEndAsync();
         var errorsTask = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();

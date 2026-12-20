@@ -1179,6 +1179,7 @@ public partial class MainViewModel : ViewModelBase
     private async Task RunAiShellLoopAsync(string prompt, CancellationToken cancellationToken)
     {
         var session = _aiShellSession ?? throw new InvalidOperationException("Sesja AI Shell nie jest aktywna.");
+        var oversizedCommands = new HashSet<string>(StringComparer.Ordinal);
         var response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
             AiShellSelectedModel!, AiShellKind, prompt, cancellationToken);
         while (response is not null)
@@ -1202,6 +1203,13 @@ public partial class MainViewModel : ViewModelBase
             }
             if (string.IsNullOrWhiteSpace(response.Command))
                 throw new InvalidOperationException("Nieprawidłowa akcja execute.");
+            if (oversizedCommands.Contains(response.Command.Trim()))
+            {
+                AiShellStatus = "Nie ponowiono automatycznie wykonanego polecenia.";
+                AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
+                session.SetState(AiShellSession.State.Ready, AiShellStatus);
+                return;
+            }
             var executionId = ShellCommandWrapper.CreateExecutionId();
             var functionName = session.FunctionName ?? throw new InvalidOperationException("Środowisko nie jest gotowe.");
             var wrapped = ShellCommandWrapper.CreateInvocation(functionName, response.Command, executionId);
@@ -1221,6 +1229,22 @@ public partial class MainViewModel : ViewModelBase
             ReportAiShellProgress($"Odebrano {_aiReceivedBytes} bajtów.");
             session.SetState(AiShellSession.State.Ready, "Odebrano prawidłowy EOT.");
             ReportAiShellProgress("Odebrano prawidłowy EOT.");
+            if (ShellCommandWrapper.TryParseOversizedResult(terminalResult, executionId, out var resultBytes, out var payloadBytes))
+            {
+                var message = $"Wynik jest zbyt duży: {resultBytes} bajtów UTF-8 " +
+                    $"({payloadBytes} bajtów z narzutem); limit wynosi {ShellCommandWrapper.MaximumPayloadBytes} bajtów. " +
+                    "Wynik nie został dostarczony w całości. Polecenie zostało wykonane i nie będzie automatycznie ponowione.";
+                AiShellMessages.Add(new AiShellMessage("error", message));
+                session.AddTerminalResult(message);
+                ReportAiShellProgress("Przekazywanie błędu rozmiaru wyniku do LLM.");
+                oversizedCommands.Add(response.Command.Trim());
+                response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
+                    AiShellSelectedModel!, AiShellKind,
+                    "Wynik nie został dostarczony w całości. Zdecyduj, co zrobić; możesz zmodyfikować " +
+                    "polecenie, aby zwróciło mniej danych. Nie ponawiaj wykonanego polecenia.",
+                    cancellationToken);
+                continue;
+            }
             AiShellMessages.Add(new AiShellMessage("result", terminalResult));
             session.AddTerminalResult(terminalResult);
             ReportAiShellProgress("Przekazywanie wyniku do LLM.");

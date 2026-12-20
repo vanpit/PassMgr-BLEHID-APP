@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -15,7 +16,21 @@ public enum AiShellKind
 
 public static class ShellCommandWrapper
 {
+    public const int MaximumPayloadBytes = 32768;
     private static readonly string CompressedBashCdcHelper = CompressBashCdcHelper();
+
+    public static bool TryParseOversizedResult(string result, string executionId, out long resultBytes, out long payloadBytes)
+    {
+        resultBytes = payloadBytes = 0;
+        var prefix = "__PASSMGR_SIZE_" + executionId + "__:";
+        if (!result.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var parts = result[prefix.Length..].Split(':');
+        return parts.Length == 2 &&
+               long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out resultBytes) &&
+               long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out payloadBytes) &&
+               resultBytes >= 0 && payloadBytes > MaximumPayloadBytes &&
+               payloadBytes - resultBytes == Encoding.UTF8.GetByteCount("__PASSMGR_EOT_" + executionId + "__\n");
+    }
 
     public static string CreateFunctionName() => "pm" + CreateExecutionId()[..8];
 
@@ -39,7 +54,9 @@ public static class ShellCommandWrapper
                    "function global:" + functionName + "{param($c,$n);$u=[Text.Encoding]::UTF8;" +
                    "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) 2>&1|Out-String -Width 4096)}" +
                    "catch{$o=$_|Out-String -Width 4096};$ErrorActionPreference='Stop';" +
-                   "$b=$u.GetBytes($o+'__PASSMGR_EOT_'+$n+'__'+[char]10);$p=$null;$x=$false;try{" +
+                   "$e='__PASSMGR_EOT_'+$n+'__'+[char]10;$z=$u.GetByteCount($o);$k=$z+$u.GetByteCount($e);" +
+                   "if($k -gt 32768){$o='__PASSMGR_SIZE_'+$n+'__:'+$z+':'+$k};" +
+                   "$b=$u.GetBytes($o+$e);$p=$null;$x=$false;try{" +
                    "$r='(?i)VID_303A&PID_(?:1001|82C1)&MI_01(?:&|\\\\|$)';" +
                    "$d=@(Get-PnpDevice -PresentOnly|Where-Object{$_.Class -eq 'Ports' -and $_.InstanceId -match $r}|" +
                    "Where-Object{$i=(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction Stop).Data;" +
@@ -53,7 +70,6 @@ public static class ShellCommandWrapper
                    "$t=[Diagnostics.Stopwatch]::StartNew();$q=$false;while($t.ElapsedMilliseconds -lt 1800){" +
                    "try{if($p.ReadLine().TrimEnd([char]13) -ceq 'PASSMGR-PONG 1.4'){$q=$true;break}}" +
                    "catch [TimeoutException]{}};if(!$q){throw 'CDC PONG timeout'};" +
-                   "if($b.Length -gt 32768){throw 'CDC payload too large'};" +
                    "$h=$u.GetBytes('PASSMGR-RX 1 '+$b.Length+[char]10);" +
                    "$f=[byte[]]::new($h.Length+$b.Length);[Array]::Copy($h,0,$f,0,$h.Length);" +
                    "[Array]::Copy($b,0,$f,$h.Length,$b.Length);$x=$true;$p.Write($f,0,$f.Length);" +
@@ -73,9 +89,9 @@ public static class ShellCommandWrapper
                functionName + "(){ local _pm_c _pm_e;command -v python3 >/dev/null||{ echo 'PASSMGR: python3 missing' >&2;return 1;};" +
                "_pm_c=$(printf %s \"$1\"|base64 -d)||return 1;" +
                "{ if (eval \"$_pm_c\");then _pm_e=0;else _pm_e=$?;fi;" +
-               "printf '\\n[exit code: %s]\\n__PASSMGR_EOT_%s__\\n' \"$_pm_e\" \"$2\";}" +
+               "printf '\\n[exit code: %s]\\n' \"$_pm_e\";}" +
                " 2>&1|python3 -B -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\"" +
-               CompressedBashCdcHelper + "\")))';};" + bashInvocation + ";fi";
+               CompressedBashCdcHelper + "\")))' \"$2\";};" + bashInvocation + ";fi";
     }
 
     private static void ValidateId(string id)
@@ -144,11 +160,21 @@ def write_all(fd, data):
         data = data[written:]
 
 def run():
-    body = sys.stdin.buffer.read(32769)
-    if len(body) > 32768:
-        while sys.stdin.buffer.read(65536):
-            pass
-        raise ValueError("CDC payload exceeds 32768 bytes")
+    execution_id = sys.argv[1]
+    eot = ("__PASSMGR_EOT_" + execution_id + "__\n").encode("ascii")
+    body = bytearray()
+    result_bytes = 0
+    while True:
+        chunk = sys.stdin.buffer.read(65536)
+        if not chunk:
+            break
+        result_bytes += len(chunk)
+        if result_bytes + len(eot) <= 32768:
+            body.extend(chunk)
+    payload_bytes = result_bytes + len(eot)
+    if payload_bytes > 32768:
+        body = ("__PASSMGR_SIZE_" + execution_id + "__:" + str(result_bytes) + ":" + str(payload_bytes)).encode("ascii")
+    body = bytes(body) + eot
     devices = ["/dev/" + os.path.basename(p) for p in sorted(glob.glob("/sys/class/tty/*")) if identify(p)]
     if not devices:
         raise RuntimeError("CDC not found")
