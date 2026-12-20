@@ -96,6 +96,15 @@
     <Style Selector="Ellipse.ai-connection.error">
       <Setter Property="Fill" Value="{DynamicResource ErrorBrush}" />
     </Style>
+    <Style Selector="Border.ai-message">
+      <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
+    </Style>
+    <Style Selector="Border.ai-message.model">
+      <Setter Property="Background" Value="#263B55" />
+    </Style>
+    <Style Selector="Border.ai-message.result">
+      <Setter Property="Background" Value="#273D37" />
+    </Style>
     <Style Selector="TextBlock.ai-label">
       <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
     </Style>
@@ -1783,7 +1792,9 @@
               <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:AiShellMessage">
-                  <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="10">
+                  <Border Classes="ai-message" CornerRadius="10" Padding="10"
+                          Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
+                          Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}">
                     <StackPanel Spacing="3">
                       <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
