@@ -593,15 +593,17 @@ Other transfer errors include `transfer_in_progress`, `transfer_not_found`,
 and `invalid_length`. No HID action is generated until the entire request has
 passed the same validation as an unfragmented `type`.
 
-### USB CDC reverse text channel (extension 1.3)
+### USB CDC reverse text channel (extension 1.4)
 
 The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware 1.4
 advertises `protocolExtensionVersion:"1.4"`; at ATT MTU 500 or greater `info`
 also includes `supportsUsbRx:true`. `rxCapabilities` always returns the support
-flag, detailed limits, and operation list. All seven
-operations below are additive. Older applications can continue using their
-existing requests unchanged and may ignore the added fields. The channel is
-disabled by default and is independent of USB HID typing and the fragmented
+flag, detailed limits, and operation list. The BLE RX operations and their
+request formats are unchanged. The USB CDC RX wire protocol, however, advances
+from 1.3 to 1.4: its frame header and payload stay the same, but ACK/NAK is now
+mandatory. A 1.3 CDC sender that expects `PASSMGR-PONG 1.3` or does not wait
+for ACK/NAK is not compatible; there is no legacy mode or fallback. The channel
+is disabled by default and is independent of USB HID typing and the fragmented
 `type` upload.
 
 The existing USB CDC `Serial` port at 115200 baud requires the host to assert
@@ -619,6 +621,8 @@ byte count from 0 through 32768. The body immediately follows and is not
 modified, interpreted as a firmware command, logged, saved to flash/NVS, or
 shown on the LCD. It can contain Unicode, CR/LF, tabs, and arbitrary bytes
 including NUL. The count is the UTF-8 byte length, not the character count.
+The `1` in the frame header identifies the unchanged framing syntax; the CDC
+channel protocol version is 1.4.
 The header and body may arrive in arbitrarily split USB CDC reads. An
 incomplete header or body expires after 5000 ms without another byte processed
 by the parser, not 5000 ms after the frame starts. Senders must keep gaps
@@ -637,11 +641,67 @@ discarded. If a valid frame began while disabled, the firmware retains only
 its expected/remaining byte counters and discards the rest of that frame even
 if it arrives after `rxEnable`; no payload buffer or BLE event is created.
 
+After a complete, valid frame is accepted into the pending BLE receive slot,
+the firmware sends exactly one CDC line:
+
+```text
+PASSMGR-RX-ACK 1 <totalBytes>\n
+```
+
+ACK means the dongle owns the complete message in its existing pending
+receive buffer and makes it available through `rxStatus`/`rxRead`. It does
+not mean that the Android application has read, validated, or committed the
+message. USB DTR-low or unmount after ACK does not clear this pending message.
+The sender must keep the COM port open and DTR asserted until it reads the
+matching ACK or NAK. `Flush` only flushes the host-side stream; it is not an
+acceptance confirmation.
+
+Rejected frames receive a line of the form
+`PASSMGR-RX-NAK 1 <reason>\n`. The reason is one of:
+
+| Reason | Meaning |
+| --- | --- |
+| `INVALID_HEADER` | Header syntax or maximum header size is invalid. |
+| `INVALID_LENGTH` | Length is missing, non-decimal, or overflows the parser's integer range. |
+| `TOO_LARGE` | Declared payload exceeds 32768 bytes. |
+| `TIMEOUT` | An incomplete header or payload was idle for 5000 ms. |
+| `OVERFLOW` | The USB CDC receive queue overflowed. |
+| `RX_UNAVAILABLE` | The receiver is disabled or still draining bytes from before enable. |
+| `RX_BUSY` | The single pending-message slot is occupied. |
+| `NO_MEMORY` | The firmware could not allocate the payload buffer. |
+
+NAK contains only the reason code, never payload bytes. For a known-length
+rejected frame, the firmware continues discarding its declared body to keep
+payload bytes isolated from service commands. A DTR-low or USB unmount may
+make a response impossible; in that case the parser is safely reset and no
+NAK is promised. A missing ACK/NAK means the transmission outcome is unknown,
+not that the dongle definitely rejected the frame. Do not automatically
+retransmit: the pending message may already have been accepted.
+
+Allow up to 5000 ms for ACK/NAK after the complete frame has been written.
+This is the recommended host-side response timeout and matches the parser's
+inactivity timeout. If no response arrives, inspect `rxStatus` and the manual
+receive buffer before deciding whether to send another message.
+
 Outside a framed body, the standalone ASCII line `PASSMGR-PING\n` receives
-`PASSMGR-PONG 1.3\n` on CDC. This identity probe is independent of `rxEnable`,
+`PASSMGR-PONG 1.4\n` on CDC. This identity probe is independent of `rxEnable`,
 does not change receiver state, and is never forwarded over BLE. The same bytes
 inside a declared frame body are ordinary content, not a probe. Existing
-diagnostic serial logs remain enabled.
+diagnostic serial logs remain enabled. All firmware-originated CDC lines use
+one main-loop transmitter with six protocol slots, two diagnostic slots and
+one active line (256 bytes per slot). Protocol lines have priority between
+complete lines; log fragments never interleave with ACK, NAK or PONG.
+Callbacks enqueue copies instead of writing to CDC. A full protocol queue or
+disconnected CDC can prevent a response even after frame acceptance: the
+pending BLE message is retained, the failure is counted, and the sender must
+treat the missing ACK as an unknown outcome. There is no automatic retransmission.
+
+The transmitter retains offsets after short FIFO writes and attempts at most
+64 bytes per loop without waiting for TX capacity. Its 5000 ms enqueue deadline
+is separate from the unchanged parser inactivity timeout. If a partially
+written line expires, further TX is blocked until a session-end event, rather
+than appending another response to a truncated line. No-progress FIFO flush
+is a deferred operation, not an acceptance or delivery failure by itself.
 
 The standalone local CDC line `PASSMGR-BOOTLOADER\n` requests the ROM
 bootloader independently of BLE connection or authentication. The entire
@@ -668,9 +728,16 @@ end. This local USB command does **not** authenticate the computer.
 
 The firmware uses DTR deassertion and USB unmount events to discard queued
 input and incomplete parser state, while retaining a completed pending message.
+The same events invalidate queued CDC responses and request TX FIFO clearing
+in the main loop; callbacks do not perform USB writes or FIFO clearing.
+This cannot cancel a packet already submitted to an endpoint. Generation
+tags identify observed events, not byte-accurate physical sessions, and do not
+strengthen the library's ordering guarantees.
 An interrupted active frame reports `interrupted` when BLE notifications are
-available. A CDC receive-queue overflow reports `overflow`, wipes any active
-or pending message, and discards input until 5000 ms of inactivity. Event
+available; because the serial session may already be gone, no CDC NAK is
+guaranteed for this case. A CDC receive-queue overflow reports `overflow`,
+wipes any active or pending message, and discards input until 5000 ms of
+inactivity. Event
 delivery is asynchronous: a delayed event can occur after queued bytes have
 already been processed, and a rapid close/reopen can discard newly queued
 bytes. Hosts should wait for the existing 500 ms stabilization period.
@@ -799,18 +866,19 @@ after the dongle is reprogrammed.
 The helper opens the port with `System.IO.Ports.SerialPort` at 115200 baud,
 `DtrEnable = $true` and `RtsEnable = $false`, then waits about 500 ms. It sends
 `PASSMGR-PING` terminated by LF and waits up to 1800 ms for the exact line
-`PASSMGR-PONG 1.3`. Other boot or diagnostic lines on the same port are ignored.
+`PASSMGR-PONG 1.4`. Other boot or diagnostic lines on the same port are ignored.
 No matching dongle, a busy/inaccessible port, a missing PONG/timeout, and
 multiple matching dongles are reported as errors. It deliberately refuses to
 choose arbitrarily when more than one matching device is present. The port is
 disposed in `finally`, including when probing or sending fails.
 
-Run the helper from the firmware directory. The default sample is multi-line
-UTF-8; a custom multi-line message can be sent like this:
+Run the helper from the firmware directory while the manual receive channel is
+enabled in the PassMgr application. For this hardware smoke test, use only the
+harmless static marker `PASSMGR-USB-ACK-TEST`; do not pass a custom `-Text`
+value:
 
 ```powershell
 .\scripts\send_usb_rx.ps1
-.\scripts\send_usb_rx.ps1 -Text "Pierwsza linia.`r`nDruga linia: zażółć gęślą jaźń."
 ```
 
 The helper frames the message as the ASCII header
@@ -818,7 +886,12 @@ The helper frames the message as the ASCII header
 `totalBytes` bytes of UTF-8 body. `totalBytes` is the encoded byte length, not
 the number of characters (for example, Polish letters use multiple UTF-8
 bytes). The helper sends the combined frame as bytes and supports up to 32768
-body bytes. It uses Windows PnP and .NET serial APIs and does not require
+body bytes. It keeps the port open until it receives a matching ACK, reports a
+NAK reason without exposing payload, and waits up to 5000 ms. On timeout it
+reports an unknown outcome and does not retransmit. Confirm that the static
+marker appears in the application's manual receive buffer; the ACK alone does
+not confirm Android delivery. This is a hardware smoke test using only static
+test data. The helper uses Windows PnP and .NET serial APIs and does not require
 administrator privileges or extra installation.
 
 ### `cancel`

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Threading;
+using System.Globalization;
 using Avalonia.Threading;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -90,6 +91,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly HashSet<uint> _aiCommittedTransferIds = new();
     private int _aiReceivedBytes;
     private int _aiCurrentFrameBytes;
+    private int _aiLastReportedFrameBytes = -1;
     private TimeSpan _aiShellResultTimeout = TimeSpan.FromSeconds(60);
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
@@ -508,6 +510,9 @@ public partial class MainViewModel : ViewModelBase
             Connected = connected;
             if (!connected)
             {
+                if (AiShellOpen)
+                    ReportAiShellDiagnostic("ble-connection-loss",
+                        $"BLE disconnected while receive owner was {GetAiShellReceiveOwner()}.");
                 EndReceiveSession(false);
                 if (AiShellOpen)
                 {
@@ -534,7 +539,16 @@ public partial class MainViewModel : ViewModelBase
         {
             if (DeviceScanRunning) SetResult(message, OperationMessageKind.Information);
         });
-        _ble.RxEventReceived += receiveEvent => Dispatcher.UIThread.Post(() => HandleReceiveEvent(receiveEvent));
+        _ble.RxEventReceived += receiveEvent => Dispatcher.UIThread.Post(() =>
+        {
+            if (AiShellOpen)
+                ReportAiShellDiagnostic("ble-rx-event",
+                    $"{receiveEvent.Type}, code={receiveEvent.Code ?? "none"}, " +
+                    $"transferId={receiveEvent.TransferId?.ToString() ?? "none"}, " +
+                    $"totalBytes={receiveEvent.TotalBytes?.ToString() ?? "none"}, " +
+                    $"owner={GetAiShellReceiveOwner()}.");
+            HandleReceiveEvent(receiveEvent);
+        });
         AutomaticSelection = _ble.AutomaticSelection;
         RefreshDeviceManager();
         UpdateDeviceSummary();
@@ -863,6 +877,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (AiShellOpen || _ble is null || !Unlocked || !Connected || !SupportsUsbRx)
             return;
+        var manualReceiveWasActive = ReceiveActive;
         if (!await _sendReceiveGate.WaitAsync(0))
             return;
         if (ReceiveActive)
@@ -887,6 +902,9 @@ public partial class MainViewModel : ViewModelBase
         AiShellConfigurationExpanded = true;
         AiShellStatus = "Nowa sesja AI Shell. Połącz z LM Studio.";
         AiShellMessages.Clear();
+        ReportAiShellDiagnostic("rx-owner",
+            $"AI Shell opened; manual receiver was active={manualReceiveWasActive}; " +
+            $"owner={GetAiShellReceiveOwner()}.");
         AiShellModels.Clear();
         AiShellSelectedModel = null;
         AiShellApiKey = "";
@@ -939,6 +957,8 @@ public partial class MainViewModel : ViewModelBase
             await _ble.EnableUsbRxAsync(CancellationToken.None);
             AiShellDongleConnected = true;
             AiShellConnected = true;
+            ReportAiShellDiagnostic("rx-owner",
+                $"USB RX enabled after LM Studio connected; owner={GetAiShellReceiveOwner()}.");
             if (!string.IsNullOrWhiteSpace(AiShellSelectedModel))
                 AiShellConfigurationExpanded = false;
             AiShellStatus = "Połączono z LM Studio i kanałem zwrotnym dongla.";
@@ -962,6 +982,8 @@ public partial class MainViewModel : ViewModelBase
     public async Task CloseAiShellAsync()
     {
         if (!AiShellOpen) return;
+        ReportAiShellDiagnostic("cancellation",
+            $"AI Shell closing; receive owner={GetAiShellReceiveOwner()}.");
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
         _aiShellCts?.Cancel();
@@ -1003,6 +1025,8 @@ public partial class MainViewModel : ViewModelBase
     public void StopAiShell()
     {
         if (!AiShellOpen) return;
+        ReportAiShellDiagnostic("cancellation",
+            $"Stop requested; receive owner={GetAiShellReceiveOwner()}.");
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
         AiShellBusy = false;
@@ -1044,6 +1068,8 @@ public partial class MainViewModel : ViewModelBase
         _aiShellCts = new CancellationTokenSource();
         var token = _aiShellCts.Token;
         SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Initializing);
+        ReportAiShellDiagnostic("initialization",
+            $"Starting one-time environment initialization; receiver owner={GetAiShellReceiveOwner()}.");
         try
         {
             ReportAiShellProgress("Inicjalizacja środowiska…");
@@ -1061,6 +1087,9 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
+            ReportAiShellDiagnostic("cancellation",
+                $"Initialization canceled; tokenRequested={token.IsCancellationRequested}; " +
+                $"owner={GetAiShellReceiveOwner()}.");
             if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
             {
                 SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
@@ -1069,6 +1098,9 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            ReportAiShellDiagnostic(!_ble.IsConnected ? "ble-connection-loss" : "initialization-failure",
+                $"{ex.GetType().Name}: {ex.Message}; tokenRequested={token.IsCancellationRequested}; " +
+                $"owner={GetAiShellReceiveOwner()}.");
             if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
             {
                 SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Error);
@@ -1209,6 +1241,13 @@ public partial class MainViewModel : ViewModelBase
             !string.Equals(target, session.EnvironmentDeviceId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Zmieniono dongiel. Zainicjalizuj środowisko ponownie.");
         var receiveStatus = await _ble.ReadUsbRxStatusAsync(cancellationToken);
+        ReportAiShellDiagnostic("rx-preflight",
+            $"enabled={receiveStatus.Enabled}, receiving={receiveStatus.Receiving}, " +
+            $"pending={receiveStatus.Pending}, bleReady={_ble.IsReady}, " +
+            $"owner={GetAiShellReceiveOwner()}.");
+        if (!receiveStatus.Enabled)
+            ReportAiShellDiagnostic("rx-disabled",
+                "USB RX was already disabled before HID script execution.");
         if (!receiveStatus.Enabled || !_ble.IsReady || !AiShellDongleConnected ||
             !string.Equals(target, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Kanał zwrotny dongla nie jest aktywny.");
@@ -1220,10 +1259,13 @@ public partial class MainViewModel : ViewModelBase
         var completion = _aiEotCompletion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _aiReceivedBytes = 0;
         _aiCurrentFrameBytes = 0;
+        _aiLastReportedFrameBytes = -1;
         _aiCommittedTransferIds.Clear();
         try
         {
             var interval = (int)TextDelay;
+            ReportAiShellDiagnostic("hid-execution",
+                $"Sending script ({Encoding.UTF8.GetByteCount(script)} UTF-8 bytes) to terminal.");
             session.SetState(AiShellSession.State.SendingCommand, "Wysyłanie polecenia przez HID.");
             ReportAiShellProgress("Wysyłanie polecenia przez HID.");
             await _ble.SendTextAsync(TextShortcutParser.Parse(script, false, cancellationToken),
@@ -1235,6 +1277,8 @@ public partial class MainViewModel : ViewModelBase
             ReportAiShellProgress("Polecenie wysłane.");
             await _ble.SendTextAsync(TextShortcutParser.Parse("\n", false, cancellationToken),
                 interval, target, new Progress<int>(_ => { }), cancellationToken);
+            ReportAiShellDiagnostic("hid-execution",
+                "Enter sent; waiting for the terminal's USB CDC response.");
             ReportAiShellProgress("Enter wysłany.");
             session.SetState(AiShellSession.State.WaitingForEot, "Oczekiwanie na dane zwrotne.");
             ReportAiShellProgress("Oczekiwanie na dane zwrotne. Odebrano 0 bajtów.");
@@ -1253,7 +1297,22 @@ public partial class MainViewModel : ViewModelBase
     private void ReportAiShellProgress(string message)
     {
         AiShellStatus = message;
-        AiShellMessages.Add(new AiShellMessage("technical", message));
+        ReportAiShellDiagnostic("progress", message);
+    }
+
+    private void ReportAiShellDiagnostic(string category, string message)
+    {
+        var timestamp = DateTimeOffset.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+        AiShellMessages.Add(new AiShellMessage("technical", $"[{timestamp}] [{category}] {message}"));
+    }
+
+    private string GetAiShellReceiveOwner()
+    {
+        if (!AiShellOpen)
+            return ReceiveActive ? "manual drawer" : "none";
+        return _aiEotCompletion is { Task.IsCompleted: false }
+            ? "AI Shell waiting"
+            : "AI Shell idle";
     }
 
     private async Task<string> WaitForAiShellResultAsync(TaskCompletionSource<string> completion,
@@ -1267,7 +1326,11 @@ public partial class MainViewModel : ViewModelBase
             {
                 var status = await _ble!.ReadUsbRxStatusAsync(timeout.Token);
                 if (!status.Enabled)
+                {
+                    ReportAiShellDiagnostic("rx-disabled",
+                        $"Dongle reported enabled=false while waiting; owner={GetAiShellReceiveOwner()}.");
                     throw new InvalidOperationException("Kanał zwrotny dongla został wyłączony.");
+                }
                 if (status.Pending && status.TransferId is uint id &&
                     status.TotalBytes is int total && status.Crc32 is uint crc &&
                     !_aiCommittedTransferIds.Contains(id))
@@ -1278,6 +1341,13 @@ public partial class MainViewModel : ViewModelBase
                 else if (status.Receiving)
                 {
                     _aiCurrentFrameBytes = status.ReceivedBytes ?? 0;
+                    if (_aiCurrentFrameBytes != _aiLastReportedFrameBytes)
+                    {
+                        _aiLastReportedFrameBytes = _aiCurrentFrameBytes;
+                        ReportAiShellDiagnostic("ble-rx-progress",
+                            $"rxStatus reports {_aiCurrentFrameBytes}/{status.TotalBytes?.ToString() ?? "unknown"} " +
+                            $"frame bytes; committedToAiShell={_aiReceivedBytes}.");
+                    }
                 }
                 if (!completion.Task.IsCompleted)
                     AiShellStatus = $"Oczekiwanie na dane zwrotne. Odebrano {_aiReceivedBytes + _aiCurrentFrameBytes} bajtów.";
@@ -1290,6 +1360,9 @@ public partial class MainViewModel : ViewModelBase
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         {
             var received = _aiReceivedBytes + _aiCurrentFrameBytes;
+            ReportAiShellDiagnostic("receive-timeout",
+                $"No complete EOT before timeout; observed={received} bytes, " +
+                $"committedToAiShell={_aiReceivedBytes}, frameProgress={_aiCurrentFrameBytes}.");
             throw new TimeoutException(received == 0
                 ? "Przekroczono czas oczekiwania: nie odebrano żadnych danych z kanału zwrotnego."
                 : $"Przekroczono czas oczekiwania: odebrano {received} bajtów bez prawidłowego EOT.");
@@ -1310,8 +1383,22 @@ public partial class MainViewModel : ViewModelBase
         var completion = _aiEotCompletion;
         var parser = _aiEotParser;
         if (_ble is null || parser is null || completion is null || completion.Task.IsCompleted ||
-            _aiCommittedTransferIds.Contains(transferId) || !await _aiShellGate.WaitAsync(0)) return;
+            _aiCommittedTransferIds.Contains(transferId))
+        {
+            if (AiShellOpen)
+                ReportAiShellDiagnostic("rx-owner-mismatch",
+                    $"rxReady transfer={transferId} ignored; no active EOT receiver; " +
+                    $"owner={GetAiShellReceiveOwner()}.");
+            return;
+        }
+        if (!await _aiShellGate.WaitAsync(0))
+        {
+            ReportAiShellDiagnostic("rx-owner-mismatch",
+                $"rxReady transfer={transferId} not read because another frame read owns the receiver.");
+            return;
+        }
         var cancellationToken = _aiShellCts?.Token ?? CancellationToken.None;
+        var bytesRead = 0;
         try
         {
             if (totalBytes < 0 || totalBytes > 32768)
@@ -1327,12 +1414,15 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidOperationException("Nieprawidłowa kolejność fragmentów EOT.");
                 Array.Copy(chunk.Data, 0, bytes, offset, chunk.Data.Length);
                 offset = chunk.NextOffset;
+                bytesRead = offset;
                 if (chunk.Eof) break;
                 if (chunk.Data.Length == 0)
                     throw new InvalidOperationException("Kanał zwrotny zwrócił pusty fragment.");
             }
             if (offset != totalBytes || ReceiveBuffer.Crc32(bytes) != crc32)
                 throw new InvalidOperationException("Niepoprawna długość lub CRC32 wyniku terminala.");
+            ReportAiShellDiagnostic("ble-data-read",
+                $"Read {offset}/{totalBytes} bytes from BLE and verified CRC; not yet committed to AI Shell.");
             await _ble.CommitUsbRxAsync(transferId, totalBytes, crc32, cancellationToken);
             if (!ReferenceEquals(_aiEotCompletion, completion) || completion.Task.IsCompleted) return;
             _aiCommittedTransferIds.Add(transferId);
@@ -1340,14 +1430,28 @@ public partial class MainViewModel : ViewModelBase
             _aiCurrentFrameBytes = 0;
             var text = Encoding.UTF8.GetString(bytes);
             if (parser.TryAppend(text, ReceiveBuffer.MaximumBufferBytes, out var result))
+            {
+                ReportAiShellDiagnostic("ai-shell-buffer",
+                    $"Committed {totalBytes} bytes and completed EOT; total committed={_aiReceivedBytes}.");
                 completion.TrySetResult(result);
+            }
+            else
+            {
+                ReportAiShellDiagnostic("ai-shell-buffer",
+                    $"Committed {totalBytes} bytes; EOT marker not present yet; total committed={_aiReceivedBytes}.");
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            ReportAiShellDiagnostic("cancellation",
+                $"BLE frame read canceled; transfer={transferId}, bytesRead={bytesRead}/{totalBytes}.");
             completion.TrySetCanceled(cancellationToken);
         }
         catch (Exception ex)
         {
+            ReportAiShellDiagnostic("ble-data-delivery-failure",
+                $"Transfer={transferId}, BLE bytesRead={bytesRead}/{totalBytes}, " +
+                $"committedToAiShell={_aiReceivedBytes}, exception={ex.GetType().Name}: {ex.Message}.");
             completion.TrySetException(ex);
         }
         finally { _aiShellGate.Release(); }
@@ -1458,7 +1562,13 @@ public partial class MainViewModel : ViewModelBase
     {
         if (AiShellOpen)
         {
-            if (_aiEotCompletion is null || _aiEotCompletion.Task.IsCompleted) return;
+            if (_aiEotCompletion is null || _aiEotCompletion.Task.IsCompleted)
+            {
+                ReportAiShellDiagnostic("rx-owner-mismatch",
+                    $"Discarded {receiveEvent.Type} event because AI Shell is not awaiting EOT; " +
+                    $"owner={GetAiShellReceiveOwner()}.");
+                return;
+            }
             if (receiveEvent.Type == "rxReceiving")
             {
                 AiShellStatus = $"Oczekiwanie na dane zwrotne. Odebrano {_aiReceivedBytes} bajtów.";
@@ -1466,6 +1576,13 @@ public partial class MainViewModel : ViewModelBase
             }
             if (receiveEvent.Type == "rxError")
             {
+                var category = receiveEvent.Code == "interrupted"
+                    ? "firmware-interruption"
+                    : "firmware-rx-error";
+                ReportAiShellDiagnostic(category,
+                    $"Dongle rxError code={receiveEvent.Code ?? "unknown"}; " +
+                    $"committedToAiShell={_aiReceivedBytes}, frameProgress={_aiCurrentFrameBytes}, " +
+                    $"owner={GetAiShellReceiveOwner()}.");
                 AiShellStatus = "Błąd kanału zwrotnego: " + (receiveEvent.Code ?? "nieznany");
                 _aiEotCompletion?.TrySetException(new InvalidOperationException(AiShellStatus));
                 return;
@@ -1477,7 +1594,13 @@ public partial class MainViewModel : ViewModelBase
                 _ = ReadAiShellReadyMessageAsync(aiTransferId, aiTotalBytes, aiCrc32);
             return;
         }
-        if (!ReceiveActive) return;
+        if (!ReceiveActive)
+        {
+            if (receiveEvent.Type is "rxReady" or "rxError")
+                ReportAiShellDiagnostic("rx-owner-mismatch",
+                    $"Discarded {receiveEvent.Type} event; AI Shell closed and manual receiver inactive.");
+            return;
+        }
         if (receiveEvent.Type == "rxReceiving")
         {
             ReceiveReceiving = true;

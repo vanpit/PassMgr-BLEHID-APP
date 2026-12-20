@@ -104,7 +104,7 @@ wrong_vendor = device("ttyACM3", "1234", "1001", "01")
 wrong_product = device("ttyACM4", "303a", "9999", "01")
 
 def run(paths, pong=True, payload=body):
-    state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "drained": False}
+    state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "drained": False, "port_events": []}
     incoming = [b"boot message\nPASSMGR-PONG 1.", b"3\r\n"]
     def write(fd, data):
         part = bytes(data[:7])
@@ -119,13 +119,19 @@ def run(paths, pong=True, payload=body):
             flags[0] = termios.TIOCM_RTS
         elif request == termios.TIOCMSET:
             state["modem"].append(flags[0])
+    def close(fd):
+        state["closed"].append(fd)
+        state["port_events"].append("close")
+    def drain(fd):
+        state["drained"] = True
+        state["port_events"].append("drain")
     attrs = [0, 0, 0, 0, 0, 0, [0] * 32]
     out, err = io.StringIO(), io.StringIO()
     with contextlib.ExitStack() as stack:
         for target, options in [
             ("glob.glob", {"return_value": paths}),
             ("os.open", {"return_value": 42}),
-            ("os.close", {"side_effect": state["closed"].append}),
+            ("os.close", {"side_effect": close}),
             ("os.write", {"side_effect": write}),
             ("os.read", {"side_effect": read}),
             ("select.select", {"side_effect": ready}),
@@ -133,7 +139,7 @@ def run(paths, pong=True, payload=body):
             ("termios.tcgetattr", {"return_value": attrs}),
             ("termios.tcsetattr", {"side_effect": lambda fd, when, value: state["attrs"].append(value[:])}),
             ("termios.tcflush", {}),
-            ("termios.tcdrain", {"side_effect": lambda fd: state.update(drained=True)}),
+            ("termios.tcdrain", {"side_effect": drain}),
             ("time.sleep", {}),
             ("sys.stdin", {"new": io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")})
         ]:
@@ -153,6 +159,7 @@ for candidate in (valid, second):
     header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
     assert state["written"] == b"PASSMGR-PING\n" + header + body
     assert state["closed"] == [42] and state["drained"]
+    assert state["port_events"] == ["drain", "close"]
     assert state["modem"][0] & termios.TIOCM_DTR
     assert not state["modem"][0] & termios.TIOCM_RTS
     a = state["attrs"][0]

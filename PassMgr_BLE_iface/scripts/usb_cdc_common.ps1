@@ -10,7 +10,7 @@ function Get-PassMgrPortDevices {
             -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction Stop).Data
         if (@($hardwareIds | Where-Object { $_ -match $pattern }).Count -eq 0) { continue }
         if ($device.FriendlyName -notmatch '\((COM\d+)\)\s*$') {
-            throw "Nie można odczytać numeru portu urządzenia '$($device.FriendlyName)'."
+            throw "Cannot read the COM port number for '$($device.FriendlyName)'."
         }
         $portName = $Matches[1]
         $parent = (Get-PnpDeviceProperty -InstanceId $device.InstanceId `
@@ -28,11 +28,11 @@ function Get-PassMgrPortDevices {
 function Open-PassMgrCdc {
     $candidates = @(Get-PassMgrPortDevices -Interface '01')
     if ($candidates.Count -eq 0) {
-        throw 'Nie znaleziono interfejsu USB CDC PassMgr (VID 303A, PID 1001/82C1, MI_01).'
+        throw 'PassMgr USB CDC interface not found (VID 303A, PID 1001/82C1, MI_01).'
     }
     if ($candidates.Count -gt 1) {
         $names = ($candidates | ForEach-Object { "$($_.FriendlyName) [$($_.PortName)]" }) -join ', '
-        throw "Wykryto kilka interfejsów PassMgr: $names. Odłącz pozostałe dongle i ponów próbę."
+        throw "Multiple PassMgr interfaces found: $names. Disconnect other dongles and retry."
     }
     $candidate = $candidates[0]
     $port = [System.IO.Ports.SerialPort]::new(
@@ -49,10 +49,10 @@ function Open-PassMgrCdc {
             $port.Open()
         }
         catch [System.UnauthorizedAccessException] {
-            throw "Port $($candidate.PortName) jest zajęty lub brak uprawnień. Zamknij aplikację korzystającą z portu i ponów próbę."
+            throw "Port $($candidate.PortName) is busy or access was denied. Close other serial applications and retry."
         }
         catch [System.IO.IOException] {
-            throw "Nie można otworzyć portu $($candidate.PortName): $($_.Exception.Message)"
+            throw "Cannot open port $($candidate.PortName): $($_.Exception.Message)"
         }
         Start-Sleep -Milliseconds 500
         $port.DiscardInBuffer()
@@ -61,13 +61,13 @@ function Open-PassMgrCdc {
         $timer = [System.Diagnostics.Stopwatch]::StartNew()
         while ($timer.ElapsedMilliseconds -lt 1800) {
             try {
-                if ($port.ReadLine().TrimEnd([char]13) -ceq 'PASSMGR-PONG 1.3') {
+                if ($port.ReadLine().TrimEnd([char]13) -ceq 'PASSMGR-PONG 1.4') {
                     return [pscustomobject]@{ Device = $candidate; Port = $port }
                 }
             }
             catch [System.TimeoutException] { }
         }
-        throw "Port $($candidate.PortName) nie potwierdził tożsamości w ciągu 1800 ms."
+        throw "Port $($candidate.PortName) did not identify as PassMgr 1.4 within 1800 ms."
     }
     catch {
         $port.Dispose()

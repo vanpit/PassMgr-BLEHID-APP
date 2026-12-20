@@ -127,8 +127,13 @@ public sealed class AiShellFlowTests : IDisposable
         var messages = request.RootElement.GetProperty("messages").EnumerateArray()
             .Select(message => message.GetProperty("content").GetString()).ToArray();
         Assert.Contains("Wynik wykonania polecenia przez terminal:\nwynik testowy\n", messages);
-        Assert.Contains(vm.AiShellMessages, item => item.Text == "Odebrano prawidłowy EOT.");
-        Assert.Contains(vm.AiShellMessages, item => item.Text == "Przekazywanie wyniku do LLM.");
+        Assert.Contains(vm.AiShellMessages, item => item.Text.EndsWith("Odebrano prawidłowy EOT.", StringComparison.Ordinal));
+        Assert.Contains(vm.AiShellMessages, item => item.Text.EndsWith("Przekazywanie wyniku do LLM.", StringComparison.Ordinal));
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[ble-data-read]", StringComparison.Ordinal) &&
+            Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[ai-shell-buffer]", StringComparison.Ordinal));
         server.SecondResponseGate.TrySetResult();
         await send.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(AiShellSession.State.Ready, session.CurrentState);
@@ -153,6 +158,10 @@ public sealed class AiShellFlowTests : IDisposable
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Single(ble.Transfers);
         Assert.Single(server.ChatRequests);
+        if (cancel)
+            Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+                item.Text.Contains("[cancellation]", StringComparison.Ordinal) &&
+                Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -170,6 +179,71 @@ public sealed class AiShellFlowTests : IDisposable
         await vm.InitializeAiShellEnvironmentAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Empty(ble.Transfers);
         Assert.Contains("Kanał zwrotny dongla nie jest aktywny", vm.AiShellStatus);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[rx-disabled]", StringComparison.Ordinal) &&
+            Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task FirmwareInterruptedIsDistinctFromTimeoutAndKeepsRxOwnerDiagnostic() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle { RxErrorOnReply = "interrupted" };
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await vm.InitializeAiShellEnvironmentAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(vm.AiShellEnvironmentReady);
+        Assert.True(ble.Enabled);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[firmware-interruption]", StringComparison.Ordinal) &&
+            item.Text.Contains("code=interrupted", StringComparison.Ordinal) &&
+            Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
+        Assert.DoesNotContain(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[receive-timeout]", StringComparison.Ordinal));
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[rx-owner]", StringComparison.Ordinal));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task ReceiveEventWithoutAiShellWaiterIsLoggedAsOwnerMismatch() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        ble.Emit(new RxEvent("rxReady", 7, 0, 0, null));
+        await Task.Delay(50);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[rx-owner-mismatch]", StringComparison.Ordinal) &&
+            item.Text.Contains("rxReady", StringComparison.Ordinal));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task BleDisconnectIsLoggedSeparatelyFromFirmwareRxError() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        ble.Disconnect();
+        await Task.Delay(50);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[ble-connection-loss]", StringComparison.Ordinal) &&
+            Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
+        Assert.DoesNotContain(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[firmware-interruption]", StringComparison.Ordinal));
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -191,8 +265,14 @@ public sealed class AiShellFlowTests : IDisposable
         vm.AiShellPrompt = "test";
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Single(server.ChatRequests);
-        Assert.DoesNotContain(vm.AiShellMessages, item => item.Text == "Odebrano prawidłowy EOT.");
+        Assert.DoesNotContain(vm.AiShellMessages, item =>
+            item.Text.EndsWith("Odebrano prawidłowy EOT.", StringComparison.Ordinal));
         Assert.Contains(vm.AiShellMessages, item => item.Kind == "error");
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[ble-data-delivery-failure]", StringComparison.Ordinal));
+        if (!corruptCrc)
+            Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+                item.Text.Contains("[ble-data-read]", StringComparison.Ordinal));
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -232,7 +312,8 @@ public sealed class AiShellFlowTests : IDisposable
             await Task.Delay(25, deadline.Token);
         Assert.Single(server.ChatRequests);
         Assert.Equal(2, ble.Transfers.Count);
-        Assert.DoesNotContain(vm.AiShellMessages, item => item.Text == "Odebrano prawidłowy EOT.");
+        Assert.DoesNotContain(vm.AiShellMessages, item =>
+            item.Text.EndsWith("Odebrano prawidłowy EOT.", StringComparison.Ordinal));
         vm.StopAiShell();
         await send.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(server.ChatRequests);
@@ -253,6 +334,9 @@ public sealed class AiShellFlowTests : IDisposable
         var waiting = (Task<string>)method.Invoke(vm, new object[] { completion, CancellationToken.None, TimeSpan.FromMilliseconds(100) })!;
         var error = await Assert.ThrowsAsync<TimeoutException>(() => waiting);
         Assert.Contains(expected, error.Message);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[receive-timeout]", StringComparison.Ordinal) &&
+            Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
         return true;
     }, CancellationToken.None);
 
@@ -377,6 +461,8 @@ public sealed class AiShellFlowTests : IDisposable
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(vm.AiShellEnvironmentReady);
         Assert.Contains("nie odebrano żadnych danych", vm.AiShellStatus);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
+            item.Text.Contains("[receive-timeout]", StringComparison.Ordinal));
         Assert.Equal(2, ble.Transfers.Count);
         Assert.Single(server.ChatRequests);
         ble.SuppressResponse = false;
@@ -426,10 +512,11 @@ public sealed class AiShellFlowTests : IDisposable
     private sealed class FakeAiBle : IBleService
     {
         private byte[]? _body;
-        public event Action<string, bool>? StateChanged { add { } remove { } }
+        public event Action<string, bool>? StateChanged;
         public event Action<RxEvent>? RxEventReceived;
         public string Status => "Gotowy";
-        public bool IsConnected => true;
+        public bool Connected { get; set; } = true;
+        public bool IsConnected => Connected;
         public string ActiveDeviceId => ActiveDevice;
         public string ActiveDevice { get; set; } = "legacy";
         public bool SupportsUsbRx => true;
@@ -443,6 +530,7 @@ public sealed class AiShellFlowTests : IDisposable
         public bool FailCommit { get; set; }
         public bool SuppressResponse { get; set; }
         public bool WrongReady { get; set; }
+        public string? RxErrorOnReply { get; set; }
         public bool Pending { get; private set; }
         public Action? OnFirstSend { get; set; }
         public List<ParsedTextTransfer> Transfers { get; } = new();
@@ -454,6 +542,12 @@ public sealed class AiShellFlowTests : IDisposable
             Transfers.Clear();
             Intervals.Clear();
             CommitStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        public void Emit(RxEvent receiveEvent) => RxEventReceived?.Invoke(receiveEvent);
+        public void Disconnect()
+        {
+            Connected = false;
+            StateChanged?.Invoke("BLE disconnected", false);
         }
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("");
         public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
@@ -476,6 +570,11 @@ public sealed class AiShellFlowTests : IDisposable
             if (Transfers.Count % 2 == 1)
             {
                 OnFirstSend?.Invoke();
+                return Task.CompletedTask;
+            }
+            if (RxErrorOnReply is not null)
+            {
+                RxEventReceived?.Invoke(new RxEvent("rxError", null, null, null, RxErrorOnReply));
                 return Task.CompletedTask;
             }
             if (SuppressResponse) return Task.CompletedTask;

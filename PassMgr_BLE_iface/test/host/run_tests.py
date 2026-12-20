@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +17,11 @@ def section(start, end):
 def main():
     if not JSON_INCLUDE.is_dir():
         raise SystemExit("ArduinoJson dependency is missing; build the firmware first.")
+    if re.search(r"Serial\.(?:write|print|println|printf|flush|availableForWrite)\s*\(", SOURCE):
+        raise SystemExit("CDC TX must not bypass the single-owner transmitter through Serial.")
+    outside_tx = SOURCE.replace(section("void serviceUsbCdcTx()", "void reportUsbCdcTxDiagnostics()"), "")
+    if re.search(r"\btud_cdc_n_write(?:_flush|_clear|_available)?\s*\(", outside_tx):
+        raise SystemExit("TinyUSB TX calls must remain inside serviceUsbCdcTx.")
     generated = "\n".join(
         [
             section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
@@ -23,6 +29,8 @@ def main():
             section("enum class ActionKind", "TFT_eSPI display;"),
             section("enum class LcdNotice", "LcdNotice lcdNotice"),
             '#include "test_stubs.h"',
+            section("enum class UsbCdcTxKind", "std::atomic<bool> cpuCommandRequest"),
+            section("bool queueUsbCdcLine", "void logUsbRxDiagnostic"),
             '#include "nvs_guard.cpp"',
             section("std::atomic<uint16_t> keyIntervalMs", "std::atomic<uint16_t> connectionHandle"),
             section("void displayStatus()", "// --- LCD power management"),

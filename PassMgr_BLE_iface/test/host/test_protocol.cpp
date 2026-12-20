@@ -1,11 +1,34 @@
 #include <ArduinoJson.h>
 #include <cassert>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
 #include "firmware_extracted.h"
+
+void drainUsbCdcTx() {
+  for (int i = 0; i < 128; ++i) {
+    const size_t offset = usbCdcActiveTx.offset;
+    const size_t queued = usbCdcProtocolTx.count + usbCdcDiagnosticTx.count;
+    serviceUsbCdcTx();
+    if (usbCdcActiveTx.length == 0 &&
+        usbCdcProtocolTx.count == 0 && usbCdcDiagnosticTx.count == 0) break;
+    if (offset == usbCdcActiveTx.offset &&
+        queued == usbCdcProtocolTx.count + usbCdcDiagnosticTx.count) break;
+  }
+}
+
+void serviceRxAndTx() {
+  serviceUsbSerialRx();
+  drainUsbCdcTx();
+}
+
+void serviceBootReplyAndTx() {
+  serviceUsbBootReply();
+  drainUsbCdcTx();
+}
 
 void reset() {
   mockNvsValue.clear();
@@ -68,13 +91,31 @@ void reset() {
   bootloaderRequested.store(false);
   cpuCommandInProgress.store(false);
   usbServiceReply = UsbServiceReply::None;
-  usbServiceReplyOffset = 0;
+  usbServiceReplyQueued = false;
   usbServiceReplyStartedMs = 0;
   bootReplySentMs = 0;
   bootReplySent = false;
   usbRxBootUnsafe = false;
   mockCdcConnected = true;
   mockCdcWriteLimit = SIZE_MAX;
+  mockCdcWriteAvailable = 64;
+  mockCdcWriteCalls = mockCdcFlushCalls = mockCdcClearCalls = 0;
+  mockCdcFlushResult = 64;
+  mockCdcClearResult = true;
+  mockCdcDisconnectOnWrite = mockCdcSessionEndOnWrite = false;
+  usbCdcProtocolTx = {};
+  usbCdcDiagnosticTx = {};
+  usbCdcActiveTx = {};
+  usbCdcSession = 0;
+  usbCdcObservedSession = 0;
+  usbCdcTxConnected = true;
+  usbCdcTxFaulted = false;
+  usbCdcTxQueueFull = usbCdcTxUnavailable = 0;
+  usbCdcTxShortWrites = usbCdcTxZeroWrites = 0;
+  usbCdcTxExpired = usbCdcTxCancelled = 0;
+  usbCdcTxPartialExpired = 0;
+  usbCdcTxDroppedLogs = usbCdcTxFlushDeferred = 0;
+  usbCdcTxClearFailed = usbCdcTxInvalidLines = 0;
   mockBootRestarts = 0;
   usbRxNextTransferId = 0;
   usbRxLastCommittedId = 0;
@@ -737,6 +778,7 @@ void testBondMetadataFailuresAndCleanup() {
   assert(reply["metadataAvailable"] == false && reply["devices"][0]["name"].isNull());
   command(R"({"v":1,"id":6,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
   assert(readJson(lastJson)["code"] == "bond_removed" && mockBonds.size() == 1);
+  drainUsbCdcTx();
   assert(Serial.output.find("metadata unavailable") != std::string::npos);
   mockNvsFail = false;
   mockBondReadFail = true;
@@ -760,6 +802,7 @@ void testBondMetadataFailuresAndCleanup() {
   reply = readJson(lastJson);
   assert(reply["ok"] == true && reply["removed"] == 2 && reply["disconnecting"] == true);
   assert(mockBonds.empty() && bondSessionRevoked && bondDisconnectPending);
+  drainUsbCdcTx();
   assert(Serial.output.find("metadata unavailable") != std::string::npos);
 
   reset();
@@ -773,6 +816,7 @@ void testBondMetadataFailuresAndCleanup() {
   command(R"({"v":1,"id":15,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
   assert(readJson(lastJson)["code"] == "bond_removed" && mockBonds.size() == 1);
   assert(mockNamesValue.find("false") == std::string::npos);
+  drainUsbCdcTx();
   assert(Serial.output.find("metadata reconciliation failed") != std::string::npos);
 
   reset();
@@ -786,6 +830,7 @@ void testBondMetadataFailuresAndCleanup() {
   reply = readJson(lastJson);
   assert(reply["ok"] == true && reply["removed"] == 2 && reply["disconnecting"] == true);
   assert(mockBonds.empty() && mockNamesWrites == 2 && bondSessionRevoked);
+  drainUsbCdcTx();
   assert(Serial.output.find("metadata removal failed") != std::string::npos);
   bond_management::Snapshot empty;
   assert(empty.read());
@@ -896,6 +941,7 @@ void testLocalSettingsReset() {
   assert(deviceSettings.current().usbPid == 0x1001);
   assert(deviceSettings.remoteBootloaderEnabled() && !deviceSettings.pairingLocked());
   assert(!deviceSettings.restartRequired() && mockBonds.size() == 1);
+  drainUsbCdcTx();
   assert(Serial.output.find("settings reset;") != std::string::npos);
   assert(lcdNotice == LcdNotice::SettingsReset);
   displayStatus();
@@ -935,6 +981,7 @@ void testLocalSettingsReset() {
   serviceBootButton();
   mockNvsCommitFail = false;
   assert(deviceSettings.current().usbPid == 43 && lcdNotice == LcdNotice::SettingsResetFailed);
+  drainUsbCdcTx();
   assert(Serial.output.find("settings reset failed") != std::string::npos);
   displayStatus();
   assert(display.text.find("SETTINGS RESET FAILED") != std::string::npos);
@@ -1046,12 +1093,12 @@ void testKeyIntervalCapabilities() {
 
 void feedAndService(const std::string& bytes) {
   Serial.feed(bytes);
-  serviceUsbSerialRx();
+  serviceRxAndTx();
 }
 
 void enableUsbRx() {
   handleUsbRxEnable(1);
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(!usbRxDrainBeforeEnable.load());
 }
 
@@ -1062,7 +1109,7 @@ void testUsbRxPingAndFraming() {
              reinterpret_cast<const uint8_t*>(crcVector.data()), crcVector.size()) ==
          0xcbf43926U);
   feedAndService("PASSMGR-PING\n");
-  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
   assert(!usbRxEnabled.load() && !usbRxPending);
   assert(events.empty());
   handleUsbRxStatus(2);
@@ -1082,9 +1129,14 @@ void testUsbRxPingAndFraming() {
   feedAndService("PASSMGR-RX 1 ");
   feedAndService(header.substr(13));
   feedAndService("\n" + text.substr(0, 5));
+  assert(!usbRxPending);
+  assert(Serial.output ==
+         "PASSMGR-PONG 1.4\nPASSMGR-RX-NAK 1 RX_UNAVAILABLE\n");
   feedAndService(text.substr(5));
   assert(usbRxPending);
-  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(Serial.output ==
+         "PASSMGR-PONG 1.4\nPASSMGR-RX-NAK 1 RX_UNAVAILABLE\n"
+         "PASSMGR-RX-ACK 1 " + std::to_string(text.size()) + "\n");
   assert(usbRxPendingBytes == text.size());
   assert(usbRxBuffer != nullptr);
   assert(memcmp(usbRxBuffer, text.data(), text.size()) == 0);
@@ -1134,7 +1186,7 @@ void testUsbRxReadSizing() {
   reset();
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 160\n" + std::string(160, 'A'));
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(usbRxPending);
   JsonDocument request;
   request["transferId"] = usbRxPendingTransferId;
@@ -1161,7 +1213,7 @@ void testUsbRxReadSizing() {
 
   handleUsbRxCancel(44);
   feedAndService("PASSMGR-RX 1 158\n" + std::string(158, 'A'));
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   request["transferId"] = usbRxPendingTransferId;
   request["offset"] = 0;
   JsonDocument envelope;
@@ -1199,12 +1251,12 @@ void testUsbRxInvalidLengthTimeoutAndDisconnect() {
   feedAndService("PASSMGR-RX 1 nope\n");
   assert(lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
   clockMs += kUsbRxInactivityTimeoutMs;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
 
   feedAndService("PASSMGR-RX 1 8\nabc");
   assert(usbRxParserState == UsbRxParserState::Body && usbRxBuffer != nullptr);
   clockMs += kUsbRxInactivityTimeoutMs;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(!usbRxPending && usbRxBuffer == nullptr);
   assert(lastJson.find("\"code\":\"timeout\"") != std::string::npos);
 
@@ -1231,7 +1283,9 @@ void testUsbRxBusyBufferAndPingIsolation() {
   assert(std::string(reinterpret_cast<const char*>(usbRxBuffer), usbRxPendingBytes) == original);
   assert(lastJson.find("\"type\":\"rxError\"") != std::string::npos);
   feedAndService("PASSMGR-PING\n");
-  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(Serial.output ==
+         "PASSMGR-RX-ACK 1 3\nPASSMGR-RX-NAK 1 RX_BUSY\n"
+         "PASSMGR-PONG 1.4\n");
   assert(usbRxPending);
 }
 
@@ -1247,41 +1301,109 @@ void testUsbRxDiscardAcrossEnable() {
   assert(memcmp(usbRxBuffer, "ok", 2) == 0);
 }
 
+void testUsbRxAckNakAndSessionRetention() {
+  reset();
+  enableUsbRx();
+  const std::string body = "static test payload";
+  const std::string header = "PASSMGR-RX 1 " + std::to_string(body.size()) + "\n";
+  feedAndService(header);
+  assert(!usbRxPending && Serial.output.empty());
+  feedAndService(body.substr(0, 4));
+  assert(!usbRxPending && Serial.output.empty());
+  feedAndService(body.substr(4));
+  assert(usbRxPending && usbRxPendingBytes == body.size());
+  assert(Serial.output ==
+         "PASSMGR-RX-ACK 1 " + std::to_string(body.size()) + "\n");
+  assert(memcmp(usbRxBuffer, body.data(), body.size()) == 0);
+
+  arduino_usb_cdc_event_data_t dtrLow{};
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  serviceRxAndTx();
+  assert(usbRxPending && usbRxPendingBytes == body.size());
+  assert(memcmp(usbRxBuffer, body.data(), body.size()) == 0);
+  assert(Serial.output ==
+         "PASSMGR-RX-ACK 1 " + std::to_string(body.size()) + "\n");
+
+  handleUsbRxCancel(1);
+  Serial.output.clear();
+  feedAndService("PASSMGR-RX 1 2\nok");
+  assert(usbRxPending && Serial.output == "PASSMGR-RX-ACK 1 2\n");
+
+  reset();
+  enableUsbRx();
+  feedAndService("not-a-frame\n");
+  assert(Serial.output == "PASSMGR-RX-NAK 1 INVALID_HEADER\n");
+  assert(!usbRxPending);
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 nope\n");
+  assert(Serial.output == "PASSMGR-RX-NAK 1 INVALID_LENGTH\n");
+  assert(!usbRxPending);
+
+  reset();
+  feedAndService("PASSMGR-RX 1 2\nok");
+  assert(Serial.output == "PASSMGR-RX-NAK 1 RX_UNAVAILABLE\n");
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 5\nabc");
+  clockMs += kUsbRxInactivityTimeoutMs;
+  serviceRxAndTx();
+  assert(Serial.output == "PASSMGR-RX-NAK 1 TIMEOUT\n");
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 5\nabc");
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
+  serviceRxAndTx();
+  assert(Serial.output == "PASSMGR-RX-NAK 1 OVERFLOW\n");
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+
+  reset();
+  enableUsbRx();
+  mockCdcConnected = false;
+  feedAndService("PASSMGR-RX 1 2\nok");
+  assert(usbRxPending && Serial.output.empty());
+}
+
 void testUsbBootloaderCommand() {
   reset();
   connected.store(false);
   authenticated.store(false);
   feedAndService("PASSMGR-BOOTLOADER\n");
   assert(bootloaderRequested.load() && keyboard.releases == 1);
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && mockBootRestarts == 0);
   clockMs += kBootReplyGraceMs - 1;
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(mockBootRestarts == 0);
   ++clockMs;
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(mockBootRestarts == 1);
 
   reset();
   enableUsbRx();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
   handleUsbRxDisable(1);
   typeTransferActive = true;
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(!bootloaderRequested.load());
   assert(Serial.output == "PASSMGR-ERROR BUSY\nPASSMGR-ERROR BUSY\n");
   typeTransferActive = false;
   typing.store(true);
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(!bootloaderRequested.load());
   typing.store(false);
   hasPendingJob = true;
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(!bootloaderRequested.load());
   assert(Serial.output ==
          "PASSMGR-ERROR BUSY\nPASSMGR-ERROR BUSY\n"
@@ -1290,7 +1412,7 @@ void testUsbBootloaderCommand() {
   reset();
   usbRxPending = true;
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 
   reset();
@@ -1303,47 +1425,54 @@ void testUsbBootloaderCommand() {
   reset();
   const std::string body = "prefix\nPASSMGR-BOOTLOADER\nsuffix";
   feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\n" + body);
-  assert(!bootloaderRequested.load() && Serial.output.empty());
+  const std::string unavailableNak = "PASSMGR-RX-NAK 1 RX_UNAVAILABLE\n";
+  assert(!bootloaderRequested.load() && Serial.output == unavailableNak);
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\n" + body);
-  assert(usbRxPending && !bootloaderRequested.load() && Serial.output.empty());
+  assert(usbRxPending && !bootloaderRequested.load());
+  assert(Serial.output == unavailableNak + "PASSMGR-RX-ACK 1 " +
+                              std::to_string(body.size()) + "\n");
   handleUsbRxDisable(2);
   feedAndService("PASSMGR-RX 1 " + std::to_string(body.size()) + "\nprefix\n");
   handleUsbRxCancel(3);
   feedAndService("PASSMGR-BOOTLOADER\nsuffix");
-  assert(!bootloaderRequested.load() && Serial.output.empty());
+  assert(!bootloaderRequested.load());
+  assert(Serial.output == unavailableNak + "PASSMGR-RX-ACK 1 " +
+                              std::to_string(body.size()) + "\n" +
+                              unavailableNak);
 
   reset();
   feedAndService("PASSMGR-RX 1 32769\nprefix\nPASSMGR-BOOTLOADER\n");
   assert(usbRxParserState == UsbRxParserState::DiscardBody);
-  assert(!bootloaderRequested.load() && Serial.output.empty());
+  assert(!bootloaderRequested.load() && Serial.output == unavailableNak);
   clockMs += kUsbRxInactivityTimeoutMs;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
-  assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+  serviceBootReplyAndTx();
+  assert(Serial.output ==
+         unavailableNak + "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 
   reset();
   feedAndService("PASSMGR-RX 1 " + std::string(60, '9') +
                  "\nPASSMGR-BOOTLOADER\n");
   assert(Serial.output.empty() && !bootloaderRequested.load());
   clockMs += kUsbRxInactivityTimeoutMs;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 
   reset();
   mockCdcWriteLimit = 4;
   feedAndService("PASSMGR-BOOTLOADER\n");
-  for (int i = 0; i < 10 && !bootReplySent; ++i) serviceUsbBootReply();
+  for (int i = 0; i < 10 && !bootReplySent; ++i) serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && bootReplySent);
 
   reset();
   mockCdcConnected = false;
   feedAndService("PASSMGR-BOOTLOADER\n");
   clockMs += kBootReplyTimeoutMs;
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(!bootloaderRequested.load() && mockBootRestarts == 0);
 }
 
@@ -1352,16 +1481,17 @@ void testUsbRxFiveSecondInactivity() {
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 ");
   clockMs += 4999;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(usbRxParserState == UsbRxParserState::Header && usbRxHeaderLength != 0);
   ++clockMs;
   feedAndService("PASSMGR-PING\n");
-  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(Serial.output ==
+         "PASSMGR-RX-NAK 1 TIMEOUT\nPASSMGR-PONG 1.4\n");
   assert(usbRxBootUnsafe);
   handleUsbRxDisable(1);
   Serial.output.clear();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 
   reset();
@@ -1382,16 +1512,18 @@ void testUsbRxFiveSecondInactivity() {
   clockMs += 4000;
   feedAndService("fragment\nPASSMGR-PING\n");
   clockMs += 4000;
-  serviceUsbSerialRx();
-  assert(usbRxParserState == UsbRxParserState::Quarantine && Serial.output.empty());
+  serviceRxAndTx();
+  assert(usbRxParserState == UsbRxParserState::Quarantine);
+  assert(Serial.output == "PASSMGR-RX-NAK 1 INVALID_LENGTH\n");
   clockMs += 1000;
   feedAndService("PASSMGR-PING\n");
-  assert(Serial.output == "PASSMGR-PONG 1.3\n");
+  assert(Serial.output ==
+         "PASSMGR-RX-NAK 1 INVALID_LENGTH\nPASSMGR-PONG 1.4\n");
   assert(usbRxBootUnsafe && !bootloaderRequested.load());
   handleUsbRxDisable(1);
   Serial.output.clear();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 }
 
@@ -1399,15 +1531,18 @@ void testUsbRxRecovery() {
   auto verifyRecovery = []() {
     Serial.output.clear();
     feedAndService("PASSMGR-PING\n");
-    assert(Serial.output == "PASSMGR-PONG 1.3\n");
+    const std::string pingOutput = Serial.output;
+    assert(pingOutput == "PASSMGR-PONG 1.4\n" ||
+           pingOutput == "PASSMGR-RX-NAK 1 TIMEOUT\nPASSMGR-PONG 1.4\n");
     feedAndService("PASSMGR-RX 1 2\nok");
     assert(usbRxPending && usbRxPendingBytes == 2);
     assert(memcmp(usbRxBuffer, "ok", 2) == 0);
+    assert(Serial.output == pingOutput + "PASSMGR-RX-ACK 1 2\n");
     handleUsbRxCancel(1);
   };
   auto expire = []() {
     clockMs += kUsbRxInactivityTimeoutMs;
-    serviceUsbSerialRx();
+    serviceRxAndTx();
     assert(usbRxParserState == UsbRxParserState::Header);
   };
 
@@ -1415,7 +1550,7 @@ void testUsbRxRecovery() {
   enableUsbRx();
   feedAndService("PASSMGR-R");
   clockMs += kUsbRxInactivityTimeoutMs - 1;
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(usbRxHeaderLength != 0);
   ++clockMs;
   // The next byte may already be queued when the timeout is serviced.
@@ -1442,8 +1577,11 @@ void testUsbRxRecovery() {
     reset();
     enableUsbRx();
     feedAndService(bad + "garbage\nPASSMGR-PING\nPASSMGR-BOOTLOADER\n");
-    while (Serial.available() > 0) serviceUsbSerialRx();
-    assert(Serial.output.empty() && !bootloaderRequested.load() && !usbRxPending);
+    while (Serial.available() > 0) serviceRxAndTx();
+    assert(Serial.output.find("PASSMGR-RX-NAK 1 ") != std::string::npos);
+    assert(Serial.output.find("PASSMGR-PONG") == std::string::npos);
+    assert(Serial.output.find("PASSMGR-BOOTLOADER-OK") == std::string::npos);
+    assert(!bootloaderRequested.load() && !usbRxPending);
     assert(usbRxParserState == UsbRxParserState::Quarantine);
     expire();
     verifyRecovery();
@@ -1458,7 +1596,8 @@ void testUsbRxRecovery() {
   reset();
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 32769\npayload\nPASSMGR-PING\n");
-  assert(Serial.output.empty() && usbRxParserState == UsbRxParserState::DiscardBody);
+  assert(Serial.output == "PASSMGR-RX-NAK 1 TOO_LARGE\n");
+  assert(usbRxParserState == UsbRxParserState::DiscardBody);
   expire();
   verifyRecovery();
 
@@ -1467,7 +1606,8 @@ void testUsbRxRecovery() {
   feedAndService("PASSMGR-RX 1 99\npartial");
   usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
   feedAndService("\nPASSMGR-PING\nPASSMGR-BOOTLOADER\n");
-  assert(Serial.output.empty() && usbRxBuffer == nullptr && !usbRxPending);
+  assert(Serial.output == "PASSMGR-RX-NAK 1 OVERFLOW\n");
+  assert(usbRxBuffer == nullptr && !usbRxPending);
   assert(lastJson.find("\"code\":\"overflow\"") != std::string::npos);
   expire();
   verifyRecovery();
@@ -1483,7 +1623,7 @@ void testUsbRxRecovery() {
     } else {
       usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &event);
     }
-    serviceUsbSerialRx();
+    serviceRxAndTx();
     assert(Serial.available() == 0 && Serial.output.empty());
     assert(usbRxBuffer == nullptr && !usbRxPending);
     assert(lastJson.find("\"code\":\"interrupted\"") != std::string::npos);
@@ -1495,11 +1635,13 @@ void testUsbRxRecovery() {
   feedAndService("PASSMGR-RX 1 2\nok");
   assert(usbRxPending);
   usbStoppedEvent(nullptr, nullptr, 0, nullptr);
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
+  assert(Serial.output == "PASSMGR-RX-ACK 1 2\n");
   usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
-  serviceUsbSerialRx();
+  serviceRxAndTx();
   assert(!usbRxPending && usbRxBuffer == nullptr);
+  assert(Serial.output == "PASSMGR-RX-ACK 1 2\nPASSMGR-RX-NAK 1 OVERFLOW\n");
   assert(lastJson.find("\"code\":\"overflow\"") != std::string::npos);
   expire();
   verifyRecovery();
@@ -1554,11 +1696,11 @@ void testRemoteBootloaderSetting() {
   assert(reply["code"] == "deviceSettingsUpdated" && reply["restartRequired"] == false);
   assert(!deviceSettings.remoteBootloaderEnabled() && mockNvsWrites == 1);
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BOOTLOADER_DISABLED\n");
   assert(!bootloaderRequested && keyboard.releases == 0);
   clockMs += kBootReplyGraceMs;
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(mockBootRestarts == 0);
 
   deviceSettings.load();
@@ -1580,7 +1722,7 @@ void testRemoteBootloaderSetting() {
   Serial.clear();
   typing = true;
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-ERROR BOOTLOADER_DISABLED\n");
   typing = false;
 
@@ -1589,7 +1731,7 @@ void testRemoteBootloaderSetting() {
   assert(readJson(lastJson)["restartRequired"] == false);
   Serial.clear();
   feedAndService("PASSMGR-BOOTLOADER\n");
-  serviceUsbBootReply();
+  serviceBootReplyAndTx();
   assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && bootloaderRequested);
 
   reset();
@@ -1720,6 +1862,175 @@ void testPairingLock() {
   assert(pairingModeActive && pairingAvailableAt(clockMs));
 }
 
+void testUsbCdcUnavailableAndCallbacks() {
+  reset();
+  eventCharacteristicInstance.fail = true;
+  handleUsbRxStatus(1);
+  assert(mockCdcWriteCalls == 0 && mockCdcFlushCalls == 0);
+  assert(usbCdcDiagnosticTx.count == 1);
+  arduino_usb_cdc_event_data_t dtrLow{};
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  assert(mockCdcWriteCalls == 0 && mockCdcClearCalls == 0);
+  serviceRxAndTx();
+  assert(mockCdcClearCalls == 1 && usbCdcDiagnosticTx.count == 0);
+
+  mockCdcConnected = false;
+  serviceUsbCdcTx();
+  assert(!sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  assert(usbCdcTxUnavailable == 1 && mockCdcWriteCalls == 0);
+  mockCdcConnected = true;
+  serviceUsbCdcTx();
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
+}
+
+void testUsbCdcQueueAndPriority() {
+  reset();
+  for (int i = 0; i < 6; ++i) assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  assert(!sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  logUsbCdc("first static diagnostic");
+  logUsbCdc("second static diagnostic");
+  logUsbCdc("third static diagnostic");
+  assert(usbCdcTxQueueFull == 1 && usbCdcTxDroppedLogs == 1);
+  assert(mockCdcWriteCalls == 0);
+  drainUsbCdcTx();
+  std::string expected;
+  for (int i = 0; i < 6; ++i) expected += "PASSMGR-PONG 1.4\n";
+  expected += "CDC t=0 first static diagnostic\nCDC t=0 second static diagnostic\n";
+  assert(Serial.output == expected);
+
+  reset();
+  mockCdcWriteLimit = 3;
+  logUsbCdc("static diagnostic");
+  serviceUsbCdcTx();
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  drainUsbCdcTx();
+  assert(Serial.output == "CDC t=0 static diagnostic\nPASSMGR-PONG 1.4\n");
+  assert(usbCdcTxShortWrites > 0);
+}
+
+void testUsbCdcBoundedWritesAndTimeout() {
+  reset();
+  const std::string line(100, 'x');
+  assert(sendUsbRxCdcLine((line + "\n").c_str()));
+  serviceUsbCdcTx();
+  assert(mockCdcWriteCalls == 1 && Serial.output.size() == kUsbCdcTxBytesPerLoop);
+  drainUsbCdcTx();
+  assert(Serial.output == line + "\n");
+
+  reset();
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  mockCdcWriteAvailable = 0;
+  mockCdcFlushResult = 0;
+  serviceUsbCdcTx();
+  assert(mockCdcWriteCalls == 0 && mockCdcFlushCalls == 1);
+  assert(usbCdcTxZeroWrites == 1 && usbCdcTxFlushDeferred == 1);
+  clockMs = kUsbCdcTxTimeoutMs - 1;
+  serviceUsbCdcTx();
+  assert(usbCdcActiveTx.length != 0 && usbCdcTxExpired == 0);
+  ++clockMs;
+  serviceUsbCdcTx();
+  assert(usbCdcTxExpired == 1 && usbCdcActiveTx.length == 0);
+  assert(!usbCdcTxFaulted && Serial.output.empty());
+  mockCdcWriteAvailable = 64;
+  mockCdcWriteLimit = 0;
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  serviceUsbCdcTx();
+  assert(mockCdcWriteCalls == 1 && Serial.output.empty());
+  mockCdcWriteLimit = SIZE_MAX;
+  drainUsbCdcTx();
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
+  assert(usbCdcTxFlushDeferred > 1);
+}
+
+void testUsbCdcPartialTimeoutAndSessions() {
+  reset();
+  mockCdcWriteLimit = 4;
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  serviceUsbCdcTx();
+  assert(Serial.output == "PASS");
+  clockMs += kUsbCdcTxTimeoutMs;
+  serviceUsbCdcTx();
+  assert(usbCdcTxExpired == 1 && usbCdcTxFaulted);
+  assert(!sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  serviceUsbCdcTx();
+  assert(Serial.output == "PASS");
+  arduino_usb_cdc_event_data_t dtrLow{};
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  serviceRxAndTx();
+  assert(!usbCdcTxFaulted);
+  mockCdcWriteLimit = SIZE_MAX;
+  Serial.output.clear();
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
+
+  reset();
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  usbStoppedEvent(nullptr, nullptr, 0, nullptr);
+  assert(mockCdcWriteCalls == 0 && mockCdcClearCalls == 0);
+  mockCdcClearResult = false;
+  serviceRxAndTx();
+  assert(Serial.output.empty() && usbCdcTxCancelled == 1);
+  assert(usbCdcTxClearFailed == 1);
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
+}
+
+void testUsbCdcAcceptedFrameAndDisconnect() {
+  for (bool sessionEvent : {false, true}) {
+    reset();
+    enableUsbRx();
+    serviceUsbSerialRx();
+    Serial.feed("PASSMGR-RX 1 2\nok");
+    serviceUsbSerialRx();
+    assert(usbRxPending && Serial.output.empty());
+    assert(usbCdcProtocolTx.count == 1 && mockCdcWriteCalls == 0);
+    mockCdcWriteLimit = 4;
+    mockCdcDisconnectOnWrite = !sessionEvent;
+    mockCdcSessionEndOnWrite = sessionEvent;
+    serviceUsbCdcTx();
+    assert(Serial.output == "PASS" && usbCdcTxCancelled == 1);
+    assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
+    mockCdcDisconnectOnWrite = mockCdcSessionEndOnWrite = false;
+    arduino_usb_cdc_event_data_t dtrLow{};
+    usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+    mockCdcConnected = true;
+    serviceRxAndTx();
+    assert(usbRxPending && Serial.output == "PASS");
+    handleUsbRxCancel(1);
+    mockCdcWriteLimit = SIZE_MAX;
+    Serial.output.clear();
+    feedAndService("PASSMGR-PING\n");
+    feedAndService("PASSMGR-RX 1 2\nok");
+    assert(Serial.output == "PASSMGR-PONG 1.4\nPASSMGR-RX-ACK 1 2\n");
+  }
+}
+
+void testUsbCdcBootReplyFailure() {
+  reset();
+  for (int i = 0; i < 6; ++i) assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  Serial.feed("PASSMGR-BOOTLOADER\n");
+  serviceUsbSerialRx();
+  serviceUsbBootReply();
+  assert(bootloaderRequested && !usbServiceReplyQueued && usbCdcTxQueueFull == 1);
+  clockMs += kBootReplyTimeoutMs;
+  serviceBootReplyAndTx();
+  assert(!bootloaderRequested && mockBootRestarts == 0);
+  assert(Serial.output.find("BOOTLOADER-OK") == std::string::npos);
+
+  reset();
+  mockCdcWriteLimit = 4;
+  Serial.feed("PASSMGR-BOOTLOADER\n");
+  serviceUsbSerialRx();
+  serviceUsbBootReply();
+  serviceUsbCdcTx();
+  assert(Serial.output == "PASS" && !bootReplySent);
+  clockMs += kBootReplyTimeoutMs;
+  serviceBootReplyAndTx();
+  assert(!bootloaderRequested && !bootReplySent && mockBootRestarts == 0);
+  assert(usbCdcTxFaulted);
+}
+
 int main() {
   assert(keyIntervalMs.load() == 50);
   testKeyIntervalConfig();
@@ -1741,10 +2052,17 @@ int main() {
   testUsbRxInvalidLengthTimeoutAndDisconnect();
   testUsbRxBusyBufferAndPingIsolation();
   testUsbRxDiscardAcrossEnable();
+  testUsbRxAckNakAndSessionRetention();
   testUsbRxFiveSecondInactivity();
   testUsbRxRecovery();
   testUsbBootloaderCommand();
   testRemoteBootloaderSetting();
   testPairingLock();
-  std::puts("PASS: firmware parser, HID scheduling, cancellation, fragmentation, USB RX and limits");
+  testUsbCdcUnavailableAndCallbacks();
+  testUsbCdcQueueAndPriority();
+  testUsbCdcBoundedWritesAndTimeout();
+  testUsbCdcPartialTimeoutAndSessions();
+  testUsbCdcAcceptedFrameAndDisconnect();
+  testUsbCdcBootReplyFailure();
+  std::puts("PASS: 31 firmware regression groups, including single-owner CDC TX, parser and security");
 }

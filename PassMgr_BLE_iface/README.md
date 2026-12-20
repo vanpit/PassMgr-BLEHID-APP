@@ -70,7 +70,7 @@ This watchdog restart was verified on the T-Dongle-S3 with esptool 4.11.0.
 Windows may report a serial exception because the bootloader port disappears
 during the reset; this alone does not confirm success. Check that the normal
 CDC interface (`VID_303A&PID_1001&MI_01`) appears, possibly under a different
-COM number, and verify `PASSMGR-PING` / `PASSMGR-PONG 1.3` with DTR enabled,
+COM number, and verify `PASSMGR-PING` / `PASSMGR-PONG 1.4` with DTR enabled,
 RTS disabled, and a 500 ms wait after opening. In the verified case COM5
 became COM6. If the application does not start, disconnect and reconnect the
 dongle without holding BOOT.
@@ -80,6 +80,13 @@ PlatformIO release used here does not ship LilyGo's `dongles3` board profile.
 `USE_FSPI_PORT` is required with TFT_eSPI 2.5.43 and the ESP32-S3 Arduino
 core: without it, display initialization accesses an invalid SPI register and
 the board repeatedly resets before USB starts.
+
+The resolved `espressif32@6.12.0` environment uses **Arduino-ESP32 2.0.17**
+(`framework-arduinoespressif32` package `3.20017.241212+sha.dcc1105b`) and its
+bundled **TinyUSB 0.16.0**. These versions were verified with PlatformIO package
+resolution, compiler include paths, `esp_arduino_version.h` and
+`tusb_option.h`. A separately installed Arduino-ESP32 3.2.0 is not used by this
+project. No framework or dependency upgrade is required for the CDC correction.
 
 The firmware suppresses Arduino-ESP32 and NimBLE's automatic NVS partition
 erase when initialization reports no free pages or an unsupported NVS version.
@@ -144,7 +151,7 @@ python test\host\run_tests.py
 
 The tests execute the firmware's parser, Device Settings and bond management with
 mocked NVS and NimBLE,
-USB RX framing/CRC/read lifecycle, transfer, and typing code with mocked BLE,
+USB RX framing/CRC/read lifecycle, bounded CDC TX, transfer, and typing code with mocked BLE,
 Serial, and USB HID; they do not
 replace testing on the physical device.
 
@@ -164,13 +171,66 @@ disabled while reproducing a transfer. `RX` lines mark entry (`+`) and exit
 (`-`) for `rxReceiving`, `rxReady`, `rxRead`, `rxCommit` and RX JSON
 notifications. They include the task name, minimum free task stack `s`,
 current free heap `h`, largest free 8-bit heap block `b` (all in bytes), and
-the numeric `esp_reset_reason()` value `r`. `PASSMGR-PING` also emits a
+the numeric `esp_reset_reason()` value `r` and uptime `t` in milliseconds. `PASSMGR-PING` also emits a
 diagnostic line with the last reset reason after the PONG, so it can be read
 after reconnecting the CDC port. Lines never include the message contents.
 
-Diagnostics are dropped if there is insufficient space in the CDC transmit
-buffer, so a missing line alone does not establish where a restart occurred.
+All application CDC writes are performed by one main-loop TX service through
+TinyUSB. BLE and USB callbacks never write to CDC. Six protocol queue slots and
+two diagnostic queue slots hold complete lines, plus one active line; each slot
+has a fixed 256-byte capacity. Protocol lines take priority at line boundaries.
+Diagnostic lines are dropped and counted when their queue is full or CDC is
+unavailable, so a missing line alone does not establish where a restart occurred.
 Compare the reset reason and captured lines with the BLE and CDC timeline,
 including port closure. A stack high-water mark is the minimum observed since
 the task started, not the current free stack.
 
+`CDC t=... TX ...` reports cumulative `qfull` (protocol queue full), `unavail`
+(enqueue while unavailable), `short`, `zero` (no TX progress), `expired`,
+`cancel` (abandoned lines), `logdrop`, `flush0` (flush deferred), `clearfail`
+and `invalid` (invalid internal line), plus `partial` (timeout after a partial
+line). Reports are queued at most once per second when counters change and CDC
+is available; they may also be dropped. They contain no payload or credentials.
+Counters survive COM close/reopen, but not a firmware restart.
+
+The service writes at most 64 bytes per loop and retains the offset after a
+short write. It never waits in an application loop for TX space. An unsent
+response expires 5000 ms after enqueue; a partially emitted line expiring
+blocks further TX until a session-end event so another line cannot be appended
+to its prefix. Bootloader replies retain their existing two-second deadline
+and 300 ms grace after full enqueue into USB. The parser's independent
+five-second inactivity timeout is unchanged.
+
+TinyUSB's internal locks and endpoint completion are not bounded by this
+application service. Full FIFO enqueue and flush are not proof of host receipt.
+Session-end handling drops application TX queues and requests FIFO clearing;
+already submitted endpoint packets cannot be recalled by that operation.
+Arduino's asynchronous RX and DTR events still do not provide a byte-accurate
+session boundary. The existing conservative RX isolation is retained.
+
+### Static CDC hardware test (no HID)
+
+After manually flashing the Release build, enable manual USB RX in PassMgr and
+close all other serial senders. From the firmware directory run:
+
+```powershell
+.\scripts\test_usb_cdc.ps1
+```
+
+The test runs up to 20 independent sessions using only `PASSMGR-PING` and fixed
+numbered `PASSMGR-CDC-TEST-01` through `20` payloads. Each frame is one Write;
+the port is closed immediately after the matching ACK, before console output
+or manual confirmation. Verify each marker and any `Interrupted` in the app
+before allowing the next trial. The script stops on the first failure, never
+retransmits, reports the actual number of trials and ACK min/mean/max, and
+performs a final PONG probe on complete success. ACK timing includes Write and
+Flush. Flush is not treated as acceptance. BLE `Interrupted` is confirmed
+manually, not inferred from the CDC log.
+
+Also test finite PING bursts while the host temporarily does not read CDC,
+then resume reading and check PONG plus a fresh standard BLE `Status`/`info`
+response. Test partial-frame close/reopen and USB removal during TX, followed
+by a new PING and static frame. Do not send HID or bootloader commands in these
+checks. If USB removal cuts the only power source, it tests reboot rather than
+recovery of a still-running device. Host mocks do not prove endpoint delivery,
+internal TinyUSB lock behavior or physical session boundaries.

@@ -83,6 +83,8 @@ bool mockSecure = true;
 uint16_t mockMtu = 517;
 std::atomic<uint16_t> connectionHandle{1};
 int jobMux = 0;
+using portMUX_TYPE = int;
+#define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(mux) ((void)(mux))
 #define portEXIT_CRITICAL(mux) ((void)(mux))
 #define portMAX_DELAY 0
@@ -127,6 +129,7 @@ void xSemaphoreGive(int) {}
 int usbRxMutex = 0;
 int usbRxMutexStorage = 0;
 void logUsbRxDiagnostic(const char*, char) {}
+bool logUsbCdc(const char*, ...);
 class UsbRxDiagnosticScope {
  public:
   explicit UsbRxDiagnosticScope(const char*) {}
@@ -210,20 +213,37 @@ struct arduino_usb_cdc_event_data_t {
 };
 enum class UsbServiceReply : uint8_t { None, Busy, Boot, BootDisabled };
 UsbServiceReply usbServiceReply = UsbServiceReply::None;
-size_t usbServiceReplyOffset = 0;
+bool usbServiceReplyQueued = false;
 uint32_t usbServiceReplyStartedMs = 0, bootReplySentMs = 0;
 bool bootReplySent = false, usbRxBootUnsafe = false;
 bool mockCdcConnected = true;
 size_t mockCdcWriteLimit = SIZE_MAX;
+size_t mockCdcWriteAvailable = 64;
+size_t mockCdcWriteCalls = 0, mockCdcFlushCalls = 0, mockCdcClearCalls = 0;
+size_t mockCdcFlushResult = 64;
+bool mockCdcClearResult = true;
+bool mockCdcDisconnectOnWrite = false, mockCdcSessionEndOnWrite = false;
+extern std::atomic<uint32_t> usbCdcSession;
 int mockBootRestarts = 0;
 constexpr int RESTART_BOOTLOADER = 1;
 bool tud_cdc_n_connected(int) { return mockCdcConnected; }
 size_t tud_cdc_n_write(int, const void* data, size_t length) {
+  ++mockCdcWriteCalls;
   const size_t written = std::min(length, mockCdcWriteLimit);
   Serial.output.append(static_cast<const char*>(data), written);
+  if (mockCdcDisconnectOnWrite) mockCdcConnected = false;
+  if (mockCdcSessionEndOnWrite) ++usbCdcSession;
   return written;
 }
-void tud_cdc_n_write_flush(int) {}
+size_t tud_cdc_n_write_available(int) { return mockCdcWriteAvailable; }
+size_t tud_cdc_n_write_flush(int) {
+  ++mockCdcFlushCalls;
+  return mockCdcFlushResult;
+}
+bool tud_cdc_n_write_clear(int) {
+  ++mockCdcClearCalls;
+  return mockCdcClearResult;
+}
 void usb_persist_restart(int mode) {
   if (mode == RESTART_BOOTLOADER) ++mockBootRestarts;
 }

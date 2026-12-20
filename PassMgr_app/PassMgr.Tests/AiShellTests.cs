@@ -333,6 +333,11 @@ Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Collections.Generic;
+using System.Text;
+public class FakePassMgrStream : MemoryStream {
+    public bool Flushed;
+    public override void Flush() { Flushed=true; base.Flush(); }
+}
 public class FakePassMgrPort : IDisposable {
     public static FakePassMgrPort Last;
     public static List<FakePassMgrPort> Ports = new List<FakePassMgrPort>();
@@ -341,13 +346,14 @@ public class FakePassMgrPort : IDisposable {
     public int Baud, Bits, ReadTimeout, WriteTimeout, WriteCount;
     public bool DtrEnable, RtsEnable, Opened, Disposed;
     public object Handshake, Parity, StopBits;
-    public Stream BaseStream = new MemoryStream();
+    public FakePassMgrStream BaseStream = new FakePassMgrStream();
+    public bool DisposedAfterFlush, DtrAtDispose;
     public FakePassMgrPort(string name, int baud, object parity, int bits, object stop) { Last=this; Ports.Add(this); Baud=baud; Bits=bits; Parity=parity; StopBits=stop; }
     public void Open() { Opened=true; }
     public void DiscardInBuffer() { }
     public string ReadLine() { return "PASSMGR-PONG 1.3"; }
-    public void Write(byte[] data, int offset, int count) { if(++WriteCount>1 && FailFrameWrite) throw new IOException("test write failure"); for(int i=offset;i<offset+count;i++) Sent.Add(data[i]); }
-    public void Dispose() { Disposed=true; }
+    public void Write(byte[] data, int offset, int count) { WriteCount++; if(FailFrameWrite && Encoding.ASCII.GetString(data,offset,count).StartsWith("PASSMGR-RX ",StringComparison.Ordinal)) throw new IOException("test write failure"); for(int i=offset;i<offset+count;i++) Sent.Add(data[i]); }
+    public void Dispose() { DisposedAfterFlush=BaseStream.Flushed; DtrAtDispose=DtrEnable; DtrEnable=false; Disposed=true; }
 }
 '@
 $global:deviceCount=1
@@ -362,7 +368,7 @@ $invoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__INVOCATIO
 & ([ScriptBlock]::Create($invoke))
 if([FakePassMgrPort]::Ports.Count -ne 3) { throw 'Nieprawidlowa liczba wywolan' }
 foreach($p in [FakePassMgrPort]::Ports) {
-    if(-not $p.Opened -or -not $p.Disposed -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or -not $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu' }
+    if(-not $p.Opened -or -not $p.Disposed -or -not $p.DisposedAfterFlush -or -not $p.DtrAtDispose -or $p.WriteCount -ne 2 -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu lub kolejnosc zamkniecia' }
     [Console]::WriteLine('FRAME:'+[Convert]::ToBase64String($p.Sent.ToArray()))
 }
 Remove-Item Function:pm1234abcd

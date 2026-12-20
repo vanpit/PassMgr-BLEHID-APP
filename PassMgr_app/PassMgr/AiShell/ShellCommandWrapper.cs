@@ -55,7 +55,9 @@ public static class ShellCommandWrapper
                    "catch [TimeoutException]{}};if(!$q){throw 'CDC PONG timeout'};" +
                    "if($b.Length -gt 32768){throw 'CDC payload too large'};" +
                    "$h=$u.GetBytes('PASSMGR-RX 1 '+$b.Length+[char]10);" +
-                   "$p.Write($h,0,$h.Length);$p.Write($b,0,$b.Length);$p.BaseStream.Flush()" +
+                   "$f=[byte[]]::new($h.Length+$b.Length);[Array]::Copy($h,0,$f,0,$h.Length);" +
+                   "[Array]::Copy($b,0,$f,$h.Length,$b.Length);$p.Write($f,0,$f.Length);" +
+                   "$p.BaseStream.Flush()" +
                    "}catch{Write-Host ('PASSMGR: '+$_.Exception.Message)}finally{if($p){$p.Dispose()}}};" +
                    invocation + "}";
         }
