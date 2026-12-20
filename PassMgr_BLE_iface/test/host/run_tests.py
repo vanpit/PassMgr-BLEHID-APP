@@ -19,18 +19,23 @@ def main():
     generated = "\n".join(
         [
             section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
+            section("constexpr uint32_t kButtonDebounceMs", "// ST7735 datasheet"),
             section("enum class ActionKind", "TFT_eSPI display;"),
             '#include "test_stubs.h"',
+            '#include "nvs_guard.cpp"',
             section("std::atomic<uint16_t> keyIntervalMs", "std::atomic<uint16_t> connectionHandle"),
             section("void wipeMemory(", "void clearTypeTransferLocked("),
             section("void clearTypeTransferLocked(", "bool queueTypeJob("),
             section("bool queueTypeJob(", "void sendJson("),
             section("bool copyAsciiText(", "void sendInfo("),
             section("void sendInfo(", "bool typeTransferInProgress("),
+            section("bool pairingAvailableAt(", "uint32_t generatePairingPasskey()"),
             section("bool typeTransferInProgress(", "class ServerCallbacks"),
+            section("class ServerCallbacks", "class CommandCallbacks"),
             section("bool rxNotificationReady()", "const char* connectionState()"),
             section("class CommandCallbacks", "class EventCallbacks"),
             section("void finishTyping(", "void initializeDisplay("),
+            section("void activatePairingMode()", "}  // namespace"),
         ]
     )
     with tempfile.TemporaryDirectory(prefix="passmgr-host-tests-") as directory:
@@ -46,6 +51,7 @@ def main():
             f"/I{JSON_INCLUDE}",
             f"/I{temp}",
             f"/I{Path(__file__).parent}",
+            f"/I{ROOT / 'src'}",
             str(Path(__file__).with_name("test_protocol.cpp")),
             f"/Fe:{temp / 'test_protocol.exe'}",
             f"/Fo:{temp / 'test_protocol.obj'}",

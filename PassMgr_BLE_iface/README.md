@@ -35,11 +35,23 @@ to PlatformIO. Omit `-Upload` to only enter the bootloader and display its
 port. The service command is available to any local USB host and does not
 authenticate the computer.
 
+Device Settings can disable the software bootloader command with
+`remoteBootloaderEnabled:false`. The helper reports this condition; restore the
+setting or use the physical BOOT procedure below.
+
 As a fallback, hold BOOT while reconnecting the dongle, release BOOT, and run
 `& $pio run -t upload --upload-port COM5`, replacing `COM5` with the detected
 USB Serial/JTAG port. PlatformIO's 1200-baud touch and port-change waiting are
 disabled. The manual upload leaves the dongle in the bootloader; use the
 restart command below afterward.
+
+The PowerShell helpers identify the runtime CDC/HID interfaces by VID 303A and
+PID 1001 or 82C1. They continue to work with the default Device Settings
+(303A:1001), but cannot find arbitrary custom VID/PID values. Restore defaults
+locally by holding BOOT for 15 seconds after normal startup with no BLE peer
+connected, then reconnect USB. A short press still controls pairing; holding
+BOOT while connecting USB instead enters the ROM bootloader. If custom IDs are
+used, manual bootloader entry and upload remain available as described above.
 
 ### Restart after flashing
 
@@ -68,6 +80,11 @@ PlatformIO release used here does not ship LilyGo's `dongles3` board profile.
 `USE_FSPI_PORT` is required with TFT_eSPI 2.5.43 and the ESP32-S3 Arduino
 core: without it, display initialization accesses an invalid SPI register and
 the board repeatedly resets before USB starts.
+
+The firmware suppresses Arduino-ESP32 and NimBLE's automatic NVS partition
+erase when initialization reports no free pages or an unsupported NVS version.
+This preserves BLE bonds and other data, but storage and BLE may be unavailable
+until the underlying NVS problem is resolved; an early diagnostic is logged.
 
 ## LCD and CPU power management
 
@@ -103,7 +120,7 @@ replace testing BLE and USB timing and stability on the actual device.
 ## Protocol
 
 Discovery, BLE security, GATT UUIDs, request/response JSON, command limits,
-keyboard actions, and the 1.3 USB CDC receive channel are specified in
+keyboard actions, Device Settings, and the USB CDC receive channel are specified in
 [docs/protocol.md](docs/protocol.md).
 
 The key interval can be set from 5 to 500 ms; it defaults to 50 ms after reboot.
@@ -125,9 +142,20 @@ Visual Studio C++ developer command prompt:
 python test\host\run_tests.py
 ```
 
-The tests execute the firmware's parser, USB RX framing/CRC/read lifecycle,
-transfer, and typing code with mocked BLE, Serial, and USB HID; they do not
+The tests execute the firmware's parser, Device Settings and bond management with
+mocked NVS and NimBLE,
+USB RX framing/CRC/read lifecycle, transfer, and typing code with mocked BLE,
+Serial, and USB HID; they do not
 replace testing on the physical device.
+
+For Bond Management hardware verification, use at least two real bonded BLE
+peers, including a peer using a resolvable private address. Check paginated
+listing and names, removal of an inactive peer, then removal of the active peer
+and clearing all bonds. Verify the last response and disconnect, rejection of
+the old keys after reconnect and after power cycling, and pairing only after a
+new BOOT press. Also verify that Device Settings and unrelated bonds survive
+their respective operations. Automated host mocks cannot establish radio
+delivery, real address resolution, or actual NVS persistence.
 
 ### USB RX restart diagnostics
 

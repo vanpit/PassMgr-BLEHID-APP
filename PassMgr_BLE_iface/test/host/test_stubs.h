@@ -5,6 +5,11 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "device_settings.h"
+#include "bond_management.h"
+
+int mockNvsInitResult = ESP_OK;
+extern "C" esp_err_t __real_nvs_flash_init() { return mockNvsInitResult; }
 
 #define KEY_LEFT_GUI 0x83
 #define KEY_UP_ARROW 0xDA
@@ -58,7 +63,22 @@ std::atomic<bool> connected{true}, authenticated{true}, typing{false};
 std::atomic<bool> bootloaderRequested{false}, cpuCommandInProgress{false};
 std::atomic<bool> abortTyping{false}, cancelRequested{false};
 std::atomic<bool> eventsSubscribed{true};
+std::atomic<bool> pairingModeActive{false};
+std::atomic<bool> pairingEndedByAuthentication{false}, connectionWasBonded{false};
+std::atomic<uint32_t> pairingPasskey{0}, pairingStartedMs{0};
+bond_management::Snapshot pairingInitialBonds;
+bool pairingScreenDrawn = false;
+int16_t lastPairingProgressWidth = -1;
+uint16_t lastDisplayedState = UINT16_MAX, lastDisplayedInterval = UINT16_MAX;
+bool pairingLockedMessageActive = false, pairingLockedMessageDrawn = false;
+uint32_t pairingLockedMessageStartedMs = 0;
+std::atomic<bool> bondSessionRevoked{false}, bondDisconnectPending{false};
+std::atomic<uint32_t> bondDisconnectStartedMs{0};
+std::atomic<uint16_t> bondDisconnectHandle{UINT16_MAX};
 std::atomic<uint16_t> negotiatedMtu{517};
+device_settings::Store deviceSettings;
+bool mockSecure = true;
+uint16_t mockMtu = 517;
 std::atomic<uint16_t> connectionHandle{1};
 int jobMux = 0;
 #define portENTER_CRITICAL(mux) ((void)(mux))
@@ -67,6 +87,20 @@ int jobMux = 0;
 #define pdTRUE 1
 int typeTransferMutex = 0;
 int cpuMutex = 0;
+constexpr int LOW = 0, HIGH = 1;
+constexpr int INPUT_PULLUP = 2;
+constexpr int kBootButtonPin = 0;
+constexpr uint32_t PAIRING_TIMEOUT_MS = 60000;
+constexpr uint32_t LCD_DISCONNECT_TIMEOUT_MS = 30000;
+int mockButtonState = HIGH;
+int digitalRead(int) { return mockButtonState; }
+void pinMode(int, int) {}
+bool ensureActiveCpu() { return true; }
+uint32_t generatePairingPasskey() { return 123456; }
+void cancelLcdTimer() {}
+void startLcdTimer(uint32_t) {}
+void lcdRequestWake() {}
+void disableUsbRxOnDisconnect();
 int xSemaphoreTake(int, int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
 int usbRxMutex = 0;
@@ -101,14 +135,35 @@ struct SerialMock {
 } Serial;
 struct EventCharacteristicMock {
   size_t notificationCount = 0;
+  bool fail = false;
   bool notify(const uint8_t* payload, size_t length, uint16_t) {
     ++notificationCount;
+    if (fail) return false;
     lastJson.assign(reinterpret_cast<const char*>(payload), length);
     return true;
   }
 };
 EventCharacteristicMock eventCharacteristicInstance;
 EventCharacteristicMock* eventCharacteristic = &eventCharacteristicInstance;
+class NimBLEConnInfo;
+struct BondServerMock {
+  int disconnects = 0;
+  bool fail = false;
+  bool disconnect(uint16_t) { ++disconnects; return !fail; }
+  bool disconnect(NimBLEConnInfo&) { ++disconnects; return !fail; }
+  void updateConnParams(uint16_t, uint16_t, uint16_t, uint16_t, uint16_t) {}
+};
+using NimBLEServer = BondServerMock;
+BondServerMock bondServer;
+BondServerMock* bleServer = &bondServer;
+
+struct NimBLEAddressMock {
+  ble_addr_t address{};
+  const ble_addr_t* getBase() const { return &address; }
+};
+using NimBLEAddress = NimBLEAddressMock;
+ble_addr_t mockCurrentAddress{};
+ble_addr_t mockOtaAddress{};
 
 TypeJob pendingJob{}, activeJob{};
 bool hasPendingJob = false, hasActiveJob = false;
@@ -124,7 +179,7 @@ size_t typeTransferExpectedBytes = 0, typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
-enum class UsbServiceReply : uint8_t { None, Busy, Boot };
+enum class UsbServiceReply : uint8_t { None, Busy, Boot, BootDisabled };
 UsbServiceReply usbServiceReply = UsbServiceReply::None;
 size_t usbServiceReplyOffset = 0;
 uint32_t usbServiceReplyStartedMs = 0, bootReplySentMs = 0;
@@ -187,10 +242,33 @@ class NimBLECharacteristic {
 
 class NimBLEConnInfo {
  public:
-  bool isEncrypted() const { return true; }
-  bool isAuthenticated() const { return true; }
-  bool isBonded() const { return true; }
-  uint16_t getMTU() const { return 517; }
+  bool isEncrypted() const { return mockSecure; }
+  bool isAuthenticated() const { return mockSecure; }
+  bool isBonded() const { return mockSecure; }
+  uint16_t getMTU() const { return mockMtu; }
+  NimBLEAddressMock getIdAddress() const { return {mockCurrentAddress}; }
+  NimBLEAddressMock getAddress() const { return {mockOtaAddress}; }
+  uint16_t getConnHandle() const { return connectionHandle.load(); }
+};
+
+class NimBLEDevice {
+ public:
+  static bool isBonded(const NimBLEAddress& address) {
+    return std::any_of(mockBonds.begin(), mockBonds.end(),
+                       [&](const ble_addr_t& bond) {
+                         return bond_management::equal(bond, *address.getBase());
+                       });
+  }
+  static void startAdvertising() {}
+};
+
+class NimBLEServerCallbacks {
+ public:
+  virtual ~NimBLEServerCallbacks() = default;
+  virtual void onConnect(NimBLEServer*, NimBLEConnInfo&) {}
+  virtual void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
+  virtual uint32_t onPassKeyDisplay() { return 0; }
+  virtual void onAuthenticationComplete(NimBLEConnInfo&) {}
 };
 
 class NimBLECharacteristicCallbacks {

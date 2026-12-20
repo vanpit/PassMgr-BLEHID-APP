@@ -1,6 +1,6 @@
 # PassMgr BLE / USB HID protocol
 
-Protocol base version **1.0**, with additive **1.2** and **1.3 extensions**, for the
+Protocol base version **1.0**, with additive **1.2**, **1.3**, and **1.4 extensions**, for the
 LilyGo T-Dongle-S3 firmware. The phone is the BLE central and sends commands;
 the dongle is the BLE peripheral and acts as a USB HID keyboard connected to
 the computer. BLE is used only for control and delivery of a user-approved
@@ -22,7 +22,7 @@ them to the display or serial log.
 - The dongle advertises at boot and accepts previously bonded devices using
   their stored keys. New BLE bonding is available only for 60 seconds after
   pressing the physical BOOT button while no authenticated app connection is
-  active. During that window, a fresh six-digit passkey is shown only on the
+  active and Device Settings do not lock pairing. During that window, a fresh six-digit passkey is shown only on the
   dongle's pairing screen; enter it in Android's system pairing prompt.
   Cancelling or timing out aborts an unfinished new pairing. Commands that can
   control the keyboard require an encrypted, authenticated, bonded connection.
@@ -98,12 +98,12 @@ firmware attempts to release all keys and stops the sequence.
 
 Returns `code:"info"`, `deviceId`, `deviceName`, `protocolVersion`,
 `keyIntervalMs`, `maxCommandBytes`, `maxUsernameBytes`, `maxPasswordBytes`,
-and the supported `operations` list, as before. Firmware 1.3 keeps
+and the supported `operations` list, as before. Firmware 1.4 keeps
 `protocolVersion:"1.0"` as the base-version field and reports these extension
 fields. The `operations` list includes the additive `macroCapabilities`
 operation:
 
-- `protocolExtensionVersion:"1.3"`
+- `protocolExtensionVersion:"1.4"`
 - `supportsUsbRx:true` when the negotiated ATT MTU is at least 500; at smaller
   MTUs use `capabilities`/`rxCapabilities` to discover the feature without
   exceeding the legacy 480-byte notification size.
@@ -126,7 +126,7 @@ details while keeping `info` small enough for BLE notifications:
 {"v":1,"id":2,"op":"capabilities"}
 ```
 
-The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.3"`,
+The reply has `code:"capabilities"`, `protocolExtensionVersion:"1.4"`,
 `typeTransferTimeoutMs:30000`, and `minFragmentMtu:81`.
 `supportedKeys` contains `TAB`, `ENTER`, `ESC`, `BACKSPACE`, `SPACE`, `PAGE_UP`,
 `PAGE_DOWN`, `HOME`, `END`, `ARROW_UP`, `ARROW_DOWN`, `ARROW_LEFT`,
@@ -159,7 +159,7 @@ and handle `unsupported_operation` on older firmware.
 {"v":1,"id":3,"op":"macroCapabilities"}
 ```
 
-The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.3"`,
+The reply has `code:"macroCapabilities"`, `protocolExtensionVersion:"1.4"`,
 `supportedModifiers:["CTRL","ALT","SHIFT","WIN","RALT"]`, and
 `supportedKeyRanges:["A-Z","0-9","F1-F12"]`. These ranges denote the individual
 case-sensitive key names `A` through `Z`, `0` through `9`, and `F1` through
@@ -167,6 +167,212 @@ case-sensitive key names `A` through `Z`, `0` through `9`, and `F1` through
 operation keeps the existing responses within the GATT notification limit.
 Request an MTU of at least 483 before reading `info` or `capabilities`; all
 responses are sent as individual notifications, not fragmented responses.
+
+### Device Settings (EXT 1.4)
+
+Device Settings are stored on the dongle, independently of any app or host.
+Discover support through `protocolExtensionVersion` >= `1.4`. Existing `info`
+and `capabilities` operation lists are not expanded. Requests use the existing
+authenticated, encrypted and bonded command channel. Subscribe to `Events`
+before sending them and negotiate an ATT MTU of at least **483**; responses are
+not fragmented. At a smaller MTU the operation is not performed and the dongle
+attempts to return `mtu_too_small` (the error itself must also fit the MTU).
+The group mechanism allows future settings to be read separately.
+
+Read the current stored configuration:
+
+```json
+{"v":1,"id":10,"op":"deviceSettingsGet","group":"usb"}
+```
+
+```json
+{"v":1,"id":10,"ok":true,"code":"deviceSettings","group":"usb","schemaVersion":1,"restartRequired":false,"writable":true,"settings":{"usbVid":12346,"usbPid":4097,"usbManufacturer":"Espressif Systems","usbProduct":"LilyGo T-Dongle S3 (16 MB QD, No PSRAM)"}}
+```
+
+`schemaVersion` versions the persistent configuration independently of the
+protocol. `writable:false` means the storage could not be read or contains a
+newer schema; defaults are used for safety. Explicit reset is allowed for a
+newer schema, but not when storage is inaccessible.
+
+The `usb` group contains:
+
+| Field | Type and allowed values | Default | Restart |
+|---|---|---|---|
+| `usbVid` | integer 1–65534 | 12346 (`0x303A`) | required |
+| `usbPid` | integer 1–65534 | 4097 (`0x1001`) | required |
+| `usbManufacturer` | 1–64 printable ASCII bytes (`0x20`–`0x7E`) | `Espressif Systems` | required |
+| `usbProduct` | 1–64 printable ASCII bytes (`0x20`–`0x7E`) | `LilyGo T-Dongle S3 (16 MB QD, No PSRAM)` | required |
+
+The separate `bootloader` group contains:
+
+| Field | Type | Default | Restart |
+|---|---|---|---|
+| `remoteBootloaderEnabled` | boolean | `true` | not required |
+
+```json
+{"v":1,"id":13,"op":"deviceSettingsGet","group":"bootloader"}
+{"v":1,"id":14,"op":"deviceSettingsSet","group":"bootloader","settings":{"remoteBootloaderEnabled":false}}
+```
+
+The read reply uses `code:"deviceSettings"` and contains
+`"settings":{"remoteBootloaderEnabled":true}` by default. A partial set accepts
+only fields belonging to the selected group. The setting is applied immediately
+after a successful NVS write. An older record missing this field defaults to
+`true` without changing the other fields. Resetting Device Settings from any
+group restores all settings, including this flag, not just the selected group.
+
+The separate `pairing` group contains:
+
+| Field | Type | Default | Restart |
+|---|---|---|---|
+| `pairingLocked` | boolean | `false` | not required |
+
+```json
+{"v":1,"id":15,"op":"deviceSettingsGet","group":"pairing"}
+{"v":1,"id":16,"op":"deviceSettingsSet","group":"pairing","settings":{"pairingLocked":true}}
+```
+
+The read reply contains `"settings":{"pairingLocked":false}` by default.
+After a successful write, `true` immediately closes an open pairing window,
+aborts an unfinished new pairing, and prevents new pairing attempts, including
+attempts initiated over BLE. Pressing BOOT to open the window displays
+`PAIRING LOCKED`. Existing bonded devices and authenticated connections remain
+usable, including Bond Management. Changing this flag never deletes bonds.
+An older record missing the field defaults to `false`; resetting Device Settings
+also restores `false`.
+
+Use only USB identifiers that the user is authorized to use. The defaults are
+from the pinned Arduino-ESP32 2.0.17 variant and existing board name; the
+board definition's `0x82C1` hardware ID is not the default USB descriptor PID.
+The USB serial number, HID descriptors, interface layout and CDC protocol are
+unchanged.
+
+Update one or more fields atomically:
+
+```json
+{"v":1,"id":11,"op":"deviceSettingsSet","group":"usb","settings":{"usbVid":4660,"usbPid":22136}}
+```
+
+Reset just Device Settings, without deleting BLE bonds or other NVS data:
+
+```json
+{"v":1,"id":12,"op":"deviceSettingsReset","group":"usb"}
+```
+
+Both operations reply, for example:
+
+```json
+{"v":1,"id":11,"ok":true,"code":"deviceSettingsUpdated","group":"usb","restartRequired":true}
+```
+
+The entire update is validated before a single NVS record is committed. An empty
+update, unknown field or invalid value returns `invalid_settings`; an unknown
+or missing group returns `invalid_settings_group`; storage errors return
+`settings_storage_error`. No NVS write occurs when values are unchanged.
+Missing fields in an older saved record use defaults without discarding other
+valid fields; invalid records use defaults. A newer unknown schema is never
+overwritten by a normal set. A reset explicitly replaces it with defaults.
+
+`deviceSettingsGet` reports the saved configuration, not necessarily the USB
+descriptors currently in use. `restartRequired` compares restart-sensitive
+settings against those applied at boot, so reverting all changes before restart
+clears it. Changing only `remoteBootloaderEnabled` or `pairingLocked` does not require a restart;
+`restartRequired` can still be true when an unrelated USB change is pending.
+**No operation automatically restarts the dongle**: after the
+acknowledgment, disconnect and reconnect USB to apply changes. Reading settings
+and BLE connections never restart it. Losing a notification does not imply a
+failed write; read the settings again. No configuration change is made without
+an Events subscription.
+
+For local recovery without an app, release BOOT after normal startup, ensure no
+BLE peer is connected, then press and hold BOOT for 15 seconds. The usual
+pairing toggle still occurs on the initial press unless pairing is locked; an active BLE connection
+prevents the reset. Release BOOT and reconnect USB to apply defaults. A result
+is logged to CDC when available. This does not erase bonds or enter the
+bootloader; holding BOOT while plugging in instead enters the ROM bootloader.
+
+### Bond Management (EXT 1.4)
+
+This module is independent of Device Settings. It requires the existing
+encrypted, authenticated, bonded connection, an `Events` subscription and an
+ATT MTU of at least **300**. Support is indicated by EXT 1.4; preliminary 1.4
+firmware containing only Device Settings may return `unsupported_operation`.
+The existing `capabilities` response is unchanged.
+
+Retrieve a page, beginning at offset zero:
+
+```json
+{"v":1,"id":20,"op":"bondedDevicesGet","offset":0}
+```
+
+```json
+{"v":1,"id":20,"ok":true,"code":"bondedDevices","offset":0,"total":1,"metadataAvailable":true,"next":null,"devices":[{"bondId":"1:12:34:56:78:9A:BC","address":"12:34:56:78:9A:BC","addressType":1,"current":true,"name":null}]}
+```
+
+`offset` defaults to zero. Follow `next` until it is `null`. The dongle packs
+as many entries as fit the negotiated MTU minus 3, capped at 511 notification
+bytes. Offsets are indices into the current NimBLE store, not persistent
+cursors; restart pagination after any bonding or removal. An offset beyond
+`total` returns `invalid_page`. At an MTU below 300, the operation is rejected
+with `mtu_too_small` if that response itself fits.
+
+The NimBLE bond store is the sole source of paired identities. `bondId` combines
+the numeric address type and uppercase identity address, separated by a colon.
+It is stable for the lifetime of that bond, not necessarily after re-pairing.
+`addressType` is NimBLE's numeric identity-address type (normally 0 public or
+1 random). `current` compares this identity with the connection's resolved
+peer identity, not its temporary over-the-air RPA. Both address and ID are
+sensitive identifiers; treat them accordingly.
+
+NimBLE-Arduino 2.6.0 does not store peer names in its bond records. A name is
+optional client-supplied metadata, never used for authorization. Set or clear
+one independently:
+
+```json
+{"v":1,"id":21,"op":"bondedDeviceSetName","bondId":"1:12:34:56:78:9A:BC","name":"My phone"}
+{"v":1,"id":22,"op":"bondedDeviceSetName","bondId":"1:12:34:56:78:9A:BC","name":null}
+```
+
+The reply is `code:"bond_name_updated"`. Names are 1–24 printable ASCII bytes;
+`null` removes a name. They are stored in the separate NVS namespace
+`passmgr_names`, and missing names appear as `null`. Metadata is reconciled
+against the NimBLE store on startup and before management operations. Orphan
+names are deleted; names are also removed before deleting their bonds.
+`metadataAvailable:false` means names could not be read or reconciled, but the
+bond list remains available. Mutations are refused with `bond_metadata_error`
+until metadata storage is accessible, rather than leaving orphan metadata.
+Invalid names return `invalid_bond_name`.
+
+Remove one identity or clear all identities:
+
+```json
+{"v":1,"id":23,"op":"bondedDeviceRemove","bondId":"1:12:34:56:78:9A:BC"}
+{"v":1,"id":24,"op":"bondedDevicesClear"}
+```
+
+```json
+{"v":1,"id":23,"ok":true,"code":"bond_removed","removed":1,"disconnecting":true}
+```
+
+Clear uses `code:"bonds_cleared"`. A missing identity returns `bond_not_found`;
+NimBLE store errors return `bond_storage_error`. `removed` counts confirmed
+removals and `disconnecting` says whether the active session is being closed.
+Clear is not transactional: a storage or power failure may leave some bonds
+removed and others intact; retry after resolving the error. A failed removal
+can also have removed some associated records. Names removed before a failed
+bond deletion can be set again.
+
+When the active identity is removed, or all identities are cleared, further
+commands are blocked immediately, pending typing and USB RX are stopped, and
+the pairing window is closed. The dongle deletes NimBLE's records, queues the
+result notification, waits 300 ms to allow transmission, and disconnects. On
+a storage error involving the active identity it also disconnects fail-closed.
+Notifications do not provide an application-level acknowledgment, so delivery
+cannot be guaranteed after a radio failure; a lost response does not imply the
+deletion failed. The removed keys cannot authenticate a later connection.
+No new pairing window is opened: the BOOT button remains necessary. Neither
+bond deletion nor metadata cleanup resets Device Settings, and a Device Settings
+reset does not delete bonds. No restart is required.
 
 ### `ping` and `status`
 
@@ -385,8 +591,8 @@ passed the same validation as an unfragmented `type`.
 
 ### USB CDC reverse text channel (extension 1.3)
 
-The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware 1.3
-advertises `protocolExtensionVersion:"1.3"`; at ATT MTU 500 or greater `info`
+The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware 1.4
+advertises `protocolExtensionVersion:"1.4"`; at ATT MTU 500 or greater `info`
 also includes `supportsUsbRx:true`. `rxCapabilities` always returns the support
 flag, detailed limits, and operation list. All seven
 operations below are additive. Older applications can continue using their
@@ -428,7 +634,10 @@ The standalone local CDC line `PASSMGR-BOOTLOADER\n` requests the ROM
 bootloader independently of BLE connection or authentication. The entire
 line must match exactly; bytes inside a frame, including a discarded frame,
 are never interpreted as a service command. Service-command recognition
-ignores an overlong line through LF. The firmware responds
+ignores an overlong line through LF. If `remoteBootloaderEnabled` is `false`,
+the firmware rejects the command immediately with
+`PASSMGR-ERROR BOOTLOADER_DISABLED\n`, without restarting. The physical BOOT
+button remains available. When enabled, the firmware responds
 `PASSMGR-ERROR BUSY\n` if HID typing or a
 queued job, a fragmented type upload, the USB receiver, an incomplete frame,
 or a pending RX message is active. The receiver must be disabled first.
@@ -466,7 +675,7 @@ negotiated MTU. If it cannot fit even a read response, `rxRead` returns
 ```
 
 `rxCapabilities` responds with `code:"rxCapabilities"`,
-`protocolExtensionVersion:"1.3"`, `supportsUsbRx:true`, `maxMessageBytes:32768`,
+`protocolExtensionVersion:"1.4"`, `supportsUsbRx:true`, `maxMessageBytes:32768`,
 `timeoutMs:30000`, `encoding:"UTF-8"`, the framing string, current `attMtu`,
 `maxNotificationBytes` (`min(attMtu-3, 511)`), `maxResponseJsonBytes:511`,
 `minReadMtu:138`, CRC32 variant/representation, and the six receiver
@@ -597,7 +806,7 @@ is aborted.
 
 ## Compatibility and extension
 
-The 1.2 and 1.3 extensions are additive: existing operations, UUIDs, request
+The 1.2, 1.3 and 1.4 extensions are additive: existing operations, UUIDs, request
 formats, `v:1`, and the meaning of existing actions remain unchanged. A 1.0,
 1.1, or 1.2 client can continue sending the same requests without modification.
 New clients should

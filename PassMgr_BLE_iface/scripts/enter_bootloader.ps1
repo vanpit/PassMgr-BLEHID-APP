@@ -32,6 +32,9 @@ try {
             if ($line -ceq 'PASSMGR-ERROR BUSY') {
                 throw 'Dongiel jest zajęty. Wyłącz odbiornik i zakończ wszystkie transfery.'
             }
+            if ($line -ceq 'PASSMGR-ERROR BOOTLOADER_DISABLED') {
+                throw 'Programowe wejście w bootloader jest wyłączone. Włącz je w Device Settings lub użyj przycisku BOOT przy podłączaniu dongla.'
+            }
         }
         catch [System.TimeoutException] { }
     }

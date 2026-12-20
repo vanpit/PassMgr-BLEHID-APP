@@ -8,11 +8,20 @@
 #include <esp_heap_caps.h>
 #include <esp_random.h>
 #include <esp_system.h>
+#include "device_settings.h"
+#include "bond_management.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+
+// Register CDC after the core's USB event loop exists, but before USB.begin().
+USBCDC& passMgrSerial() {
+  static USBCDC serial(0);
+  return serial;
+}
+#define Serial passMgrSerial()
 
 namespace {
 
@@ -53,6 +62,7 @@ constexpr uint32_t LCD_STARTUP_TIMEOUT_MS = 300000;    // No app connection sinc
 constexpr uint32_t LCD_DISCONNECT_TIMEOUT_MS = 30000;  // Grace period after disconnect.
 constexpr uint32_t PAIRING_TIMEOUT_MS = 60000;
 constexpr uint32_t kButtonDebounceMs = 35;
+constexpr uint32_t kSettingsResetHoldMs = 15000;
 // ST7735 datasheet: minimum 120 ms between SLPIN and SLPOUT, and 120 ms after
 // SLPOUT before the panel output is stable.
 constexpr uint32_t kLcdSleepInSettleMs = 120;
@@ -90,6 +100,7 @@ struct TypeJob {
 TFT_eSPI display;
 USBHIDKeyboard keyboard;
 USBHID shortcutHid;
+device_settings::Store deviceSettings;
 NimBLEServer* bleServer = nullptr;
 NimBLECharacteristic* commandCharacteristic = nullptr;
 NimBLECharacteristic* eventCharacteristic = nullptr;
@@ -105,11 +116,16 @@ std::atomic<bool> cancelRequested{false};
 std::atomic<bool> pairingModeActive{false};
 std::atomic<bool> pairingEndedByAuthentication{false};
 std::atomic<bool> connectionWasBonded{false};
+std::atomic<bool> bondSessionRevoked{false};
+std::atomic<bool> bondDisconnectPending{false};
+std::atomic<uint32_t> bondDisconnectStartedMs{0};
+std::atomic<uint16_t> bondDisconnectHandle{UINT16_MAX};
 std::atomic<uint16_t> keyIntervalMs{kDefaultKeyIntervalMs};
 std::atomic<uint16_t> connectionHandle{UINT16_MAX};
 std::atomic<uint16_t> negotiatedMtu{23};
 std::atomic<uint32_t> pairingPasskey{0};
 std::atomic<uint32_t> pairingStartedMs{0};
+bond_management::Snapshot pairingInitialBonds;
 
 portMUX_TYPE jobMux = portMUX_INITIALIZER_UNLOCKED;
 TypeJob pendingJob{};
@@ -129,6 +145,9 @@ uint16_t lastDisplayedState = UINT16_MAX;
 uint16_t lastDisplayedInterval = UINT16_MAX;
 bool pairingScreenDrawn = false;
 int16_t lastPairingProgressWidth = -1;
+bool pairingLockedMessageActive = false;
+bool pairingLockedMessageDrawn = false;
+uint32_t pairingLockedMessageStartedMs = 0;
 
 StaticSemaphore_t cpuMutexStorage;
 SemaphoreHandle_t cpuMutex = nullptr;
@@ -145,7 +164,7 @@ SemaphoreHandle_t usbRxMutex = nullptr;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
 std::atomic<bool> bootloaderRequested{false};
-enum class UsbServiceReply : uint8_t { None, Busy, Boot };
+enum class UsbServiceReply : uint8_t { None, Busy, Boot, BootDisabled };
 UsbServiceReply usbServiceReply = UsbServiceReply::None;
 size_t usbServiceReplyOffset = 0;
 uint32_t usbServiceReplyStartedMs = 0;
@@ -621,8 +640,10 @@ void respondUsbRxError(const char* code) {
 
 void requestUsbBootloader(uint32_t now) {
   bool accepted = false;
-  if (xSemaphoreTake(cpuMutex, 0) == pdTRUE) {
-    if (!cpuCommandInProgress.load() &&
+  bool disabled = !deviceSettings.remoteBootloaderEnabled();
+  if (!disabled && xSemaphoreTake(cpuMutex, 0) == pdTRUE) {
+    disabled = !deviceSettings.remoteBootloaderEnabled();
+    if (!disabled && !cpuCommandInProgress.load() &&
         xSemaphoreTake(typeTransferMutex, 0) == pdTRUE) {
       if (xSemaphoreTake(usbRxMutex, 0) == pdTRUE) {
         portENTER_CRITICAL(&jobMux);
@@ -645,7 +666,8 @@ void requestUsbBootloader(uint32_t now) {
   if (accepted) {
     keyboard.releaseAll();
   }
-  usbServiceReply = accepted ? UsbServiceReply::Boot : UsbServiceReply::Busy;
+  usbServiceReply = disabled ? UsbServiceReply::BootDisabled
+                             : (accepted ? UsbServiceReply::Boot : UsbServiceReply::Busy);
   usbServiceReplyOffset = 0;
   usbServiceReplyStartedMs = now;
   bootReplySentMs = 0;
@@ -665,7 +687,9 @@ void serviceUsbBootReply() {
   }
   const char* reply = usbServiceReply == UsbServiceReply::Boot
                           ? "PASSMGR-BOOTLOADER-OK\n"
-                          : "PASSMGR-ERROR BUSY\n";
+                          : (usbServiceReply == UsbServiceReply::BootDisabled
+                                 ? "PASSMGR-ERROR BOOTLOADER_DISABLED\n"
+                                 : "PASSMGR-ERROR BUSY\n");
   const size_t length = strlen(reply);
   if (tud_cdc_n_connected(0)) {
     usbServiceReplyOffset += tud_cdc_n_write(
@@ -892,7 +916,7 @@ void sendUsbRxCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "rxCapabilities";
-  response["protocolExtensionVersion"] = "1.3";
+  response["protocolExtensionVersion"] = "1.4";
   response["supportsUsbRx"] = true;
   response["maxMessageBytes"] = kMaxUsbRxMessageBytes;
   response["timeoutMs"] = kUsbRxTimeoutMs;
@@ -1200,7 +1224,7 @@ void sendStatusEvent() {
 }
 
 bool pairingAvailableAt(uint32_t now) {
-  return pairingModeActive.load() &&
+  return !deviceSettings.pairingLocked() && pairingModeActive.load() &&
          now - pairingStartedMs.load() < PAIRING_TIMEOUT_MS;
 }
 
@@ -1263,6 +1287,23 @@ void drawPairingScreen(uint32_t now) {
 }
 
 void displayStatus() {
+  if (pairingLockedMessageActive) {
+    if (millis() - pairingLockedMessageStartedMs < 2500) {
+      if (!pairingLockedMessageDrawn) {
+        display.fillScreen(TFT_BLACK);
+        display.setTextSize(1);
+        display.setTextColor(TFT_YELLOW, TFT_BLACK);
+        display.setCursor(4, 25);
+        display.println("PAIRING LOCKED");
+        pairingLockedMessageDrawn = true;
+      }
+      return;
+    }
+    pairingLockedMessageActive = false;
+    pairingLockedMessageDrawn = false;
+    lastDisplayedState = UINT16_MAX;
+    lastDisplayedInterval = UINT16_MAX;
+  }
   if (pairingModeActive.load()) {
     drawPairingScreen(millis());
     return;
@@ -1705,6 +1746,272 @@ bool parseTypeJob(JsonDocument& request, uint32_t requestId, TypeJob& job, const
   return true;
 }
 
+void clearTypeTransferOnDisconnect();
+
+bool sendBondJson(JsonDocument& response) {
+  char payload[512];
+  const size_t size = serializeJson(response, payload, sizeof(payload));
+  const uint16_t mtu = negotiatedMtu.load();
+  if (response.overflowed() || size == 0 || size >= sizeof(payload) ||
+      mtu <= 3 || size > mtu - 3 || eventCharacteristic == nullptr ||
+      !connected.load() || !eventsSubscribed.load()) {
+    Serial.println("PassMgr bonds: response unavailable or exceeds MTU");
+    return false;
+  }
+  if (!eventCharacteristic->notify(reinterpret_cast<const uint8_t*>(payload), size,
+                                   connectionHandle.load())) {
+    Serial.println("PassMgr bonds: notification failed");
+    return false;
+  }
+  return true;
+}
+
+void revokeCurrentBondSession() {
+  bondSessionRevoked.store(true);
+  authenticated.store(false);
+  abortTyping.store(true);
+  cancelRequested.store(false);
+  clearTypeTransferOnDisconnect();
+  disableUsbRxOnDisconnect();
+  pairingModeActive.store(false);
+}
+
+void scheduleBondDisconnect(uint16_t handle) {
+  bondDisconnectHandle.store(handle);
+  bondDisconnectStartedMs.store(millis());
+  bondDisconnectPending.store(true);
+}
+
+void serviceBondDisconnect() {
+  if (!bondDisconnectPending.load() ||
+      millis() - bondDisconnectStartedMs.load() < bond_management::kDisconnectGraceMs) {
+    return;
+  }
+  if (!connected.load() || connectionHandle.load() != bondDisconnectHandle.load()) {
+    bondDisconnectPending.store(false);
+    return;
+  }
+  if (bleServer == nullptr || !bleServer->disconnect(bondDisconnectHandle.load())) {
+    Serial.println("PassMgr bonds: disconnect failed; retrying");
+    bondDisconnectStartedMs.store(millis());
+  } else {
+    bondDisconnectPending.store(false);
+  }
+}
+
+void handleBondManagement(JsonDocument& request, uint32_t requestId,
+                          const char* operation, NimBLEConnInfo& info) {
+  if (negotiatedMtu.load() < bond_management::kMinMtu) {
+    sendResponse(requestId, false, "mtu_too_small");
+    return;
+  }
+  if (!eventsSubscribed.load()) {
+    Serial.println("PassMgr bonds: Events subscription required");
+    return;
+  }
+  bond_management::Snapshot snapshot;
+  if (!snapshot.read()) {
+    sendResponse(requestId, false, "bond_storage_error");
+    return;
+  }
+  bond_management::Metadata metadata;
+  const bool metadataReady = metadata.load() && metadata.reconcile(snapshot);
+  const ble_addr_t currentAddress = *info.getIdAddress().getBase();
+
+  if (strcmp(operation, "bondedDevicesGet") == 0) {
+    JsonVariantConst offsetValue = request["offset"];
+    if (!offsetValue.isUnbound() && !offsetValue.is<uint16_t>()) {
+      sendResponse(requestId, false, "invalid_page");
+      return;
+    }
+    const unsigned offset = offsetValue.isUnbound() ? 0 : offsetValue.as<uint16_t>();
+    if (offset > static_cast<unsigned>(snapshot.count)) {
+      sendResponse(requestId, false, "invalid_page");
+      return;
+    }
+    JsonDocument response;
+    response["v"] = 1;
+    response["id"] = requestId;
+    response["ok"] = true;
+    response["code"] = "bondedDevices";
+    response["offset"] = offset;
+    response["total"] = snapshot.count;
+    response["metadataAvailable"] = metadataReady;
+    response["next"] = nullptr;
+    JsonArray devices = response["devices"].to<JsonArray>();
+    unsigned next = offset;
+    for (; next < static_cast<unsigned>(snapshot.count); ++next) {
+      const ble_addr_t& address = snapshot.addresses[next];
+      char id[22];
+      char text[18];
+      bond_management::bondId(address, id);
+      bond_management::addressText(address, text);
+      JsonObject entry = devices.add<JsonObject>();
+      entry["bondId"] = std::string(id);
+      entry["address"] = std::string(text);
+      entry["addressType"] = address.type;
+      entry["current"] = bond_management::equal(address, currentAddress);
+      JsonVariantConst name = metadataReady ? metadata.name(address) : JsonVariantConst();
+      if (name.isUnbound()) entry["name"] = nullptr;
+      else entry["name"] = name;
+      if (next + 1 < static_cast<unsigned>(snapshot.count)) response["next"] = next + 1;
+      else response["next"] = nullptr;
+      const size_t attLimit = negotiatedMtu.load() - 3;
+      const size_t replyLimit = attLimit < 511 ? attLimit : 511;
+      if (response.overflowed() || measureJson(response) > replyLimit) {
+        devices.remove(devices.size() - 1);
+        response["next"] = next;
+        break;
+      }
+    }
+    if (next == offset && next < static_cast<unsigned>(snapshot.count)) {
+      sendResponse(requestId, false, "mtu_too_small");
+    } else {
+      sendBondJson(response);
+    }
+    return;
+  }
+  if (!metadataReady) {
+    sendResponse(requestId, false, "bond_metadata_error");
+    return;
+  }
+  if (strcmp(operation, "bondedDeviceSetName") == 0) {
+    const int index = bond_management::find(snapshot, request["bondId"].as<JsonString>());
+    if (index < 0) {
+      sendResponse(requestId, false, "bond_not_found");
+      return;
+    }
+    JsonVariantConst name = request["name"];
+    if (name.isUnbound() || (!name.isNull() && !bond_management::validName(name))) {
+      sendResponse(requestId, false, "invalid_bond_name");
+    } else if (!metadata.set(snapshot.addresses[index], name)) {
+      sendResponse(requestId, false, "bond_metadata_error");
+    } else {
+      sendResponse(requestId, true, "bond_name_updated");
+    }
+    return;
+  }
+  int selected = -1;
+  if (strcmp(operation, "bondedDeviceRemove") == 0) {
+    selected = bond_management::find(snapshot, request["bondId"].as<JsonString>());
+    if (selected < 0) {
+      sendResponse(requestId, false, "bond_not_found");
+      return;
+    }
+  }
+  bool revoked = false;
+  bool failed = false;
+  const char* failureCode = "bond_storage_error";
+  int removed = 0;
+  for (int pass = 0; pass < 2 && !failed; ++pass) {
+    for (int i = 0; i < snapshot.count; ++i) {
+      if (selected >= 0 && selected != i) continue;
+      const ble_addr_t& address = snapshot.addresses[i];
+      const bool current = bond_management::equal(address, currentAddress);
+      if (current != (pass == 1)) continue;
+      if (!metadata.remove(address)) {
+        failureCode = "bond_metadata_error";
+        failed = true;
+        break;
+      }
+      if (current) {
+        revokeCurrentBondSession();
+        revoked = true;
+      }
+      if (!bond_management::erase(address)) {
+        failed = true;
+        break;
+      }
+      ++removed;
+    }
+  }
+  if (selected < 0 && !revoked) {
+    revokeCurrentBondSession();
+    revoked = true;
+  }
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = !failed;
+  response["code"] = failed ? failureCode
+                              : (selected >= 0 ? "bond_removed" : "bonds_cleared");
+  response["removed"] = removed;
+  response["disconnecting"] = revoked;
+  sendBondJson(response);
+  if (revoked) scheduleBondDisconnect(info.getConnHandle());
+}
+
+void enforcePairingLock() {
+  if (!deviceSettings.pairingLocked()) return;
+  if (pairingModeActive.exchange(false)) {
+    pairingEndedByAuthentication.store(true);
+  }
+  if (connected.load() && !authenticated.load() && !connectionWasBonded.load() &&
+      bleServer != nullptr && !bleServer->disconnect(connectionHandle.load())) {
+    Serial.println("PassMgr pairing: disconnect failed");
+  }
+}
+
+void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char* operation) {
+  if (negotiatedMtu.load() < device_settings::kMinSettingsMtu) {
+    sendResponse(requestId, false, "mtu_too_small");
+    return;
+  }
+  if (!eventsSubscribed.load()) {
+    Serial.println("PassMgr settings: Events subscription required");
+    return;
+  }
+  JsonString group = request["group"].as<JsonString>();
+  const char* groupName = nullptr;
+  if (group == JsonString("usb")) groupName = "usb";
+  else if (group == JsonString("bootloader")) groupName = "bootloader";
+  else if (group == JsonString("pairing")) groupName = "pairing";
+  if (groupName == nullptr) {
+    sendResponse(requestId, false, "invalid_settings_group");
+    return;
+  }
+  if (strcmp(operation, "deviceSettingsGet") == 0) {
+    JsonDocument response;
+    response["v"] = 1;
+    response["id"] = requestId;
+    response["ok"] = true;
+    response["code"] = "deviceSettings";
+    response["group"] = groupName;
+    response["schemaVersion"] = device_settings::kSchemaVersion;
+    response["restartRequired"] = deviceSettings.restartRequired();
+    response["writable"] = deviceSettings.writable();
+    device_settings::encode(response["settings"].to<JsonObject>(), deviceSettings.current(),
+                            groupName);
+    sendJson(response);
+    return;
+  }
+  if (strcmp(operation, "deviceSettingsSet") == 0) {
+    JsonObjectConst values = request["settings"].as<JsonObjectConst>();
+    device_settings::Settings candidate = deviceSettings.current();
+    if (values.isNull() || values.size() == 0 ||
+        !device_settings::update(candidate, values, true, groupName)) {
+      sendResponse(requestId, false, "invalid_settings");
+      return;
+    }
+    if (!deviceSettings.save(candidate)) {
+      sendResponse(requestId, false, "settings_storage_error");
+      return;
+    }
+  } else if (!deviceSettings.reset()) {
+    sendResponse(requestId, false, "settings_storage_error");
+    return;
+  }
+  enforcePairingLock();
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "deviceSettingsUpdated";
+  response["group"] = groupName;
+  response["restartRequired"] = deviceSettings.restartRequired();
+  sendJson(response);
+}
+
 void sendInfo(uint32_t requestId) {
   JsonDocument response;
   response["v"] = 1;
@@ -1714,7 +2021,7 @@ void sendInfo(uint32_t requestId) {
   response["deviceId"] = deviceId;
   response["deviceName"] = deviceName;
   response["protocolVersion"] = "1.0";
-  response["protocolExtensionVersion"] = "1.3";
+  response["protocolExtensionVersion"] = "1.4";
   if (negotiatedMtu.load() >= 500) {
     response["supportsUsbRx"] = true;
   }
@@ -1745,7 +2052,7 @@ void sendCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "capabilities";
-  response["protocolExtensionVersion"] = "1.3";
+  response["protocolExtensionVersion"] = "1.4";
   response["typeTransferTimeoutMs"] = kTypeTransferTimeoutMs;
   response["minFragmentMtu"] = kMinFragmentMtu;
   response["supportsShortcuts"] = true;
@@ -1797,7 +2104,7 @@ void sendMacroCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "macroCapabilities";
-  response["protocolExtensionVersion"] = "1.3";
+  response["protocolExtensionVersion"] = "1.4";
   JsonArray modifiers = response["supportedModifiers"].to<JsonArray>();
   modifiers.add("CTRL");
   modifiers.add("ALT");
@@ -2044,6 +2351,11 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
       return;
     }
     const bool peerWasBonded = NimBLEDevice::isBonded(info.getIdAddress());
+    if (!peerWasBonded && !pairingInitialBonds.read()) {
+      Serial.println("PassMgr pairing: could not read existing bonds");
+      server->disconnect(info);
+      return;
+    }
     connectionHandle.store(info.getConnHandle());
     negotiatedMtu.store(info.getMTU());
     connected.store(true);
@@ -2068,6 +2380,8 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     connectionWasBonded.store(false);
     eventsSubscribed.store(false);
     connectionHandle.store(UINT16_MAX);
+    bondDisconnectPending.store(false);
+    bondSessionRevoked.store(false);
     abortTyping.store(true);
     cancelRequested.store(false);
     clearTypeTransferOnDisconnect();
@@ -2089,13 +2403,39 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
   }
 
   void onAuthenticationComplete(NimBLEConnInfo& info) override {
-    const bool secure = info.isEncrypted() && info.isAuthenticated() && info.isBonded();
+    if (deviceSettings.pairingLocked() && !connectionWasBonded.load()) {
+      const NimBLEAddress address = info.getIdAddress();
+      for (int i = 0; i < pairingInitialBonds.count; ++i) {
+        if (bond_management::equal(pairingInitialBonds.addresses[i], *address.getBase())) {
+          connectionWasBonded.store(true);
+          break;
+        }
+      }
+    }
+    if (deviceSettings.pairingLocked() && !connectionWasBonded.load()) {
+      bondSessionRevoked.store(true);
+      authenticated.store(false);
+      disableUsbRxOnDisconnect();
+      const NimBLEAddress address = info.getIdAddress();
+      if (NimBLEDevice::isBonded(address) &&
+          !bond_management::erase(*address.getBase())) {
+        Serial.println("PassMgr pairing: failed to remove blocked bond");
+      }
+      bleServer->disconnect(info);
+      sendStatusEvent();
+      return;
+    }
+    const bool secure = !bondSessionRevoked.load() &&
+                        info.isEncrypted() && info.isAuthenticated() && info.isBonded();
     authenticated.store(secure);
     if (!secure) {
       disableUsbRxOnDisconnect();
       bleServer->disconnect(info);
-    } else if (pairingModeActive.exchange(false)) {
-      pairingEndedByAuthentication.store(true);
+    } else {
+      connectionWasBonded.store(true);
+      if (pairingModeActive.exchange(false)) {
+        pairingEndedByAuthentication.store(true);
+      }
     }
     sendStatusEvent();
   }
@@ -2104,7 +2444,8 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
 class CommandCallbacks final : public NimBLECharacteristicCallbacks {
  public:
   void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& info) override {
-    if (!info.isEncrypted() || !info.isAuthenticated() || !info.isBonded()) {
+    if (bondSessionRevoked.load() || !info.isEncrypted() ||
+        !info.isAuthenticated() || !info.isBonded()) {
       sendResponse(0, false, "authentication_required");
       return;
     }
@@ -2178,6 +2519,15 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       handleUsbRxCommit(request, requestId);
     } else if (strcmp(operation, "rxCancel") == 0) {
       handleUsbRxCancel(requestId);
+    } else if (strcmp(operation, "deviceSettingsGet") == 0 ||
+               strcmp(operation, "deviceSettingsSet") == 0 ||
+               strcmp(operation, "deviceSettingsReset") == 0) {
+      handleDeviceSettings(request, requestId, operation);
+    } else if (strcmp(operation, "bondedDevicesGet") == 0 ||
+               strcmp(operation, "bondedDeviceRemove") == 0 ||
+               strcmp(operation, "bondedDevicesClear") == 0 ||
+               strcmp(operation, "bondedDeviceSetName") == 0) {
+      handleBondManagement(request, requestId, operation, info);
     } else if (strcmp(operation, "ping") == 0) {
       sendResponse(requestId, true, "pong");
     } else if (strcmp(operation, "status") == 0) {
@@ -2393,7 +2743,15 @@ void initializeDisplay() {
 }
 
 void initializeBluetooth() {
-  NimBLEDevice::init(deviceName);
+  if (!NimBLEDevice::init(deviceName)) {
+    Serial.println("PassMgr BLE initialization failed");
+    return;
+  }
+  bond_management::Snapshot bonds;
+  bond_management::Metadata metadata;
+  if (!bonds.read() || !metadata.load() || !metadata.reconcile(bonds)) {
+    Serial.println("PassMgr bonds: metadata reconciliation failed");
+  }
   NimBLEDevice::setMTU(517);
   NimBLEDevice::setSecurityAuth(true, true, true);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
@@ -2428,7 +2786,16 @@ void initializeBluetooth() {
 }
 
 void activatePairingMode() {
-  if ((connected.load() && authenticated.load()) || pairingModeActive.load()) {
+  if (deviceSettings.pairingLocked()) {
+    pairingLockedMessageActive = true;
+    pairingLockedMessageDrawn = false;
+    pairingLockedMessageStartedMs = millis();
+    startLcdTimer(LCD_DISCONNECT_TIMEOUT_MS);
+    lcdRequestWake();
+    return;
+  }
+  if (bleServer == nullptr || (connected.load() && authenticated.load()) ||
+      pairingModeActive.load()) {
     return;
   }
   if (!ensureActiveCpu()) {
@@ -2436,6 +2803,11 @@ void activatePairingMode() {
     return;
   }
 
+  xSemaphoreTake(cpuMutex, portMAX_DELAY);
+  if (deviceSettings.pairingLocked() || (connected.load() && authenticated.load())) {
+    xSemaphoreGive(cpuMutex);
+    return;
+  }
   pairingPasskey.store(generatePairingPasskey());
   pairingStartedMs.store(millis());
   pairingEndedByAuthentication.store(false);
@@ -2443,6 +2815,7 @@ void activatePairingMode() {
   lastDisplayedState = UINT16_MAX;
   lastDisplayedInterval = UINT16_MAX;
   pairingModeActive.store(true);
+  xSemaphoreGive(cpuMutex);
   cancelLcdTimer();
   lcdRequestWake();
 }
@@ -2488,6 +2861,8 @@ void serviceBootButton() {
   static int lastRawState = HIGH;
   static int stableState = HIGH;
   static uint32_t lastRawChangeMs = 0;
+  static uint32_t pressedMs = 0;
+  static bool resetHandled = false;
 
   const uint32_t now = millis();
   const int rawState = digitalRead(kBootButtonPin);
@@ -2495,19 +2870,34 @@ void serviceBootButton() {
     lastRawState = rawState;
     lastRawChangeMs = now;
   }
-  if (now - lastRawChangeMs < kButtonDebounceMs || rawState == stableState) {
-    return;
+  if (now - lastRawChangeMs >= kButtonDebounceMs && rawState != stableState) {
+    stableState = rawState;
+    if (stableState == LOW) {
+      pressedMs = now;
+      resetHandled = false;
+      if (!(connected.load() && authenticated.load())) {
+        if (pairingModeActive.load()) {
+          pairingModeActive.store(false);
+          finishPairingMode(true);
+        } else {
+          activatePairingMode();
+        }
+      }
+    }
   }
-
-  stableState = rawState;
-  if (stableState != LOW || (connected.load() && authenticated.load())) {
-    return;
-  }
-  if (pairingModeActive.load()) {
-    pairingModeActive.store(false);
-    finishPairingMode(true);
-  } else {
-    activatePairingMode();
+  if (stableState == LOW && rawState == LOW && !resetHandled &&
+      now - pressedMs >= kSettingsResetHoldMs) {
+    resetHandled = true;
+    if (!connected.load() && !typing.load() && !bootloaderRequested.load() &&
+        ensureActiveCpu()) {
+      xSemaphoreTake(cpuMutex, portMAX_DELAY);
+      if (!connected.load() && !typing.load() && !bootloaderRequested.load()) {
+        Serial.println(deviceSettings.reset()
+                           ? "PassMgr settings reset; reconnect USB to apply"
+                           : "PassMgr settings reset failed");
+      }
+      xSemaphoreGive(cpuMutex);
+    }
   }
 }
 
@@ -2542,6 +2932,16 @@ void setup() {
   snprintf(deviceName, sizeof(deviceName), "%s%.6s",
            kDevicePrefix, deviceId + 6);
 
+  deviceSettings.load();
+  if (!deviceSettings.writable() || deviceSettings.needsRepair()) {
+    Serial.println("PassMgr settings: defaults used; stored configuration unavailable or invalid");
+  }
+  const device_settings::Settings& usbSettings = deviceSettings.current();
+  if (!USB.VID(usbSettings.usbVid) || !USB.PID(usbSettings.usbPid) ||
+      !USB.manufacturerName(usbSettings.usbManufacturer) ||
+      !USB.productName(usbSettings.usbProduct)) {
+    Serial.println("PassMgr USB configuration failed");
+  }
   if (!USB.begin()) {
     Serial.println("PassMgr USB initialization failed");
   }
@@ -2555,6 +2955,7 @@ void setup() {
 
 void loop() {
   serviceCpuCommandRequest();
+  serviceBondDisconnect();
   serviceTypeTransferTimeout();
   serviceUsbSerialRx();
   serviceUsbBootReply();

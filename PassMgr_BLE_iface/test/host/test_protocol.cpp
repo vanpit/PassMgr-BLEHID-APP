@@ -8,6 +8,41 @@
 #include "firmware_extracted.h"
 
 void reset() {
+  mockNvsValue.clear();
+  mockNvsPending.clear();
+  mockNvsExists = false;
+  mockNvsFail = false;
+  mockNvsCommitFail = false;
+  mockNvsWrites = 0;
+  mockNamesValue.clear();
+  mockNamesPending.clear();
+  mockNamesExist = false;
+  mockNamesWrites = 0;
+  mockBonds.clear();
+  mockPersistedBonds.clear();
+  mockBondReadFail = false;
+  mockBondDeleteFail = false;
+  mockPrivacyFail = false;
+  mockPeerHasIrk = false;
+  mockPrivacyRemovals = 0;
+  mockCurrentAddress = {};
+  mockOtaAddress = {};
+  bondSessionRevoked = false;
+  bondDisconnectPending = false;
+  bondDisconnectStartedMs = 0;
+  bondDisconnectHandle = UINT16_MAX;
+  bondServer.disconnects = 0;
+  bondServer.fail = false;
+  pairingModeActive = false;
+  pairingEndedByAuthentication = false;
+  connectionWasBonded = false;
+  pairingLockedMessageActive = false;
+  pairingLockedMessageDrawn = false;
+  pairingStartedMs = 0;
+  pairingPasskey = 0;
+  mockSecure = true;
+  mockMtu = 517;
+  deviceSettings.load();
   clearUsbRxLocked();
   clearUsbRxParserLocked();
   clearUsbRxPingProbeLocked();
@@ -53,6 +88,7 @@ void reset() {
   events.clear();
   lastJson.clear();
   eventCharacteristicInstance.notificationCount = 0;
+  eventCharacteristicInstance.fail = false;
 }
 
 JsonDocument readJson(const std::string& json) {
@@ -389,13 +425,410 @@ void testCancellation() {
   assert(keyboard.releases >= 1 && events.back() == "keyboard_write_failed");
 }
 
+void testDeviceSettings() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  const std::string get =
+      R"({"v":1,"id":4294967295,"op":"deviceSettingsGet","group":"usb"})";
+  command(get);
+  auto reply = readJson(lastJson);
+  assert(reply["settings"]["usbVid"] == 0x303a);
+  assert(reply["settings"]["usbPid"] == 0x1001);
+  assert(reply["settings"]["usbManufacturer"] == "Espressif Systems");
+  assert(reply["settings"]["usbProduct"] == "LilyGo T-Dongle S3 (16 MB QD, No PSRAM)");
+  assert(reply["restartRequired"] == false && mockNvsWrites == 0);
+
+  const std::string set =
+      R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"usb","settings":{"usbVid":4660,"usbProduct":"Custom"}})";
+  command(set);
+  reply = readJson(lastJson);
+  assert(reply["code"] == "deviceSettingsUpdated" && reply["restartRequired"] == true);
+  assert(deviceSettings.current().usbVid == 4660 && deviceSettings.current().usbPid == 0x1001);
+  assert(mockNvsWrites == 1);
+  command(set);
+  assert(mockNvsWrites == 1);
+  deviceSettings.load();
+  assert(deviceSettings.current().usbVid == 4660);
+  assert(strcmp(deviceSettings.current().usbProduct, "Custom") == 0);
+  assert(!deviceSettings.restartRequired());
+
+  const char* invalid[] = {
+      R"({"usbVid":0})", R"({"usbPid":65535})", R"({"usbPid":65536})",
+      R"({"usbVid":"1234"})", R"({"usbManufacturer":""})",
+      R"({"usbProduct":"a\u0000b"})", R"({"usbProduct":"\u00e9"})",
+      R"({"usbPid":22,"usbProduct":"a\nb"})", R"({"unknown":1})", R"({})"};
+  for (const char* value : invalid) {
+    command(std::string(R"({"v":1,"id":3,"op":"deviceSettingsSet","group":"usb","settings":)") +
+            value + "}");
+    assert(events.back() == "invalid_settings");
+    assert(deviceSettings.current().usbVid == 4660 && deviceSettings.current().usbPid == 0x1001);
+    assert(mockNvsWrites == 1);
+  }
+  mockMtu = 482;
+  command(set);
+  assert(events.back() == "mtu_too_small" && mockNvsWrites == 1);
+  mockMtu = 517;
+  mockSecure = false;
+  command(set);
+  assert(events.back() == "authentication_required" && mockNvsWrites == 1);
+  mockSecure = true;
+  eventsSubscribed = false;
+  command(set);
+  assert(mockNvsWrites == 1);
+  eventsSubscribed = true;
+  mockNvsFail = true;
+  command(R"({"v":1,"id":4,"op":"deviceSettingsSet","group":"usb","settings":{"usbPid":42}})");
+  assert(events.back() == "settings_storage_error" && deviceSettings.current().usbPid == 0x1001);
+  mockNvsFail = false;
+  mockNvsCommitFail = true;
+  command(R"({"v":1,"id":4,"op":"deviceSettingsSet","group":"usb","settings":{"usbPid":42}})");
+  assert(events.back() == "settings_storage_error" && deviceSettings.current().usbPid == 0x1001);
+  deviceSettings.load();
+  assert(deviceSettings.current().usbPid == 0x1001);
+  mockNvsCommitFail = false;
+
+  command(R"({"v":1,"id":5,"op":"deviceSettingsReset","group":"usb"})");
+  assert(readJson(lastJson)["restartRequired"] == true);
+  deviceSettings.load();
+  assert(device_settings::equal(deviceSettings.current(), device_settings::kDefaults));
+  assert(!deviceSettings.restartRequired());
+  const int writes = mockNvsWrites;
+  command(R"({"v":1,"id":5,"op":"deviceSettingsReset","group":"usb"})");
+  assert(mockNvsWrites == writes);
+
+  mockNvsValue = R"({"schema":1,"values":{"usbVid":4444,"usbProduct":"old","futureParameter":123}})";
+  deviceSettings.load();
+  assert(deviceSettings.current().usbVid == 4444 && deviceSettings.current().usbPid == 0x1001);
+  assert(deviceSettings.remoteBootloaderEnabled());
+  assert(!deviceSettings.pairingLocked());
+  assert(strcmp(deviceSettings.current().usbManufacturer, "Espressif Systems") == 0);
+  mockNvsValue = R"({"schema":1,"values":{"usbVid":4444,"usbPid":0}})";
+  deviceSettings.load();
+  assert(deviceSettings.needsRepair());
+  assert(device_settings::equal(deviceSettings.current(), device_settings::kDefaults));
+  assert(deviceSettings.reset());
+  mockNvsValue = R"({"schema":2,"values":{"usbVid":4444}})";
+  deviceSettings.load();
+  assert(!deviceSettings.writable());
+  assert(!deviceSettings.save(deviceSettings.current()));
+  assert(deviceSettings.reset());
+
+  reset();
+  const std::string maxText(64, '\\');
+  JsonDocument setDoc;
+  setDoc["v"] = 1;
+  setDoc["id"] = UINT32_MAX;
+  setDoc["op"] = "deviceSettingsSet";
+  setDoc["group"] = "usb";
+  setDoc["settings"]["usbManufacturer"] = maxText;
+  setDoc["settings"]["usbProduct"] = maxText;
+  std::string encoded;
+  serializeJson(setDoc, encoded);
+  assert(encoded.size() <= 480);
+  mockMtu = 483;
+  command(encoded);
+  assert(events.back() == "deviceSettingsUpdated" && lastJson.size() <= 480);
+  command(get);
+  assert(events.back() == "deviceSettings" && lastJson.size() <= 480);
+}
+
+void testNvsInitPreservesData() {
+  for (int error : {ESP_ERR_NVS_NO_FREE_PAGES, ESP_ERR_NVS_NEW_VERSION_FOUND}) {
+    mockNvsInitResult = error;
+    assert(__wrap_nvs_flash_init() == ESP_FAIL);
+  }
+  mockNvsInitResult = 99;
+  assert(__wrap_nvs_flash_init() == 99);
+  mockNvsInitResult = ESP_OK;
+  assert(__wrap_nvs_flash_init() == ESP_OK);
+}
+
+void testBondManagement() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  const std::string get = R"({"v":1,"id":4294967295,"op":"bondedDevicesGet","offset":0})";
+  command(get);
+  auto reply = readJson(lastJson);
+  assert(reply["code"] == "bondedDevices" && reply["total"] == 0);
+  assert(reply["devices"].size() == 0 && reply["next"].isNull());
+
+  const ble_addr_t a{0, {1, 2, 3, 4, 5, 6}};
+  const ble_addr_t b{1, {7, 8, 9, 10, 11, 12}};
+  const ble_addr_t c{0, {13, 14, 15, 16, 17, 18}};
+  mockBonds = {a};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = a;
+  mockOtaAddress = b;
+  command(get);
+  reply = readJson(lastJson);
+  assert(reply["total"] == 1 && reply["devices"][0]["current"] == true);
+  assert(reply["devices"][0]["bondId"] == "0:06:05:04:03:02:01");
+  assert(reply["devices"][0]["address"] == "06:05:04:03:02:01");
+  assert(reply["devices"][0]["addressType"] == 0);
+  assert(reply["devices"][0]["name"].isNull());
+  mockOtaAddress = c;
+  command(get);
+  assert(readJson(lastJson)["devices"][0]["current"] == true);
+
+  mockBonds = {a, b, c};
+  mockPersistedBonds = mockBonds;
+  JsonDocument setName;
+  setName["v"] = 1;
+  setName["id"] = 10;
+  setName["op"] = "bondedDeviceSetName";
+  setName["name"] = std::string(24, '\\');
+  for (const ble_addr_t& address : mockBonds) {
+    char id[22];
+    bond_management::bondId(address, id);
+    setName["bondId"] = id;
+    std::string encoded;
+    serializeJson(setName, encoded);
+    command(encoded);
+    assert(events.back() == "bond_name_updated");
+  }
+  const int nameWrites = mockNamesWrites;
+  {
+    std::string encoded;
+    serializeJson(setName, encoded);
+    command(encoded);
+    assert(mockNamesWrites == nameWrites);
+  }
+  mockMtu = 300;
+  unsigned offset = 0;
+  int seen = 0;
+  do {
+    command(std::string(R"({"v":1,"id":4294967295,"op":"bondedDevicesGet","offset":)") +
+            std::to_string(offset) + "}");
+    assert(lastJson.size() <= mockMtu - 3);
+    reply = readJson(lastJson);
+    assert(reply["code"] == "bondedDevices" && reply["total"] == 3);
+    JsonArrayConst entries = reply["devices"].as<JsonArrayConst>();
+    assert(!entries.isNull() && entries.size() > 0);
+    for (JsonObjectConst entry : entries) {
+      char id[22];
+      bond_management::bondId(mockBonds[seen], id);
+      assert(entry["bondId"] == id);
+      assert(entry["current"].as<bool>() == (seen == 0));
+      assert(entry["name"].as<std::string>() == std::string(24, '\\'));
+      ++seen;
+    }
+    if (reply["next"].isNull()) break;
+    offset = reply["next"].as<unsigned>();
+    assert(offset == static_cast<unsigned>(seen));
+  } while (true);
+  assert(seen == 3);
+  mockMtu = 299;
+  command(get);
+  assert(events.back() == "mtu_too_small");
+  mockMtu = 517;
+  mockSecure = false;
+  command(R"({"v":1,"id":2,"op":"bondedDevicesClear"})");
+  assert(events.back() == "authentication_required" && mockBonds.size() == 3);
+  mockSecure = true;
+  command(R"({"v":1,"id":3,"op":"bondedDeviceRemove","bondId":"0:00:00:00:00:00:00"})");
+  assert(events.back() == "bond_not_found" && mockBonds.size() == 3);
+  command(R"({"v":1,"id":4,"op":"bondedDeviceRemove","bondId":"1:0C:0B:0A:09:08:07"})");
+  reply = readJson(lastJson);
+  assert(reply["code"] == "bond_removed" && reply["removed"] == 1);
+  assert(reply["disconnecting"] == false && mockBonds.size() == 2);
+  assert(mockNamesValue.find("1:0C:0B:0A:09:08:07") == std::string::npos);
+  assert(!bondSessionRevoked && bondServer.disconnects == 0);
+  mockBonds = mockPersistedBonds;
+  command(get);
+  reply = readJson(lastJson);
+  assert(reply["total"] == 2);
+
+  device_settings::Settings configured = deviceSettings.current();
+  configured.usbPid = 42;
+  assert(deviceSettings.save(configured));
+  assert(deviceSettings.reset() && mockBonds.size() == 2);
+  assert(deviceSettings.save(configured));
+  mockBondDeleteFail = true;
+  command(R"({"v":1,"id":5,"op":"bondedDeviceRemove","bondId":"0:12:11:10:0F:0E:0D"})");
+  reply = readJson(lastJson);
+  assert(reply["ok"] == false && reply["code"] == "bond_storage_error");
+  assert(mockBonds.size() == 2 && !bondSessionRevoked);
+  mockBondDeleteFail = false;
+  mockPeerHasIrk = true;
+  mockPrivacyFail = true;
+  command(R"({"v":1,"id":5,"op":"bondedDeviceRemove","bondId":"0:12:11:10:0F:0E:0D"})");
+  reply = readJson(lastJson);
+  assert(reply["code"] == "bond_storage_error" && mockBonds.size() == 2);
+  assert(mockPrivacyRemovals == 1);
+  mockPrivacyFail = false;
+  command(R"({"v":1,"id":6,"op":"bondedDevicesClear"})");
+  reply = readJson(lastJson);
+  assert(reply["code"] == "bonds_cleared" && reply["removed"] == 2);
+  assert(reply["disconnecting"] == true && mockBonds.empty());
+  assert(mockPrivacyRemovals == 3);
+  assert(bondSessionRevoked && !authenticated && bondDisconnectPending);
+  assert(deviceSettings.current().usbPid == 42);
+  assert(mockNamesValue == "{}");
+  command(R"({"v":1,"id":7,"op":"ping"})");
+  assert(events.back() == "authentication_required");
+  clockMs += bond_management::kDisconnectGraceMs - 1;
+  serviceBondDisconnect();
+  assert(bondServer.disconnects == 0);
+  ++clockMs;
+  serviceBondDisconnect();
+  assert(bondServer.disconnects == 1);
+  mockBonds = mockPersistedBonds;
+  assert(mockBonds.empty());
+
+  reset();
+  mockBonds = {a, b};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = a;
+  command(R"({"v":1,"id":8,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
+  reply = readJson(lastJson);
+  assert(reply["code"] == "bond_removed" && reply["disconnecting"] == true);
+  assert(mockBonds.size() == 1 && bondSessionRevoked && bondDisconnectPending);
+  assert(!pairingModeActive);
+}
+
+void testBondMetadataFailuresAndCleanup() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const char* value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  const ble_addr_t a{0, {1, 2, 3, 4, 5, 6}};
+  const ble_addr_t sameBytesOtherType{1, {1, 2, 3, 4, 5, 6}};
+  mockBonds = {a, sameBytesOtherType};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = sameBytesOtherType;
+  mockNamesValue = R"({"0:06:05:04:03:02:01":"first","1:06:05:04:03:02:01":"second","0:AA:BB:CC:DD:EE:FF":"orphan"})";
+  mockNamesExist = true;
+  command(R"({"v":1,"id":1,"op":"bondedDevicesGet"})");
+  auto reply = readJson(lastJson);
+  assert(reply["total"] == 2 && reply["devices"][0]["current"] == false);
+  assert(reply["devices"][1]["current"] == true);
+  assert(reply["devices"][0]["name"] == "first" && reply["devices"][1]["name"] == "second");
+  assert(mockNamesValue.find("orphan") == std::string::npos && mockNamesWrites == 1);
+  command(R"({"v":1,"id":2,"op":"bondedDeviceSetName","bondId":"0:06:05:04:03:02:01","name":null})");
+  assert(events.back() == "bond_name_updated");
+  command(R"({"v":1,"id":3,"op":"bondedDeviceSetName","bondId":"0:06:05:04:03:02:01","name":"bad\n"})");
+  assert(events.back() == "invalid_bond_name");
+  command(R"({"v":1,"id":4,"op":"bondedDevicesGet","offset":3})");
+  assert(events.back() == "invalid_page");
+  mockNvsFail = true;
+  command(R"({"v":1,"id":5,"op":"bondedDevicesGet"})");
+  reply = readJson(lastJson);
+  assert(reply["metadataAvailable"] == false && reply["devices"][0]["name"].isNull());
+  command(R"({"v":1,"id":6,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
+  assert(events.back() == "bond_metadata_error" && mockBonds.size() == 2);
+  mockNvsFail = false;
+  mockBondReadFail = true;
+  command(R"({"v":1,"id":7,"op":"bondedDevicesGet"})");
+  assert(events.back() == "bond_storage_error");
+  mockBondReadFail = false;
+  eventsSubscribed = false;
+  command(R"({"v":1,"id":8,"op":"bondedDevicesClear"})");
+  assert(mockBonds.size() == 2 && !bondSessionRevoked);
+  eventsSubscribed = true;
+
+  reset();
+  mockCurrentAddress = a;
+  command(R"({"v":1,"id":9,"op":"bondedDevicesClear"})");
+  reply = readJson(lastJson);
+  assert(reply["code"] == "bonds_cleared" && reply["removed"] == 0);
+  assert(reply["disconnecting"] == true && bondSessionRevoked);
+
+  reset();
+  mockBonds = {a};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = a;
+  mockBondDeleteFail = true;
+  command(R"({"v":1,"id":10,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
+  reply = readJson(lastJson);
+  assert(reply["ok"] == false && reply["disconnecting"] == true);
+  assert(bondSessionRevoked && bondDisconnectPending);
+
+  reset();
+  mockBonds = {a};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = a;
+  eventCharacteristicInstance.fail = true;
+  command(R"({"v":1,"id":11,"op":"bondedDeviceRemove","bondId":"0:06:05:04:03:02:01"})");
+  assert(mockBonds.empty() && bondSessionRevoked && bondDisconnectPending);
+  clockMs += bond_management::kDisconnectGraceMs;
+  bondServer.fail = true;
+  serviceBondDisconnect();
+  assert(bondDisconnectPending && bondServer.disconnects == 1);
+  clockMs += bond_management::kDisconnectGraceMs;
+  bondServer.fail = false;
+  serviceBondDisconnect();
+  assert(!bondDisconnectPending && bondServer.disconnects == 2);
+}
+
+void testLocalSettingsReset() {
+  reset();
+  device_settings::Settings changed = deviceSettings.current();
+  changed.usbPid = 42;
+  changed.remoteBootloaderEnabled = false;
+  assert(deviceSettings.save(changed));
+  connected = false;
+  pairingModeActive = false;
+  mockButtonState = LOW;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+  assert(pairingModeActive && deviceSettings.current().usbPid == 42);
+  clockMs += kSettingsResetHoldMs - 1;
+  serviceBootButton();
+  assert(deviceSettings.current().usbPid == 42);
+  ++clockMs;
+  serviceBootButton();
+  assert(deviceSettings.current().usbPid == 0x1001);
+  assert(deviceSettings.remoteBootloaderEnabled());
+  assert(deviceSettings.restartRequired() == false);
+  assert(Serial.output.find("settings reset;") != std::string::npos);
+  mockButtonState = HIGH;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+  changed.usbPid = 43;
+  assert(deviceSettings.save(changed));
+  connected = true;
+  mockButtonState = LOW;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+  clockMs += kSettingsResetHoldMs;
+  serviceBootButton();
+  assert(deviceSettings.current().usbPid == 43);
+  connected = false;
+  ++clockMs;
+  serviceBootButton();
+  assert(deviceSettings.current().usbPid == 43);
+  mockButtonState = HIGH;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+}
+
 void testResponseLimits() {
   reset();
   keyIntervalMs = 500;
   sendInfo(UINT32_MAX);
   assert(lastJson.size() <= 511);
   assert(lastJson.find("\"protocolVersion\":\"1.0\"") != std::string::npos);
-  assert(lastJson.find("\"protocolExtensionVersion\":\"1.3\"") != std::string::npos);
+  assert(lastJson.find("\"protocolExtensionVersion\":\"1.4\"") != std::string::npos);
   assert(lastJson.find("\"supportsUsbRx\":true") != std::string::npos);
   assert(lastJson.find("\"macroCapabilities\"") != std::string::npos);
   negotiatedMtu.store(500);
@@ -747,6 +1180,191 @@ void testUsbBootloaderCommand() {
   assert(!bootloaderRequested.load() && mockBootRestarts == 0);
 }
 
+void testRemoteBootloaderSetting() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  const std::string disable =
+      R"({"v":1,"id":1,"op":"deviceSettingsSet","group":"bootloader","settings":{"remoteBootloaderEnabled":false}})";
+  const std::string enable =
+      R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"bootloader","settings":{"remoteBootloaderEnabled":true}})";
+  command(R"({"v":1,"id":6,"op":"deviceSettingsGet","group":"bootloader"})");
+  assert(readJson(lastJson)["settings"]["remoteBootloaderEnabled"] == true);
+  command(R"({"v":1,"id":7,"op":"deviceSettingsSet","group":"usb","settings":{"remoteBootloaderEnabled":false}})");
+  assert(events.back() == "invalid_settings" && deviceSettings.remoteBootloaderEnabled());
+  command(disable);
+  auto reply = readJson(lastJson);
+  assert(reply["code"] == "deviceSettingsUpdated" && reply["restartRequired"] == false);
+  assert(!deviceSettings.remoteBootloaderEnabled() && mockNvsWrites == 1);
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BOOTLOADER_DISABLED\n");
+  assert(!bootloaderRequested && keyboard.releases == 0);
+  clockMs += kBootReplyGraceMs;
+  serviceUsbBootReply();
+  assert(mockBootRestarts == 0);
+
+  deviceSettings.load();
+  assert(!deviceSettings.remoteBootloaderEnabled());
+  command(R"({"v":1,"id":3,"op":"deviceSettingsGet","group":"bootloader"})");
+  reply = readJson(lastJson);
+  assert(reply["settings"]["remoteBootloaderEnabled"] == false);
+  assert(reply["restartRequired"] == false);
+  for (const char* invalid : {"0", "1", "\"false\"", "null"}) {
+    command(std::string(R"({"v":1,"id":4,"op":"deviceSettingsSet","group":"bootloader","settings":{"remoteBootloaderEnabled":)") +
+            invalid + "}}");
+    assert(events.back() == "invalid_settings" && !deviceSettings.remoteBootloaderEnabled());
+    assert(mockNvsWrites == 1);
+  }
+  mockNvsCommitFail = true;
+  command(enable);
+  assert(events.back() == "settings_storage_error" && !deviceSettings.remoteBootloaderEnabled());
+  mockNvsCommitFail = false;
+  Serial.clear();
+  typing = true;
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-ERROR BOOTLOADER_DISABLED\n");
+  typing = false;
+
+  command(enable);
+  assert(deviceSettings.remoteBootloaderEnabled());
+  assert(readJson(lastJson)["restartRequired"] == false);
+  Serial.clear();
+  feedAndService("PASSMGR-BOOTLOADER\n");
+  serviceUsbBootReply();
+  assert(Serial.output == "PASSMGR-BOOTLOADER-OK\n" && bootloaderRequested);
+
+  reset();
+  command(disable);
+  command(R"({"v":1,"id":5,"op":"deviceSettingsReset","group":"usb"})");
+  assert(deviceSettings.remoteBootloaderEnabled());
+  assert(readJson(lastJson)["restartRequired"] == false);
+  deviceSettings.load();
+  assert(deviceSettings.remoteBootloaderEnabled());
+}
+
+void testPairingLock() {
+  reset();
+  const ble_addr_t existing{0, {1, 2, 3, 4, 5, 6}};
+  const ble_addr_t newcomer{1, {7, 8, 9, 10, 11, 12}};
+  mockBonds = {existing};
+  mockPersistedBonds = mockBonds;
+  mockCurrentAddress = existing;
+  connectionWasBonded = true;
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  const std::string lock =
+      R"({"v":1,"id":1,"op":"deviceSettingsSet","group":"pairing","settings":{"pairingLocked":true}})";
+  command(R"({"v":1,"id":2,"op":"deviceSettingsGet","group":"pairing"})");
+  assert(readJson(lastJson)["settings"]["pairingLocked"] == false);
+  assert(lastJson.size() <= 480);
+  pairingModeActive = true;
+  pairingStartedMs = clockMs;
+  assert(pairingAvailableAt(clockMs));
+  command(lock);
+  assert(readJson(lastJson)["restartRequired"] == false);
+  assert(deviceSettings.pairingLocked() && !pairingAvailableAt(clockMs));
+  assert(!pairingModeActive && pairingEndedByAuthentication);
+  assert(connected && authenticated && bondServer.disconnects == 0);
+  assert(mockBonds.size() == 1 && bond_management::equal(mockBonds[0], existing));
+  servicePairingMode();
+  assert(!pairingEndedByAuthentication);
+  const int writes = mockNvsWrites;
+  command(lock);
+  assert(mockNvsWrites == writes);
+  deviceSettings.load();
+  assert(deviceSettings.pairingLocked() && !deviceSettings.restartRequired());
+  command(R"({"v":1,"id":3,"op":"deviceSettingsSet","group":"pairing","settings":{"pairingLocked":1}})");
+  assert(events.back() == "invalid_settings" && deviceSettings.pairingLocked());
+  mockNvsCommitFail = true;
+  command(R"({"v":1,"id":4,"op":"deviceSettingsSet","group":"pairing","settings":{"pairingLocked":false}})");
+  assert(events.back() == "settings_storage_error" && deviceSettings.pairingLocked());
+  mockNvsCommitFail = false;
+  const ble_addr_t removable{0, {13, 14, 15, 16, 17, 18}};
+  mockBonds.push_back(removable);
+  mockPersistedBonds = mockBonds;
+  command(R"({"v":1,"id":5,"op":"bondedDevicesGet","offset":0})");
+  assert(readJson(lastJson)["code"] == "bondedDevices" &&
+         readJson(lastJson)["total"] == 2);
+  command(R"({"v":1,"id":7,"op":"bondedDeviceRemove","bondId":"0:12:11:10:0F:0E:0D"})");
+  assert(readJson(lastJson)["code"] == "bond_removed" && mockBonds.size() == 1);
+  assert(deviceSettings.pairingLocked() && authenticated);
+
+  connected = false;
+  authenticated = false;
+  activatePairingMode();
+  assert(!pairingModeActive && pairingLockedMessageActive);
+  ServerCallbacks serverCallbacks;
+  pairingModeActive = true;
+  pairingPasskey = 123456;
+  assert(serverCallbacks.onPassKeyDisplay() == 0 && bondServer.disconnects == 1);
+  pairingModeActive = false;
+  mockCurrentAddress = newcomer;
+  mockSecure = false;
+  serverCallbacks.onConnect(&bondServer, info);
+  assert(bondServer.disconnects == 2 && !connectionWasBonded);
+  pairingModeActive = true;
+  enforcePairingLock();
+  assert(!pairingModeActive && pairingEndedByAuthentication && bondServer.disconnects == 3);
+  servicePairingMode();
+  connected = false;
+  mockCurrentAddress = existing;
+  mockSecure = true;
+  serverCallbacks.onConnect(&bondServer, info);
+  assert(bondServer.disconnects == 3 && connectionWasBonded && authenticated);
+  // The peer identity can resolve after the initial connection event.
+  connectionWasBonded = false;
+  serverCallbacks.onAuthenticationComplete(info);
+  assert(authenticated && connectionWasBonded && mockBonds.size() == 1);
+
+  // A new bond completed concurrently with locking must not survive.
+  mockCurrentAddress = newcomer;
+  mockBonds.push_back(newcomer);
+  mockPersistedBonds = mockBonds;
+  connectionWasBonded = false;
+  serverCallbacks.onAuthenticationComplete(info);
+  assert(!authenticated && bondSessionRevoked && bondServer.disconnects == 4);
+  assert(mockBonds.size() == 1 && bond_management::equal(mockBonds[0], existing));
+
+  bondSessionRevoked = false;
+  connected = true;
+  authenticated = true;
+  connectionWasBonded = true;
+  command(R"({"v":1,"id":6,"op":"deviceSettingsReset","group":"pairing"})");
+  assert(!deviceSettings.pairingLocked() && mockBonds.size() == 1);
+  deviceSettings.load();
+  assert(!deviceSettings.pairingLocked());
+
+  command(lock);
+  connected = false;
+  authenticated = false;
+  mockButtonState = LOW;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+  assert(pairingLockedMessageActive && !pairingModeActive);
+  clockMs += kSettingsResetHoldMs;
+  serviceBootButton();
+  assert(!deviceSettings.pairingLocked() && mockBonds.size() == 1);
+  mockButtonState = HIGH;
+  serviceBootButton();
+  clockMs += kButtonDebounceMs;
+  serviceBootButton();
+  activatePairingMode();
+  assert(pairingModeActive && pairingAvailableAt(clockMs));
+}
+
 int main() {
   assert(keyIntervalMs.load() == 50);
   testKeyIntervalConfig();
@@ -756,6 +1374,11 @@ int main() {
   testAllKeys();
   testFragmentationAndLimits();
   testCancellation();
+  testDeviceSettings();
+  testNvsInitPreservesData();
+  testBondManagement();
+  testBondMetadataFailuresAndCleanup();
+  testLocalSettingsReset();
   testResponseLimits();
   testKeyIntervalCapabilities();
   testUsbRxPingAndFraming();
@@ -764,5 +1387,7 @@ int main() {
   testUsbRxBusyBufferAndPingIsolation();
   testUsbRxDiscardAcrossEnable();
   testUsbBootloaderCommand();
+  testRemoteBootloaderSetting();
+  testPairingLock();
   std::puts("PASS: firmware parser, HID scheduling, cancellation, fragmentation, USB RX and limits");
 }
