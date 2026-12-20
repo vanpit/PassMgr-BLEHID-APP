@@ -25,10 +25,13 @@ inline std::string mockNamesValue;
 inline std::string mockNamesPending;
 inline bool mockNamesExist = false;
 inline int mockNamesWrites = 0;
+inline bool mockNamesReadFail = false;
+inline int mockNamesCommitFailures = 0;
 
 inline esp_err_t nvs_open(const char* ns, int mode, nvs_handle_t* handle) {
   if (mockNvsFail) return 9;
   const bool names = strcmp(ns, "passmgr_names") == 0;
+  if (names && mode == NVS_READONLY && mockNamesReadFail) return 9;
   if (mode == NVS_READONLY && !(names ? mockNamesExist : mockNvsExists))
     return ESP_ERR_NVS_NOT_FOUND;
   *handle = names ? 2 : 1;
@@ -56,6 +59,10 @@ inline esp_err_t nvs_set_blob(nvs_handle_t handle, const char*, const void* valu
 }
 inline esp_err_t nvs_commit(nvs_handle_t handle) {
   if (mockNvsFail || mockNvsCommitFail) return 9;
+  if (handle == 2 && mockNamesCommitFailures > 0) {
+    --mockNamesCommitFailures;
+    return 9;
+  }
   if (handle == 2) {
     mockNamesValue = mockNamesPending;
     mockNamesExist = true;

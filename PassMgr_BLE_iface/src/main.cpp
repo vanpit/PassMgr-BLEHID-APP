@@ -145,9 +145,10 @@ uint16_t lastDisplayedState = UINT16_MAX;
 uint16_t lastDisplayedInterval = UINT16_MAX;
 bool pairingScreenDrawn = false;
 int16_t lastPairingProgressWidth = -1;
-bool pairingLockedMessageActive = false;
-bool pairingLockedMessageDrawn = false;
-uint32_t pairingLockedMessageStartedMs = 0;
+enum class LcdNotice : uint8_t { None, PairingLocked, SettingsReset, SettingsResetFailed };
+LcdNotice lcdNotice = LcdNotice::None;
+bool lcdNoticeDrawn = false;
+uint32_t lcdNoticeStartedMs = 0;
 
 StaticSemaphore_t cpuMutexStorage;
 SemaphoreHandle_t cpuMutex = nullptr;
@@ -1287,20 +1288,29 @@ void drawPairingScreen(uint32_t now) {
 }
 
 void displayStatus() {
-  if (pairingLockedMessageActive) {
-    if (millis() - pairingLockedMessageStartedMs < 2500) {
-      if (!pairingLockedMessageDrawn) {
+  if (lcdNotice != LcdNotice::None) {
+    if (millis() - lcdNoticeStartedMs < 2500) {
+      if (!lcdNoticeDrawn) {
         display.fillScreen(TFT_BLACK);
         display.setTextSize(1);
         display.setTextColor(TFT_YELLOW, TFT_BLACK);
         display.setCursor(4, 25);
-        display.println("PAIRING LOCKED");
-        pairingLockedMessageDrawn = true;
+        if (lcdNotice == LcdNotice::PairingLocked) {
+          display.println("PAIRING LOCKED");
+        } else if (lcdNotice == LcdNotice::SettingsReset) {
+          display.println("SETTINGS RESET");
+          display.setCursor(4, 39);
+          display.println("RECONNECT USB");
+        } else {
+          display.println("SETTINGS RESET FAILED");
+        }
+        pairingScreenDrawn = false;
+        lcdNoticeDrawn = true;
       }
       return;
     }
-    pairingLockedMessageActive = false;
-    pairingLockedMessageDrawn = false;
+    lcdNotice = LcdNotice::None;
+    lcdNoticeDrawn = false;
     lastDisplayedState = UINT16_MAX;
     lastDisplayedInterval = UINT16_MAX;
   }
@@ -1423,6 +1433,14 @@ void lcdRequestWake() {
     return;
   }
   lcdPowerState = LcdPowerState::WakeGuard;
+}
+
+void showLcdNotice(LcdNotice notice) {
+  lcdNotice = notice;
+  lcdNoticeDrawn = false;
+  lcdNoticeStartedMs = millis();
+  startLcdTimer(LCD_DISCONNECT_TIMEOUT_MS);
+  lcdRequestWake();
 }
 
 void serviceLcdWake(uint32_t now) {
@@ -1815,7 +1833,15 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
     return;
   }
   bond_management::Metadata metadata;
-  const bool metadataReady = metadata.load() && metadata.reconcile(snapshot);
+  const bool deleting = strcmp(operation, "bondedDeviceRemove") == 0 ||
+                        strcmp(operation, "bondedDevicesClear") == 0;
+  bool metadataReady = false;
+  bool metadataAttempted = false;
+  if (!deleting) {
+    metadataAttempted = true;
+    metadataReady = metadata.load() && metadata.reconcile(snapshot);
+    if (!metadataReady) Serial.println("PassMgr bonds: metadata unavailable");
+  }
   const ble_addr_t currentAddress = *info.getIdAddress().getBase();
 
   if (strcmp(operation, "bondedDevicesGet") == 0) {
@@ -1871,11 +1897,11 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
     }
     return;
   }
-  if (!metadataReady) {
-    sendResponse(requestId, false, "bond_metadata_error");
-    return;
-  }
   if (strcmp(operation, "bondedDeviceSetName") == 0) {
+    if (!metadataReady) {
+      sendResponse(requestId, false, "bond_metadata_error");
+      return;
+    }
     const int index = bond_management::find(snapshot, request["bondId"].as<JsonString>());
     if (index < 0) {
       sendResponse(requestId, false, "bond_not_found");
@@ -1901,7 +1927,6 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
   }
   bool revoked = false;
   bool failed = false;
-  const char* failureCode = "bond_storage_error";
   int removed = 0;
   for (int pass = 0; pass < 2 && !failed; ++pass) {
     for (int i = 0; i < snapshot.count; ++i) {
@@ -1909,11 +1934,6 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
       const ble_addr_t& address = snapshot.addresses[i];
       const bool current = bond_management::equal(address, currentAddress);
       if (current != (pass == 1)) continue;
-      if (!metadata.remove(address)) {
-        failureCode = "bond_metadata_error";
-        failed = true;
-        break;
-      }
       if (current) {
         revokeCurrentBondSession();
         revoked = true;
@@ -1923,6 +1943,17 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
         break;
       }
       ++removed;
+      if (!metadataAttempted) {
+        metadataAttempted = true;
+        metadataReady = metadata.load();
+        if (!metadataReady) Serial.println("PassMgr bonds: metadata unavailable");
+        else if (!metadata.reconcile(snapshot)) {
+          Serial.println("PassMgr bonds: metadata reconciliation failed");
+        }
+      }
+      if (metadataReady && !metadata.remove(address)) {
+        Serial.println("PassMgr bonds: metadata removal failed");
+      }
     }
   }
   if (selected < 0 && !revoked) {
@@ -1933,7 +1964,7 @@ void handleBondManagement(JsonDocument& request, uint32_t requestId,
   response["v"] = 1;
   response["id"] = requestId;
   response["ok"] = !failed;
-  response["code"] = failed ? failureCode
+  response["code"] = failed ? "bond_storage_error"
                               : (selected >= 0 ? "bond_removed" : "bonds_cleared");
   response["removed"] = removed;
   response["disconnecting"] = revoked;
@@ -2787,11 +2818,7 @@ void initializeBluetooth() {
 
 void activatePairingMode() {
   if (deviceSettings.pairingLocked()) {
-    pairingLockedMessageActive = true;
-    pairingLockedMessageDrawn = false;
-    pairingLockedMessageStartedMs = millis();
-    startLcdTimer(LCD_DISCONNECT_TIMEOUT_MS);
-    lcdRequestWake();
+    showLcdNotice(LcdNotice::PairingLocked);
     return;
   }
   if (bleServer == nullptr || (connected.load() && authenticated.load()) ||
@@ -2857,6 +2884,24 @@ void initializeBootButton() {
   pinMode(kBootButtonPin, INPUT_PULLUP);
 }
 
+void resetSettingsFromBootButton() {
+  bool success = false;
+  if (!connected.load() && !typing.load() && !bootloaderRequested.load() &&
+      ensureActiveCpu()) {
+    xSemaphoreTake(cpuMutex, portMAX_DELAY);
+    if (!connected.load() && !typing.load() && !bootloaderRequested.load()) {
+      success = deviceSettings.reset();
+    }
+    xSemaphoreGive(cpuMutex);
+  }
+  if (success && pairingModeActive.exchange(false)) {
+    finishPairingMode(true);
+  }
+  Serial.println(success ? "PassMgr settings reset; reconnect USB to apply"
+                         : "PassMgr settings reset failed");
+  showLcdNotice(success ? LcdNotice::SettingsReset : LcdNotice::SettingsResetFailed);
+}
+
 void serviceBootButton() {
   static int lastRawState = HIGH;
   static int stableState = HIGH;
@@ -2875,6 +2920,12 @@ void serviceBootButton() {
     if (stableState == LOW) {
       pressedMs = now;
       resetHandled = false;
+    } else if (!resetHandled) {
+      if (lastRawChangeMs - pressedMs >= kSettingsResetHoldMs) {
+        resetHandled = true;
+        resetSettingsFromBootButton();
+        return;
+      }
       if (!(connected.load() && authenticated.load())) {
         if (pairingModeActive.load()) {
           pairingModeActive.store(false);
@@ -2888,16 +2939,7 @@ void serviceBootButton() {
   if (stableState == LOW && rawState == LOW && !resetHandled &&
       now - pressedMs >= kSettingsResetHoldMs) {
     resetHandled = true;
-    if (!connected.load() && !typing.load() && !bootloaderRequested.load() &&
-        ensureActiveCpu()) {
-      xSemaphoreTake(cpuMutex, portMAX_DELAY);
-      if (!connected.load() && !typing.load() && !bootloaderRequested.load()) {
-        Serial.println(deviceSettings.reset()
-                           ? "PassMgr settings reset; reconnect USB to apply"
-                           : "PassMgr settings reset failed");
-      }
-      xSemaphoreGive(cpuMutex);
-    }
+    resetSettingsFromBootButton();
   }
 }
 

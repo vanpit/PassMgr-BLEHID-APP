@@ -49,7 +49,7 @@ The PowerShell helpers identify the runtime CDC/HID interfaces by VID 303A and
 PID 1001 or 82C1. They continue to work with the default Device Settings
 (303A:1001), but cannot find arbitrary custom VID/PID values. Restore defaults
 locally by holding BOOT for 15 seconds after normal startup with no BLE peer
-connected, then reconnect USB. A short press still controls pairing; holding
+connected, then reconnect USB. A short press controls pairing on release; holding
 BOOT while connecting USB instead enters the ROM bootloader. If custom IDs are
 used, manual bootloader entry and upload remain available as described above.
 

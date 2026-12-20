@@ -21,7 +21,7 @@ them to the display or serial log.
   `info` to obtain the stable 12-hex-digit `deviceId` and capabilities.
 - The dongle advertises at boot and accepts previously bonded devices using
   their stored keys. New BLE bonding is available only for 60 seconds after
-  pressing the physical BOOT button while no authenticated app connection is
+  briefly pressing and releasing the physical BOOT button while no authenticated app connection is
   active and Device Settings do not lock pairing. During that window, a fresh six-digit passkey is shown only on the
   dongle's pairing screen; enter it in Android's system pairing prompt.
   Cancelling or timing out aborts an unfinished new pairing. Commands that can
@@ -285,11 +285,14 @@ failed write; read the settings again. No configuration change is made without
 an Events subscription.
 
 For local recovery without an app, release BOOT after normal startup, ensure no
-BLE peer is connected, then press and hold BOOT for 15 seconds. The usual
-pairing toggle still occurs on the initial press unless pairing is locked; an active BLE connection
-prevents the reset. Release BOOT and reconnect USB to apply defaults. A result
-is logged to CDC when available. This does not erase bonds or enter the
-bootloader; holding BOOT while plugging in instead enters the ROM bootloader.
+BLE peer is connected, then press and hold BOOT for 15 seconds. Short presses
+toggle pairing only on release; a long hold does not toggle pairing, including
+on release after a failed reset. An active BLE connection prevents the reset.
+A successful reset closes an open pairing window and displays `SETTINGS RESET`
+and `RECONNECT USB`; a failed reset displays `SETTINGS RESET FAILED`. The result
+is also logged to CDC when available. Release BOOT and reconnect USB to apply
+defaults. This does not erase bonds or enter the bootloader; holding BOOT while
+plugging in instead enters the ROM bootloader.
 
 ### Bond Management (EXT 1.4)
 
@@ -336,11 +339,13 @@ one independently:
 The reply is `code:"bond_name_updated"`. Names are 1–24 printable ASCII bytes;
 `null` removes a name. They are stored in the separate NVS namespace
 `passmgr_names`, and missing names appear as `null`. Metadata is reconciled
-against the NimBLE store on startup and before management operations. Orphan
-names are deleted; names are also removed before deleting their bonds.
+against the NimBLE store on startup, when listing or editing names, and on a
+best-effort basis after a bond deletion. Orphan names are deleted; after a
+successful bond deletion its name is also removed on a best-effort basis.
 `metadataAvailable:false` means names could not be read or reconciled, but the
-bond list remains available. Mutations are refused with `bond_metadata_error`
-until metadata storage is accessible, rather than leaving orphan metadata.
+bond list remains available. Setting a name may return `bond_metadata_error`;
+bond deletion remains available and succeeds independently of metadata errors,
+which are logged to CDC. Orphan cleanup is retried during later reconciliation.
 Invalid names return `invalid_bond_name`.
 
 Remove one identity or clear all identities:
@@ -359,8 +364,7 @@ NimBLE store errors return `bond_storage_error`. `removed` counts confirmed
 removals and `disconnecting` says whether the active session is being closed.
 Clear is not transactional: a storage or power failure may leave some bonds
 removed and others intact; retry after resolving the error. A failed removal
-can also have removed some associated records. Names removed before a failed
-bond deletion can be set again.
+can also have removed some associated records.
 
 When the active identity is removed, or all identities are cleared, further
 commands are blocked immediately, pending typing and USB RX are stopped, and

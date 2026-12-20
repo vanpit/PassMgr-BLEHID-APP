@@ -60,6 +60,7 @@ struct HidMock {
 uint32_t clockMs = 0;
 uint32_t millis() { return clockMs; }
 std::atomic<bool> connected{true}, authenticated{true}, typing{false};
+std::atomic<bool> bleAdvertising{true};
 std::atomic<bool> bootloaderRequested{false}, cpuCommandInProgress{false};
 std::atomic<bool> abortTyping{false}, cancelRequested{false};
 std::atomic<bool> eventsSubscribed{true};
@@ -70,8 +71,9 @@ bond_management::Snapshot pairingInitialBonds;
 bool pairingScreenDrawn = false;
 int16_t lastPairingProgressWidth = -1;
 uint16_t lastDisplayedState = UINT16_MAX, lastDisplayedInterval = UINT16_MAX;
-bool pairingLockedMessageActive = false, pairingLockedMessageDrawn = false;
-uint32_t pairingLockedMessageStartedMs = 0;
+LcdNotice lcdNotice = LcdNotice::None;
+bool lcdNoticeDrawn = false;
+uint32_t lcdNoticeStartedMs = 0;
 std::atomic<bool> bondSessionRevoked{false}, bondDisconnectPending{false};
 std::atomic<uint32_t> bondDisconnectStartedMs{0};
 std::atomic<uint16_t> bondDisconnectHandle{UINT16_MAX};
@@ -100,6 +102,25 @@ uint32_t generatePairingPasskey() { return 123456; }
 void cancelLcdTimer() {}
 void startLcdTimer(uint32_t) {}
 void lcdRequestWake() {}
+constexpr int TFT_BLACK = 0, TFT_WHITE = 1, TFT_YELLOW = 2, TFT_CYAN = 3;
+constexpr int TFT_GREEN = 4, TFT_RED = 5, TFT_DARKGREY = 6;
+struct DisplayMock {
+  std::string text;
+  void fillScreen(int) { text.clear(); }
+  void setTextSize(int) {}
+  void setTextColor(int, int) {}
+  void setCursor(int, int) {}
+  void print(const char* value) { text += value; }
+  void println(const char* value) { text += value; text += '\n'; }
+  void printf(const char*, unsigned) {}
+} display;
+void drawPairingScreen(uint32_t) {
+  if (!pairingScreenDrawn) {
+    display.fillScreen(TFT_BLACK);
+    display.println("BLE PAIRING");
+    pairingScreenDrawn = true;
+  }
+}
 void disableUsbRxOnDisconnect();
 int xSemaphoreTake(int, int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
