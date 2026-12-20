@@ -44,7 +44,7 @@ constexpr size_t kMaxUsbRxMessageBytes = 32768;
 constexpr uint16_t kMinFragmentMtu = 81;
 constexpr uint16_t kMaxDelayMs = 5000;
 constexpr uint32_t kTypeTransferTimeoutMs = 30000;
-constexpr uint32_t kUsbRxTimeoutMs = 30000;
+constexpr uint32_t kUsbRxInactivityTimeoutMs = 5000;
 constexpr uint32_t kBootReplyTimeoutMs = 2000;
 constexpr uint32_t kBootReplyGraceMs = 300;
 constexpr size_t kUsbRxBytesPerLoop = 128;
@@ -908,7 +908,7 @@ void serviceUsbRxTimeout() {
   const bool incomplete = usbRxHeaderLength != 0 ||
                           usbRxParserState != UsbRxParserState::Header;
   if (incomplete && (!usbRxEnabled.load() || !usbRxDrainBeforeEnable.load()) &&
-      now - usbRxLastActivityMs >= kUsbRxTimeoutMs) {
+      now - usbRxLastActivityMs >= kUsbRxInactivityTimeoutMs) {
     constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
     const size_t prefixBytes = usbRxHeaderLength < sizeof(kFramePrefix) - 1
                                    ? usbRxHeaderLength : sizeof(kFramePrefix) - 1;
@@ -1009,7 +1009,7 @@ void sendUsbRxCapabilities(uint32_t requestId) {
   response["protocolExtensionVersion"] = "1.4";
   response["supportsUsbRx"] = true;
   response["maxMessageBytes"] = kMaxUsbRxMessageBytes;
-  response["timeoutMs"] = kUsbRxTimeoutMs;
+  response["timeoutMs"] = kUsbRxInactivityTimeoutMs;
   response["encoding"] = "UTF-8";
   response["framing"] = "PASSMGR-RX 1 <totalBytes>\\n followed by totalBytes";
   response["maxResponseJsonBytes"] = 511;
@@ -1041,7 +1041,7 @@ void handleUsbRxEnable(uint32_t requestId) {
   const bool continueDiscardingInactiveFrame =
       usbRxDiscardOnly &&
       (usbRxHeaderLength != 0 || usbRxParserState != UsbRxParserState::Header) &&
-      millis() - usbRxLastActivityMs < kUsbRxTimeoutMs;
+      millis() - usbRxLastActivityMs < kUsbRxInactivityTimeoutMs;
   if (!continueDiscardingInactiveFrame) {
     clearUsbRxLocked();
   }

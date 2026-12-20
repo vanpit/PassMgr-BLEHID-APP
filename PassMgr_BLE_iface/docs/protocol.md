@@ -620,10 +620,14 @@ modified, interpreted as a firmware command, logged, saved to flash/NVS, or
 shown on the LCD. It can contain Unicode, CR/LF, tabs, and arbitrary bytes
 including NUL. The count is the UTF-8 byte length, not the character count.
 The header and body may arrive in arbitrarily split USB CDC reads. An
-incomplete header or body expires after 30000 ms of inactivity. A malformed
+incomplete header or body expires after 5000 ms without another byte processed
+by the parser, not 5000 ms after the frame starts. Senders must keep gaps
+between fragments below this limit. CDC queue entries have no arrival timestamps,
+so a main-loop stall of 5000 ms or more can cause buffered data to be treated as
+arriving after the timeout. A malformed
 header or out-of-range length is rejected before payload allocation. When a
 frame's length cannot be determined, subsequent bytes are discarded until
-30000 ms of inactivity; a known out-of-range body is discarded through its
+5000 ms of inactivity; a known out-of-range body is discarded through its
 declared end or the same inactivity timeout. An overlong non-frame line is
 discarded through LF or timeout. After the timeout, both the framing and
 service-command line states are reset before processing new input. At most
@@ -666,7 +670,7 @@ The firmware uses DTR deassertion and USB unmount events to discard queued
 input and incomplete parser state, while retaining a completed pending message.
 An interrupted active frame reports `interrupted` when BLE notifications are
 available. A CDC receive-queue overflow reports `overflow`, wipes any active
-or pending message, and discards input until 30000 ms of inactivity. Event
+or pending message, and discards input until 5000 ms of inactivity. Event
 delivery is asynchronous: a delayed event can occur after queued bytes have
 already been processed, and a rapid close/reopen can discard newly queued
 bytes. Hosts should wait for the existing 500 ms stabilization period.
@@ -699,7 +703,7 @@ negotiated MTU. If it cannot fit even a read response, `rxRead` returns
 
 `rxCapabilities` responds with `code:"rxCapabilities"`,
 `protocolExtensionVersion:"1.4"`, `supportsUsbRx:true`, `maxMessageBytes:32768`,
-`timeoutMs:30000`, `encoding:"UTF-8"`, the framing string, current `attMtu`,
+`timeoutMs:5000`, `encoding:"UTF-8"`, the framing string, current `attMtu`,
 `maxNotificationBytes` (`min(attMtu-3, 511)`), `maxResponseJsonBytes:511`,
 `minReadMtu:138`, CRC32 variant/representation, and the six receiver
 operations. It
