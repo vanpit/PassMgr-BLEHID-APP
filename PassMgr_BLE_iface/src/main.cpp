@@ -164,6 +164,8 @@ StaticSemaphore_t usbRxMutexStorage;
 SemaphoreHandle_t usbRxMutex = nullptr;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
+std::atomic<bool> usbRxSessionEnded{false};
+std::atomic<bool> usbRxOverflow{false};
 std::atomic<bool> bootloaderRequested{false};
 enum class UsbServiceReply : uint8_t { None, Busy, Boot, BootDisabled };
 UsbServiceReply usbServiceReply = UsbServiceReply::None;
@@ -172,7 +174,7 @@ uint32_t usbServiceReplyStartedMs = 0;
 uint32_t bootReplySentMs = 0;
 bool bootReplySent = false;
 bool usbRxBootUnsafe = false;
-enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
+enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody, DiscardHeader, Quarantine };
 UsbRxParserState usbRxParserState = UsbRxParserState::Header;
 char usbRxHeader[kUsbRxHeaderCapacity]{};
 size_t usbRxHeaderLength = 0;
@@ -551,10 +553,12 @@ void clearUsbRxLocked() {
   usbRxPendingTransferId = 0;
   usbRxPendingBytes = 0;
   usbRxPendingCrc32 = 0;
-  if (usbRxParserState != UsbRxParserState::Header) {
+  if (usbRxParserState == UsbRxParserState::Body) {
     usbRxParserState = UsbRxParserState::DiscardBody;
     usbRxDiscardOnly = true;
     usbRxTransferId = 0;
+  } else if (usbRxParserState != UsbRxParserState::Header) {
+    usbRxDiscardOnly = true;
   } else if (usbRxHeaderLength != 0) {
     usbRxDiscardOnly = true;
   } else {
@@ -582,6 +586,19 @@ uint32_t updateUsbRxCrc32(uint32_t crc, uint8_t byte) {
 }
 
 enum class UsbServiceCommand : uint8_t { None, Ping, Boot };
+
+void usbCdcEvent(void*, esp_event_base_t, int32_t eventId, void* eventData) {
+  if (eventId == ARDUINO_USB_CDC_LINE_STATE_EVENT &&
+      !static_cast<arduino_usb_cdc_event_data_t*>(eventData)->line_state.dtr) {
+    usbRxSessionEnded.store(true);
+  } else if (eventId == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
+    usbRxOverflow.store(true);
+  }
+}
+
+void usbStoppedEvent(void*, esp_event_base_t, int32_t, void*) {
+  usbRxSessionEnded.store(true);
+}
 
 UsbServiceCommand processUsbRxPingProbeLocked(uint8_t byte) {
   if (byte == '\n') {
@@ -742,11 +759,14 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       if (usbRxHeaderLength + 1 >= sizeof(usbRxHeader)) {
         const bool reportError = acceptingFrames && !usbRxDiscardOnly;
         constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
-        if (usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
-            memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0) {
+        const bool frame = usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
+                           memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0;
+        if (frame) {
           usbRxBootUnsafe = true;
         }
-        clearUsbRxParserLocked();
+        usbRxParserState = UsbRxParserState::DiscardHeader;
+        usbRxLastActivityMs = now;
+        clearUsbRxPingProbeLocked();
         if (reportError) {
           eventType = "rxError";
           errorCode = "invalid_header";
@@ -761,13 +781,20 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       const bool discardOnly = usbRxDiscardOnly || !acceptingFrames;
       const bool valid = parseUsbRxHeader(usbRxHeader, usbRxHeaderLength, totalBytes,
                                           lengthOverflow);
+      constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
+      const bool frame = usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
+                         memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0;
       wipeMemory(usbRxHeader, sizeof(usbRxHeader));
       usbRxHeaderLength = 0;
       if (!valid) {
-        if (lengthOverflow) {
+        if (lengthOverflow || frame) {
           usbRxBootUnsafe = true;
+          usbRxParserState = UsbRxParserState::Quarantine;
+          usbRxDiscardOnly = true;
+          usbRxLastActivityMs = now;
+        } else {
+          clearUsbRxParserLocked();
         }
-        clearUsbRxParserLocked();
         if (!discardOnly) {
           eventType = "rxError";
           errorCode = "invalid_header";
@@ -831,6 +858,20 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
         }
       }
     }
+  } else if (usbRxParserState == UsbRxParserState::DiscardHeader) {
+    usbRxLastActivityMs = now;
+    if (byte == '\n') {
+      constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
+      if (usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
+          memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0) {
+        usbRxParserState = UsbRxParserState::Quarantine;
+        usbRxDiscardOnly = true;
+      } else {
+        clearUsbRxParserLocked();
+      }
+    }
+  } else if (usbRxParserState == UsbRxParserState::Quarantine) {
+    usbRxLastActivityMs = now;
   } else {
     usbRxLastActivityMs = now;
     if (usbRxParserState == UsbRxParserState::Body) {
@@ -860,24 +901,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
   }
 }
 
-void serviceUsbSerialRx() {
-  if (usbServiceReply != UsbServiceReply::None) {
-    return;
-  }
-  for (size_t count = 0; count < kUsbRxBytesPerLoop && Serial.available() > 0; ++count) {
-    const int value = Serial.read();
-    if (value < 0) {
-      break;
-    }
-    processUsbRxByte(static_cast<uint8_t>(value), millis());
-    if (usbServiceReply != UsbServiceReply::None) {
-      break;
-    }
-  }
-  if (usbRxDrainBeforeEnable.load() && Serial.available() == 0) {
-    usbRxDrainBeforeEnable.store(false);
-  }
-
+void serviceUsbRxTimeout() {
   const uint32_t now = millis();
   const char* timeoutError = nullptr;
   xSemaphoreTake(usbRxMutex, portMAX_DELAY);
@@ -885,7 +909,13 @@ void serviceUsbSerialRx() {
                           usbRxParserState != UsbRxParserState::Header;
   if (incomplete && (!usbRxEnabled.load() || !usbRxDrainBeforeEnable.load()) &&
       now - usbRxLastActivityMs >= kUsbRxTimeoutMs) {
-    if (usbRxParserState != UsbRxParserState::Header) {
+    constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
+    const size_t prefixBytes = usbRxHeaderLength < sizeof(kFramePrefix) - 1
+                                   ? usbRxHeaderLength : sizeof(kFramePrefix) - 1;
+    if (usbRxParserState == UsbRxParserState::Body ||
+        usbRxParserState == UsbRxParserState::DiscardBody ||
+        usbRxParserState == UsbRxParserState::Quarantine ||
+        (prefixBytes != 0 && memcmp(usbRxHeader, kFramePrefix, prefixBytes) == 0)) {
       usbRxBootUnsafe = true;
     }
     if (usbRxParserState == UsbRxParserState::Body && !usbRxPending &&
@@ -901,6 +931,7 @@ void serviceUsbSerialRx() {
                               !usbRxDrainBeforeEnable.load() &&
                               !usbRxDiscardOnly;
     clearUsbRxParserLocked();
+    clearUsbRxPingProbeLocked();
     if (reportTimeout) {
       timeoutError = "timeout";
     }
@@ -909,6 +940,64 @@ void serviceUsbSerialRx() {
   if (timeoutError != nullptr) {
     respondUsbRxError(timeoutError);
   }
+}
+
+void serviceUsbSerialRx() {
+  const bool ended = usbRxSessionEnded.exchange(false);
+  const bool overflow = usbRxOverflow.exchange(false);
+  if (ended || overflow) {
+    xSemaphoreTake(usbRxMutex, portMAX_DELAY);
+    const bool interrupted = ended && !overflow && usbRxEnabled.load() &&
+                             !usbRxDiscardOnly &&
+                             (usbRxHeaderLength != 0 ||
+                              usbRxParserState == UsbRxParserState::Body);
+    if (usbRxParserState != UsbRxParserState::Header || overflow) {
+      usbRxBootUnsafe = true;
+    }
+    if (overflow || !usbRxPending) {
+      clearUsbRxLocked();
+    }
+    clearUsbRxParserLocked();
+    clearUsbRxPingProbeLocked();
+    if (overflow && !ended) {
+      usbRxParserState = UsbRxParserState::Quarantine;
+      usbRxDiscardOnly = true;
+      usbRxLastActivityMs = millis();
+    }
+    xSemaphoreGive(usbRxMutex);
+    if (ended) {
+      const int queued = Serial.available();
+      for (int i = 0; i < queued; ++i) {
+        Serial.read();
+      }
+    }
+    if (overflow && usbRxEnabled.load()) {
+      respondUsbRxError("overflow");
+    } else if (interrupted) {
+      respondUsbRxError("interrupted");
+    }
+  }
+  if (usbServiceReply != UsbServiceReply::None) {
+    return;
+  }
+  serviceUsbRxTimeout();
+  for (size_t count = 0; count < kUsbRxBytesPerLoop && Serial.available() > 0; ++count) {
+    if (usbRxSessionEnded.load() || usbRxOverflow.load()) {
+      break;
+    }
+    const int value = Serial.read();
+    if (value < 0) {
+      break;
+    }
+    processUsbRxByte(static_cast<uint8_t>(value), millis());
+    if (usbServiceReply != UsbServiceReply::None) {
+      break;
+    }
+  }
+  if (usbRxDrainBeforeEnable.load() && Serial.available() == 0) {
+    usbRxDrainBeforeEnable.store(false);
+  }
+  serviceUsbRxTimeout();
 }
 
 void sendUsbRxCapabilities(uint32_t requestId) {
@@ -2963,6 +3052,9 @@ void setup() {
     Serial.println("PassMgr RX: mutex initialization failed");
     abort();
   }
+  Serial.onEvent(ARDUINO_USB_CDC_LINE_STATE_EVENT, usbCdcEvent);
+  Serial.onEvent(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, usbCdcEvent);
+  USB.onEvent(ARDUINO_USB_STOPPED_EVENT, usbStoppedEvent);
   if (!ensureActiveCpu()) {
     Serial.println("PassMgr CPU: startup at full frequency failed");
   }

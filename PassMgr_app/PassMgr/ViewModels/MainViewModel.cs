@@ -12,10 +12,16 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PassMgr.Ble;
 using PassMgr.Vault;
+using PassMgr.AiShell;
 
 namespace PassMgr.ViewModels;
 
 public enum OperationMessageKind { Information, Success, Warning, Error }
+public sealed record AiShellMessage(string Kind, string Text)
+{
+    public string Label => Kind.ToUpperInvariant();
+    public bool CanCopy => Kind is "model" or "result";
+}
 
 public partial class MainViewModel : ViewModelBase
 {
@@ -68,12 +74,23 @@ public partial class MainViewModel : ViewModelBase
     private VaultEntry? _schemeEntry;
     private IReadOnlyList<Guid> _initialSchemeIds = Array.Empty<Guid>();
     private readonly IReceivedDataStore? _receivedDataStore;
+    private readonly IApiKeyStore? _apiKeyStore;
     private readonly ReceiveBuffer _receiveBuffer;
     private readonly object _receiveSync = new();
     private readonly SemaphoreSlim _sendReceiveGate = new(1, 1);
     private uint? _receiveTransferId;
     private readonly HashSet<uint> _receivedTransferIds = new();
     private readonly HashSet<uint> _readingTransferIds = new();
+    private readonly LmStudioClient _lmStudioClient = new();
+    private AiShellSession? _aiShellSession;
+    private CancellationTokenSource? _aiShellCts;
+    private TaskCompletionSource<string>? _aiEotCompletion;
+    private EotParser? _aiEotParser;
+    private readonly SemaphoreSlim _aiShellGate = new(1, 1);
+    private readonly HashSet<uint> _aiCommittedTransferIds = new();
+    private int _aiReceivedBytes;
+    private int _aiCurrentFrameBytes;
+    private TimeSpan _aiShellResultTimeout = TimeSpan.FromSeconds(60);
 
     [ObservableProperty] public partial string Status { get; set; } = "BLE jest dostępne tylko na Androidzie.";
     [ObservableProperty] public partial string ActiveDeviceName { get; private set; } = "Brak aktywnego dongla";
@@ -237,6 +254,67 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string ReceiveStatusText { get; set; } = "Odbiór wyłączony";
     [ObservableProperty] public partial string ReceiveBufferText { get; private set; } = "0 bajtów / 256 KiB";
     [ObservableProperty] public partial string ReceiveToggleText { get; private set; } = "Włącz odbiór";
+    [ObservableProperty] public partial bool AiShellOpen { get; private set; }
+    [ObservableProperty] public partial string AiShellServerAddress { get; set; } = "";
+    [ObservableProperty] public partial string AiShellApiKey { get; set; } = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellModelSummary))]
+    [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial string? AiShellSelectedModel { get; set; }
+    [ObservableProperty] public partial AiShellKind AiShellKind { get; set; } = AiShellKind.PowerShell;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellKindSummary))]
+    public partial int AiShellKindIndex { get; set; }
+    [ObservableProperty] public partial string AiShellStatus { get; private set; } = "AI Shell jest wyłączony";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEditAiShellConfiguration))]
+    [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
+    [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial bool AiShellBusy { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEditAiShellConfiguration))]
+    [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
+    [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial bool AiShellAgentRunning { get; private set; }
+    [ObservableProperty] public partial bool AiShellStopVisible { get; private set; }
+    [ObservableProperty] public partial string AiShellPrompt { get; set; } = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
+    [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
+    [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial bool AiShellConnected { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellDongleConnectionText))]
+    [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial bool AiShellDongleConnected { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
+    public partial bool AiShellLlmError { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellDongleConnectionText))]
+    public partial bool AiShellDongleError { get; private set; }
+    [ObservableProperty] public partial bool AiShellConfigurationExpanded { get; set; } = true;
+    [ObservableProperty] public partial bool AiShellExecutionActive { get; private set; }
+    [ObservableProperty] public partial string AiShellEnvironmentStatus { get; private set; } = "Środowisko niezainicjalizowane.";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    public partial bool AiShellEnvironmentReady { get; private set; }
+    public bool CanEditAiShellConfiguration => !AiShellBusy && !AiShellAgentRunning;
+    public bool CanSelectAiShellModel => AiShellConnected && CanEditAiShellConfiguration;
+    public bool CanInitializeAiShellEnvironment => AiShellConnected && AiShellDongleConnected &&
+        !string.IsNullOrWhiteSpace(AiShellSelectedModel) && CanEditAiShellConfiguration;
+    public bool CanSendAiShellPrompt => CanInitializeAiShellEnvironment && AiShellEnvironmentReady;
+    public string AiShellModelSummary => string.IsNullOrWhiteSpace(AiShellSelectedModel) ? "Wybierz model" : AiShellSelectedModel;
+    public string AiShellKindSummary => AiShellKindIndex == 1 ? "Bash" : "PowerShell";
+    public string AiShellLlmConnectionText => "LLM: " + (AiShellLlmError ? "błąd" : AiShellConnected ? "połączony" : "rozłączony");
+    public string AiShellDongleConnectionText => "Dongiel: " + (AiShellDongleError ? "błąd" : AiShellDongleConnected ? "połączony" : "rozłączony");
+    public ObservableCollection<string> AiShellModels { get; } = new();
+    public ObservableCollection<AiShellMessage> AiShellMessages { get; } = new();
     [ObservableProperty] public partial bool SchemeActionOverlayOpen { get; set; }
     [ObservableProperty] public partial string SchemeConfirmationSequence { get; private set; } = "";
     [ObservableProperty] public partial string SchemeConfirmationColor { get; private set; } = "#2563EB";
@@ -281,9 +359,9 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<InputSchemeSelectionViewModel> InputSchemeSelections { get; } = new();
     public bool Locked => !Unlocked;
     public bool HasPendingShare => _pendingShares?.HasPending == true;
-    public bool CanInteract => !Busy;
+    public bool CanInteract => !Busy && !AiShellOpen;
     public bool OtherBusy => Busy && !Unlocking && !TextSending;
-    public bool CanType => Connected && _ble?.IsReady == true && !Busy;
+    public bool CanType => Connected && _ble?.IsReady == true && !Busy && !AiShellOpen;
     public bool QuickActionsDisconnected => !Connected;
     public bool HasBleDeviceManager => _ble is not null;
     public bool CanEditDeviceSettings => _deviceSettingsSnapshot?.Writable == true &&
@@ -392,7 +470,7 @@ public partial class MainViewModel : ViewModelBase
     public MainViewModel() : this(new VaultStore(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PassMgr", "vault.kdbx")),
         App.BleService, App.BiometricUnlock, App.ReportVaultState, App.ScreenCaptureProtection, App.PendingShares,
-        App.ReceivedDataStore, App.AutoPasteSettings)
+        App.ReceivedDataStore, App.AutoPasteSettings, App.LmStudioApiKeyStore)
     {
         App.ReportVaultState(false);
     }
@@ -400,7 +478,7 @@ public partial class MainViewModel : ViewModelBase
     public MainViewModel(VaultStore vault, IBleService? ble, IBiometricUnlock? biometric,
         Action<bool>? onVaultStateChanged = null, IScreenCaptureProtection? screenCaptureProtection = null,
         PendingShareService? pendingShares = null, IReceivedDataStore? receivedDataStore = null,
-        IAutoPasteSettings? autoPasteSettings = null)
+        IAutoPasteSettings? autoPasteSettings = null, IApiKeyStore? apiKeyStore = null)
     {
         _vault = vault;
         _ble = ble;
@@ -411,9 +489,11 @@ public partial class MainViewModel : ViewModelBase
         _pendingShares = pendingShares;
         _receivedDataStore = receivedDataStore;
         _autoPasteSettings = autoPasteSettings;
+        _apiKeyStore = apiKeyStore;
         _autoPasteOnDrawerOpen = autoPasteSettings?.AutoPasteOnDrawerOpen ?? true;
         _appendEnterOnSend = autoPasteSettings?.AppendEnterOnSend ?? false;
         _preferredTextDelay = autoPasteSettings?.TextDelay ?? 10;
+        AiShellServerAddress = autoPasteSettings?.LmStudioServerAddress ?? "";
         UpdateTextDelayRange();
         _receiveBuffer = new ReceiveBuffer();
         Creating = !_vault.Exists;
@@ -426,7 +506,18 @@ public partial class MainViewModel : ViewModelBase
         {
             Status = message;
             Connected = connected;
-            if (!connected) EndReceiveSession(false);
+            if (!connected)
+            {
+                EndReceiveSession(false);
+                if (AiShellOpen)
+                {
+                    StopAiShell();
+                    SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+                    AiShellDongleConnected = false;
+                    AiShellDongleError = true;
+                    AiShellStatus = "Utracono połączenie z donglem.";
+                }
+            }
             if (!connected && Confirming)
                 InvalidateTypingConfirmation();
             UpdateTextDelayRange();
@@ -623,6 +714,17 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(DrawerArrowAngle));
         if (value) InterpretTextShortcuts = true;
     }
+    partial void OnAiShellKindIndexChanged(int value) =>
+        AiShellKind = value == 1 ? AiShellKind.Bash : AiShellKind.PowerShell;
+
+    partial void OnAiShellKindChanged(AiShellKind value) =>
+        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+
+    partial void OnAiShellSelectedModelChanged(string? value)
+    {
+        if (AiShellConnected && !string.IsNullOrWhiteSpace(value))
+            AiShellConfigurationExpanded = false;
+    }
     partial void OnDrawerTextChanged(string value)
     {
         OnPropertyChanged(nameof(CanSendText));
@@ -757,6 +859,500 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
+    public async Task OpenAiShellAsync()
+    {
+        if (AiShellOpen || _ble is null || !Unlocked || !Connected || !SupportsUsbRx)
+            return;
+        if (!await _sendReceiveGate.WaitAsync(0))
+            return;
+        if (ReceiveActive)
+        {
+            try
+            {
+                await _ble.DisableUsbRxAsync(CancellationToken.None);
+                EndReceiveSession(true);
+                ReceiveStatusText = "Odbiór wyłączony";
+            }
+            catch
+            {
+                _sendReceiveGate.Release();
+                return;
+            }
+        }
+        AiShellOpen = true;
+        AiShellDongleConnected = true;
+        AiShellConnected = false;
+        AiShellLlmError = false;
+        AiShellDongleError = false;
+        AiShellConfigurationExpanded = true;
+        AiShellStatus = "Nowa sesja AI Shell. Połącz z LM Studio.";
+        AiShellMessages.Clear();
+        AiShellModels.Clear();
+        AiShellSelectedModel = null;
+        AiShellApiKey = "";
+        try
+        {
+            if (_apiKeyStore is not null) AiShellApiKey = _apiKeyStore.Load();
+        }
+        catch (Exception)
+        {
+            AiShellStatus = "Nie udało się odczytać zapisanego klucza API.";
+            AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
+        }
+        _aiShellSession?.Dispose();
+        var session = _aiShellSession = new AiShellSession(_lmStudioClient);
+        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+        session.StateChanged += (state, description) => Dispatcher.UIThread.Post(() =>
+        {
+            if (state != AiShellSession.State.WaitingForEot &&
+                ReferenceEquals(_aiShellSession, session) && session.CurrentState == state)
+                AiShellStatus = description;
+        });
+    }
+
+    public async Task ConnectAiShellAsync()
+    {
+        if (!AiShellOpen || _ble is null || _aiShellSession is null || !CanEditAiShellConfiguration)
+            return;
+        AiShellBusy = true;
+        AiShellStopVisible = false;
+        AiShellLlmError = false;
+        AiShellDongleError = false;
+        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+        var modelsFetched = false;
+        var settingsSaved = false;
+        try
+        {
+            _autoPasteSettings?.SetLmStudioServerAddress(AiShellServerAddress);
+            if (_apiKeyStore is not null)
+            {
+                if (AiShellApiKey.Length == 0) _apiKeyStore.Clear();
+                else _apiKeyStore.Save(AiShellApiKey);
+            }
+            settingsSaved = true;
+            var models = await _aiShellSession.ConnectAsync(AiShellServerAddress, AiShellApiKey,
+                CancellationToken.None);
+            modelsFetched = true;
+            AiShellModels.Clear();
+            foreach (var model in models) AiShellModels.Add(model);
+            AiShellSelectedModel = AiShellModels.FirstOrDefault() ?? "";
+            await _ble.EnableUsbRxAsync(CancellationToken.None);
+            AiShellDongleConnected = true;
+            AiShellConnected = true;
+            if (!string.IsNullOrWhiteSpace(AiShellSelectedModel))
+                AiShellConfigurationExpanded = false;
+            AiShellStatus = "Połączono z LM Studio i kanałem zwrotnym dongla.";
+        }
+        catch (Exception ex)
+        {
+            AiShellConnected = false;
+            AiShellLlmError = !modelsFetched;
+            AiShellDongleError = modelsFetched;
+            AiShellStatus = "Błąd połączenia. Szczegóły w rozmowie.";
+            var details = !settingsSaved ? "Nie udało się zapisać ustawień AI Shell." : modelsFetched ? ex.Message :
+                LmStudioClient.FormatConnectionError(AiShellServerAddress, AiShellApiKey, ex);
+            AiShellMessages.Add(new AiShellMessage("error", details));
+        }
+        finally
+        {
+            AiShellBusy = false;
+        }
+    }
+
+    public async Task CloseAiShellAsync()
+    {
+        if (!AiShellOpen) return;
+        AiShellExecutionActive = false;
+        AiShellStopVisible = false;
+        _aiShellCts?.Cancel();
+        _aiEotCompletion?.TrySetCanceled();
+        _aiShellSession?.Stop();
+        if (_ble is not null)
+        {
+            try { await _ble.CancelUsbRxAsync(CancellationToken.None); } catch { }
+            try { await _ble.DisableUsbRxAsync(CancellationToken.None); } catch { }
+        }
+        AiShellOpen = false;
+        AiShellBusy = false;
+        AiShellAgentRunning = false;
+        AiShellConnected = false;
+        AiShellDongleConnected = false;
+        AiShellStatus = "AI Shell jest wyłączony";
+        AiShellPrompt = "";
+        AiShellMessages.Clear();
+        AiShellModels.Clear();
+        AiShellApiKey = "";
+        AiShellSelectedModel = null;
+        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+        AiShellSessionClearAndDispose();
+        _sendReceiveGate.Release();
+        ReceiveStatusText = "Odbiór wyłączony";
+        ReceiveActive = false;
+        ReceiveReceiving = false;
+    }
+
+    private void AiShellSessionClearAndDispose()
+    {
+        _aiShellSession?.ClearHistory();
+        _aiShellSession?.Dispose();
+        _aiShellSession = null;
+        _aiShellCts?.Dispose();
+        _aiShellCts = null;
+    }
+
+    public void StopAiShell()
+    {
+        if (!AiShellOpen) return;
+        AiShellExecutionActive = false;
+        AiShellStopVisible = false;
+        AiShellBusy = false;
+        _aiEotCompletion?.TrySetCanceled();
+        _aiShellCts?.Cancel();
+        _aiShellSession?.Stop();
+        AiShellStatus = "Zatrzymano. Polecenie wcześniej uruchomione na komputerze może nadal działać.";
+        AiShellMessages.Add(new AiShellMessage("technical", AiShellStatus));
+    }
+
+    private void SetAiShellEnvironmentState(AiShellSession.EnvironmentState state,
+        string? functionName = null, string? deviceId = null)
+    {
+        _aiShellSession?.SetEnvironmentState(state, functionName, deviceId);
+        AiShellEnvironmentReady = state == AiShellSession.EnvironmentState.Ready;
+        AiShellEnvironmentStatus = state switch
+        {
+            AiShellSession.EnvironmentState.Initializing => "Inicjalizacja środowiska…",
+            AiShellSession.EnvironmentState.Ready => "Środowisko gotowe.",
+            AiShellSession.EnvironmentState.Error => "Błąd inicjalizacji środowiska.",
+            _ => "Środowisko niezainicjalizowane."
+        };
+    }
+
+    public async Task InitializeAiShellEnvironmentAsync(TimeSpan? waitTimeout = null)
+    {
+        if (!AiShellOpen || !CanInitializeAiShellEnvironment || _ble is null || _aiShellSession is null)
+            return;
+        var session = _aiShellSession;
+        var target = _ble.ActiveDeviceId;
+        var functionName = ShellCommandWrapper.CreateFunctionName();
+        var executionId = ShellCommandWrapper.CreateExecutionId();
+        var script = ShellCommandWrapper.CreateInitialization(AiShellKind, functionName, executionId);
+        AiShellBusy = true;
+        AiShellAgentRunning = true;
+        AiShellStopVisible = true;
+        AiShellExecutionActive = true;
+        _aiShellCts?.Dispose();
+        _aiShellCts = new CancellationTokenSource();
+        var token = _aiShellCts.Token;
+        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Initializing);
+        try
+        {
+            ReportAiShellProgress("Inicjalizacja środowiska…");
+            var result = await ExecuteAiShellScriptAsync(session, script, executionId, token, waitTimeout);
+            var expected = "PASSMGR_READY_" + executionId;
+            if (AiShellKind == AiShellKind.Bash) expected += "\n[exit code: 0]";
+            if (!string.Equals(result.Trim(), expected, StringComparison.Ordinal) ||
+                !string.Equals(target, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Nieprawidłowe potwierdzenie środowiska lub zmiana dongla.");
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_aiShellSession, session) || !AiShellOpen) return;
+            SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Ready, functionName, target);
+            session.SetState(AiShellSession.State.Ready, "Środowisko gotowe.");
+            ReportAiShellProgress("Środowisko gotowe.");
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
+            {
+                SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+                AiShellStatus = "Inicjalizacja zatrzymana.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
+            {
+                SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Error);
+                session.SetState(AiShellSession.State.Error, "Błąd inicjalizacji środowiska.");
+                AiShellStatus = "Błąd inicjalizacji: " + ex.Message;
+                AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiShellSession, session))
+            {
+                AiShellBusy = false;
+                AiShellAgentRunning = false;
+                AiShellStopVisible = false;
+                AiShellExecutionActive = false;
+            }
+        }
+    }
+
+    public async Task SendAiShellPromptAsync()
+    {
+        if (!AiShellOpen || !CanSendAiShellPrompt || _ble is null || string.IsNullOrWhiteSpace(AiShellPrompt))
+            return;
+        if (_aiShellSession is null || !string.Equals(_aiShellSession.EnvironmentDeviceId, _ble.ActiveDeviceId,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+            AiShellStatus = "Zmieniono dongiel. Zainicjalizuj środowisko ponownie.";
+            return;
+        }
+        var session = _aiShellSession;
+        var prompt = AiShellPrompt;
+        AiShellPrompt = "";
+        AiShellMessages.Add(new AiShellMessage("user", prompt));
+        AiShellBusy = true;
+        AiShellAgentRunning = true;
+        AiShellStopVisible = true;
+        AiShellExecutionActive = true;
+        _aiShellCts?.Dispose();
+        _aiShellCts = new CancellationTokenSource();
+        try
+        {
+            await RunAiShellLoopAsync(prompt, _aiShellCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            if (AiShellOpen && ReferenceEquals(_aiShellSession, session))
+            {
+                AiShellStatus = "Zatrzymano przez użytkownika.";
+                _aiShellSession?.SetState(AiShellSession.State.Ready, AiShellStatus);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (AiShellOpen && ReferenceEquals(_aiShellSession, session))
+            {
+                AiShellStatus = "Błąd AI Shell: " + ex.Message;
+                _aiShellSession?.SetState(AiShellSession.State.Error, AiShellStatus);
+                AiShellMessages.Add(new AiShellMessage("error", ex.Message));
+                AiShellExecutionActive = false;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiShellSession, session))
+            {
+                AiShellBusy = false;
+                AiShellAgentRunning = false;
+                AiShellStopVisible = false;
+                AiShellExecutionActive = false;
+            }
+        }
+    }
+
+    private async Task RunAiShellLoopAsync(string prompt, CancellationToken cancellationToken)
+    {
+        var session = _aiShellSession ?? throw new InvalidOperationException("Sesja AI Shell nie jest aktywna.");
+        var response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
+            AiShellSelectedModel!, AiShellKind, prompt, cancellationToken);
+        while (response is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            session.SetState(AiShellSession.State.Ready, "Odpowiedź LLM odebrana.");
+            ReportAiShellProgress("Odpowiedź LLM odebrana.");
+            if (!string.IsNullOrWhiteSpace(response.Message))
+                AiShellMessages.Add(new AiShellMessage("model", response.Message));
+            if (response.Action == AiShellAction.Wait)
+            {
+                session.SetState(AiShellSession.State.Ready, "Oczekiwanie na decyzję użytkownika.");
+                AiShellStatus = "Oczekiwanie na decyzję użytkownika.";
+                return;
+            }
+            if (response.Action == AiShellAction.Finish)
+            {
+                session.SetState(AiShellSession.State.Ready, "Zadanie zakończone.");
+                AiShellStatus = "Zadanie zakończone.";
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(response.Command))
+                throw new InvalidOperationException("Nieprawidłowa akcja execute.");
+            var executionId = ShellCommandWrapper.CreateExecutionId();
+            var functionName = session.FunctionName ?? throw new InvalidOperationException("Środowisko nie jest gotowe.");
+            var wrapped = ShellCommandWrapper.CreateInvocation(functionName, response.Command, executionId);
+            string terminalResult;
+            try
+            {
+                AiShellMessages.Add(new AiShellMessage("command", response.Command));
+                terminalResult = await ExecuteAiShellScriptAsync(session, wrapped, executionId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch
+            {
+                if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
+                    SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+                throw;
+            }
+            ReportAiShellProgress($"Odebrano {_aiReceivedBytes} bajtów.");
+            session.SetState(AiShellSession.State.Ready, "Odebrano prawidłowy EOT.");
+            ReportAiShellProgress("Odebrano prawidłowy EOT.");
+            AiShellMessages.Add(new AiShellMessage("result", terminalResult));
+            session.AddTerminalResult(terminalResult);
+            ReportAiShellProgress("Przekazywanie wyniku do LLM.");
+            response = await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
+                AiShellSelectedModel!, AiShellKind,
+                "Terminal zwrócił wynik poprzedniego polecenia. Kontynuuj zadanie.",
+                cancellationToken);
+        }
+    }
+
+    private async Task<string> ExecuteAiShellScriptAsync(AiShellSession session, string script, string executionId,
+        CancellationToken cancellationToken, TimeSpan? waitTimeout = null)
+    {
+        if (ContainsForbiddenShortcut(script))
+            throw new InvalidOperationException("Polecenie zostało odrzucone przez zabezpieczenie.");
+        var target = _ble!.ActiveDeviceId;
+        if (session.CurrentEnvironmentState == AiShellSession.EnvironmentState.Ready &&
+            !string.Equals(target, session.EnvironmentDeviceId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Zmieniono dongiel. Zainicjalizuj środowisko ponownie.");
+        var receiveStatus = await _ble.ReadUsbRxStatusAsync(cancellationToken);
+        if (!receiveStatus.Enabled || !_ble.IsReady || !AiShellDongleConnected ||
+            !string.Equals(target, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Kanał zwrotny dongla nie jest aktywny.");
+        if (receiveStatus.Pending || receiveStatus.Receiving)
+            throw new InvalidOperationException("Kanał zwrotny zawiera poprzednią wiadomość. Połącz ponownie AI Shell.");
+        if (TextDelayUnsupported)
+            throw new InvalidOperationException(TextDelayUnsupportedMessage);
+        _aiEotParser = new EotParser(executionId);
+        var completion = _aiEotCompletion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _aiReceivedBytes = 0;
+        _aiCurrentFrameBytes = 0;
+        _aiCommittedTransferIds.Clear();
+        try
+        {
+            var interval = (int)TextDelay;
+            session.SetState(AiShellSession.State.SendingCommand, "Wysyłanie polecenia przez HID.");
+            ReportAiShellProgress("Wysyłanie polecenia przez HID.");
+            await _ble.SendTextAsync(TextShortcutParser.Parse(script, false, cancellationToken),
+                interval, target, new Progress<int>(_ => { }), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (completion.Task.IsCompleted)
+                throw new InvalidOperationException("Kanał zwrotny zakończył odbiór przed wysłaniem Entera.",
+                    completion.Task.Exception);
+            ReportAiShellProgress("Polecenie wysłane.");
+            await _ble.SendTextAsync(TextShortcutParser.Parse("\n", false, cancellationToken),
+                interval, target, new Progress<int>(_ => { }), cancellationToken);
+            ReportAiShellProgress("Enter wysłany.");
+            session.SetState(AiShellSession.State.WaitingForEot, "Oczekiwanie na dane zwrotne.");
+            ReportAiShellProgress("Oczekiwanie na dane zwrotne. Odebrano 0 bajtów.");
+            return await WaitForAiShellResultAsync(completion, cancellationToken, waitTimeout);
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiEotCompletion, completion))
+            {
+                _aiEotCompletion = null;
+                _aiEotParser = null;
+            }
+        }
+    }
+
+    private void ReportAiShellProgress(string message)
+    {
+        AiShellStatus = message;
+        AiShellMessages.Add(new AiShellMessage("technical", message));
+    }
+
+    private async Task<string> WaitForAiShellResultAsync(TaskCompletionSource<string> completion,
+        CancellationToken cancellationToken, TimeSpan? waitTimeout = null)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(waitTimeout ?? _aiShellResultTimeout);
+        try
+        {
+            while (!completion.Task.IsCompleted)
+            {
+                var status = await _ble!.ReadUsbRxStatusAsync(timeout.Token);
+                if (!status.Enabled)
+                    throw new InvalidOperationException("Kanał zwrotny dongla został wyłączony.");
+                if (status.Pending && status.TransferId is uint id &&
+                    status.TotalBytes is int total && status.Crc32 is uint crc &&
+                    !_aiCommittedTransferIds.Contains(id))
+                {
+                    _aiCurrentFrameBytes = total;
+                    _ = ReadAiShellReadyMessageAsync(id, total, crc);
+                }
+                else if (status.Receiving)
+                {
+                    _aiCurrentFrameBytes = status.ReceivedBytes ?? 0;
+                }
+                if (!completion.Task.IsCompleted)
+                    AiShellStatus = $"Oczekiwanie na dane zwrotne. Odebrano {_aiReceivedBytes + _aiCurrentFrameBytes} bajtów.";
+                await Task.WhenAny(completion.Task, Task.Delay(750, timeout.Token));
+                if (!completion.Task.IsCompleted)
+                    timeout.Token.ThrowIfCancellationRequested();
+            }
+            return await completion.Task;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            var received = _aiReceivedBytes + _aiCurrentFrameBytes;
+            throw new TimeoutException(received == 0
+                ? "Przekroczono czas oczekiwania: nie odebrano żadnych danych z kanału zwrotnego."
+                : $"Przekroczono czas oczekiwania: odebrano {received} bajtów bez prawidłowego EOT.");
+        }
+    }
+
+    private static bool ContainsForbiddenShortcut(string command)
+    {
+        var upper = command.ToUpperInvariant();
+        return upper.Contains("CTRL+", StringComparison.Ordinal) ||
+               upper.Contains("ALT+", StringComparison.Ordinal) ||
+               upper.Contains("WIN+", StringComparison.Ordinal) ||
+               upper.Contains("RALT+", StringComparison.Ordinal);
+    }
+
+    private async Task ReadAiShellReadyMessageAsync(uint transferId, int totalBytes, uint crc32)
+    {
+        var completion = _aiEotCompletion;
+        var parser = _aiEotParser;
+        if (_ble is null || parser is null || completion is null || completion.Task.IsCompleted ||
+            _aiCommittedTransferIds.Contains(transferId) || !await _aiShellGate.WaitAsync(0)) return;
+        var cancellationToken = _aiShellCts?.Token ?? CancellationToken.None;
+        try
+        {
+            if (totalBytes < 0 || totalBytes > 32768)
+                throw new InvalidOperationException("Nieprawidłowa długość wyniku terminala.");
+            _aiCurrentFrameBytes = totalBytes;
+            var bytes = new byte[totalBytes];
+            var offset = 0;
+            while (true)
+            {
+                var chunk = await _ble.ReadUsbRxChunkAsync(transferId, offset, cancellationToken);
+                if (chunk.TransferId != transferId || chunk.Offset != offset ||
+                    chunk.NextOffset != offset + chunk.Data.Length || chunk.NextOffset > totalBytes)
+                    throw new InvalidOperationException("Nieprawidłowa kolejność fragmentów EOT.");
+                Array.Copy(chunk.Data, 0, bytes, offset, chunk.Data.Length);
+                offset = chunk.NextOffset;
+                if (chunk.Eof) break;
+                if (chunk.Data.Length == 0)
+                    throw new InvalidOperationException("Kanał zwrotny zwrócił pusty fragment.");
+            }
+            if (offset != totalBytes || ReceiveBuffer.Crc32(bytes) != crc32)
+                throw new InvalidOperationException("Niepoprawna długość lub CRC32 wyniku terminala.");
+            await _ble.CommitUsbRxAsync(transferId, totalBytes, crc32, cancellationToken);
+            if (!ReferenceEquals(_aiEotCompletion, completion) || completion.Task.IsCompleted) return;
+            _aiCommittedTransferIds.Add(transferId);
+            _aiReceivedBytes += totalBytes;
+            _aiCurrentFrameBytes = 0;
+            var text = Encoding.UTF8.GetString(bytes);
+            if (parser.TryAppend(text, ReceiveBuffer.MaximumBufferBytes, out var result))
+                completion.TrySetResult(result);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            completion.TrySetCanceled(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            completion.TrySetException(ex);
+        }
+        finally { _aiShellGate.Release(); }
+    }
+
     public async Task ToggleReceiveAsync()
     {
         if (!CanToggleReceive || _ble is null) return;
@@ -860,6 +1456,27 @@ public partial class MainViewModel : ViewModelBase
 
     private void HandleReceiveEvent(RxEvent receiveEvent)
     {
+        if (AiShellOpen)
+        {
+            if (_aiEotCompletion is null || _aiEotCompletion.Task.IsCompleted) return;
+            if (receiveEvent.Type == "rxReceiving")
+            {
+                AiShellStatus = $"Oczekiwanie na dane zwrotne. Odebrano {_aiReceivedBytes} bajtów.";
+                return;
+            }
+            if (receiveEvent.Type == "rxError")
+            {
+                AiShellStatus = "Błąd kanału zwrotnego: " + (receiveEvent.Code ?? "nieznany");
+                _aiEotCompletion?.TrySetException(new InvalidOperationException(AiShellStatus));
+                return;
+            }
+            if (receiveEvent.Type == "rxReady" &&
+                receiveEvent.TransferId is uint aiTransferId &&
+                receiveEvent.TotalBytes is int aiTotalBytes &&
+                receiveEvent.Crc32 is uint aiCrc32)
+                _ = ReadAiShellReadyMessageAsync(aiTransferId, aiTotalBytes, aiCrc32);
+            return;
+        }
         if (!ReceiveActive) return;
         if (receiveEvent.Type == "rxReceiving")
         {
@@ -954,8 +1571,34 @@ public partial class MainViewModel : ViewModelBase
         }
         if (SavedContentsOpen) { SavedContentsOpen = false; return true; }
         if (!TextDrawerOpen) return false;
-        if (!TextSending) TextDrawerOpen = false;
+        if (!TextSending)
+        {
+            TextDrawerOpen = false;
+            if (ReceiveActive && _ble is not null)
+            {
+                _ = DisableReceiveWhenDrawerClosesAsync();
+            }
+        }
         return true;
+    }
+
+    private async Task DisableReceiveWhenDrawerClosesAsync()
+    {
+        if (!await _sendReceiveGate.WaitAsync(0)) return;
+        try
+        {
+            await _ble!.DisableUsbRxAsync(CancellationToken.None);
+            EndReceiveSession(true);
+            ReceiveStatusText = "Odbiór wyłączony";
+        }
+        catch (Exception ex)
+        {
+            SetReceiveError(ex.Message);
+        }
+        finally
+        {
+            _sendReceiveGate.Release();
+        }
     }
 
     public void PendingSharesChanged() => OnPropertyChanged(nameof(HasPendingShare));

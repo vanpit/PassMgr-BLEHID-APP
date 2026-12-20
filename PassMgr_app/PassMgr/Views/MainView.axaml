@@ -73,6 +73,44 @@
       <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
     </Style>
+    <Style Selector="TextBox.ai-config, ComboBox.ai-config">
+      <Setter Property="Height" Value="48" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+    <Style Selector="TextBox.ai-config">
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ComboBox.ai-config">
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ComboBox.ai-model /template/ Popup#PART_Popup">
+      <Setter Property="Width" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource TemplatedParent}}" />
+    </Style>
+    <Style Selector="Ellipse.ai-connection">
+      <Setter Property="Fill" Value="{DynamicResource DisabledTextBrush}" />
+    </Style>
+    <Style Selector="Ellipse.ai-connection.connected">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="Ellipse.ai-connection.error">
+      <Setter Property="Fill" Value="{DynamicResource ErrorBrush}" />
+    </Style>
+    <Style Selector="TextBlock.ai-label">
+      <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+    </Style>
+    <Style Selector="TextBlock.ai-label.user">
+      <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.ai-label.model">
+      <Setter Property="Foreground" Value="#C4B5FD" />
+    </Style>
+    <Style Selector="TextBlock.ai-label.result">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.ai-label.error">
+      <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+    </Style>
     <Style Selector="Button.editor-control">
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="MinHeight" Value="44" />
@@ -501,9 +539,20 @@
       <Border Grid.Row="2" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="16,16,0,0"
               BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12">
         <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="6">
-          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4">
-            <TextBlock Text="WYŚLIJ TEKST" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
-            <Button x:Name="ReceiveInboxButton" Grid.Column="1" Classes="icon-button top-bar-action text-shortcuts-help"
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="2">
+            <TextBlock Text="TEKST" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="icon-button top-bar-action" Click="OpenAiShellClicked"
+                    IsEnabled="{Binding Connected}" AutomationProperties.Name="Otwórz AI Shell" ToolTip.Tip="AI Shell">
+              <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                      StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                      Data="M 3,5 H 21 V 19 H 3 Z M 6,9 L 9,12 L 6,15 M 11,15 H 15" />
+                <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource PrimaryBrush}"
+                      StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                      Data="M 17,7 L 17.8,9.2 L 20,10 L 17.8,10.8 L 17,13 L 16.2,10.8 L 14,10 L 16.2,9.2 Z" />
+              </Canvas>
+            </Button>
+            <Button x:Name="ReceiveInboxButton" Grid.Column="2" Classes="icon-button top-bar-action text-shortcuts-help"
                     Background="{DynamicResource CardSurfaceBrush}"
                     IsEnabled="{Binding Unlocked}" Click="OpenReceivedDataClicked"
                     AutomationProperties.Name="{Binding ReceiveIndicatorDescription}"
@@ -535,7 +584,7 @@
                       IsVisible="{Binding ReceiveIndicatorError}" Data="M 5,2 V 5 M 5,7 V 7.1" />
               </Canvas>
             </Button>
-            <ToggleButton x:Name="AppendEnterButton" Grid.Column="2" Classes="text-shortcuts" IsChecked="{Binding AppendEnterOnSend}"
+            <ToggleButton x:Name="AppendEnterButton" Grid.Column="3" Classes="text-shortcuts" IsChecked="{Binding AppendEnterOnSend}"
                           IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Automatyczny ENTER po wysłaniu"
                           ToolTip.Tip="Automatyczny ENTER po wysłaniu">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -547,7 +596,7 @@
                 </Canvas>
               </Viewbox>
             </ToggleButton>
-            <ToggleButton Grid.Column="3" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
+            <ToggleButton Grid.Column="4" Classes="text-shortcuts" IsChecked="{Binding InterpretTextShortcuts}"
                           IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Interpretuj sekwencje klawiszowe"
                           ToolTip.Tip="Interpretuj sekwencje klawiszowe">
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -559,7 +608,7 @@
                 </Canvas>
               </Viewbox>
             </ToggleButton>
-            <Button Grid.Column="4" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
+            <Button Grid.Column="5" Classes="icon-button top-bar-action text-shortcuts-help" Click="TextShortcutsHelpClicked"
                     IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Pomoc sekwencji klawiszowych" ToolTip.Tip="Pomoc">
               <TextBlock Text="?" FontWeight="Bold" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
@@ -1637,6 +1686,149 @@
         </Grid>
       </Border>
     </Grid>
+  <Grid IsVisible="{Binding AiShellOpen}" Background="{DynamicResource AppBackgroundBrush}">
+    <InputPaneAwareDecorator Behavior="Resize">
+      <Border Margin="8" MaxWidth="720" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+              Background="{DynamicResource AppBackgroundBrush}" CornerRadius="16">
+        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Text="AI Shell" FontSize="24" FontWeight="Bold" />
+              <TextBlock Text="{Binding AiShellStatus}" Foreground="{DynamicResource SecondaryTextBrush}"
+                         FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="icon-button" Click="CloseAiShellClicked"
+                    AutomationProperties.Name="Zamknij AI Shell" ToolTip.Tip="Zamknij">
+              <Path Width="16" Height="16" Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+            </Button>
+          </Grid>
+          <Border Grid.Row="1" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="8">
+            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="4" RowSpacing="8">
+              <StackPanel Spacing="3" VerticalAlignment="Center">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding !AiShellConfigurationExpanded}">
+                  <TextBlock Text="{Binding AiShellModelSummary}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Text="{Binding AiShellKindSummary}" Foreground="{DynamicResource SecondaryTextBrush}" />
+                </Grid>
+                <WrapPanel Orientation="Horizontal">
+                  <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,0">
+                    <Ellipse Classes="ai-connection" Classes.connected="{Binding AiShellConnected}"
+                             Classes.error="{Binding AiShellLlmError}" Width="8" Height="8" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding AiShellLlmConnectionText}" FontSize="12" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <Ellipse Classes="ai-connection" Classes.connected="{Binding AiShellDongleConnected}"
+                             Classes.error="{Binding AiShellDongleError}" Width="8" Height="8" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding AiShellDongleConnectionText}" FontSize="12" />
+                  </StackPanel>
+                </WrapPanel>
+                <TextBlock Text="{Binding AiShellEnvironmentStatus}" FontSize="12"
+                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="icon-button" Click="ToggleAiShellConfigurationClicked"
+                      Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      AutomationProperties.Name="Rozwiń lub zwiń konfigurację" ToolTip.Tip="Konfiguracja">
+                <Grid Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                        Data="M 4,8 L 12,16 L 20,8" IsVisible="{Binding !AiShellConfigurationExpanded}" />
+                  <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                        Data="M 4,16 L 12,8 L 20,16" IsVisible="{Binding AiShellConfigurationExpanded}" />
+                </Grid>
+              </Button>
+              <Button Grid.Row="1" Grid.ColumnSpan="2" Classes="accent"
+                      Content="Inicjalizuj środowisko" Click="InitializeAiShellEnvironmentClicked"
+                      IsVisible="{Binding !AiShellEnvironmentReady}" IsEnabled="{Binding CanInitializeAiShellEnvironment}"
+                      Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                      VerticalContentAlignment="Center" />
+              <Button Grid.Row="1" Grid.ColumnSpan="2" Classes="subtle"
+                      Content="Inicjalizuj ponownie" Click="InitializeAiShellEnvironmentClicked"
+                      IsVisible="{Binding AiShellEnvironmentReady}" IsEnabled="{Binding CanInitializeAiShellEnvironment}"
+                      Height="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                      VerticalContentAlignment="Center" />
+            </Grid>
+          </Border>
+          <ScrollViewer x:Name="AiShellScroll" Grid.Row="2" ScrollChanged="AiShellScrollChanged"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="8">
+              <StackPanel Spacing="8" IsVisible="{Binding AiShellConfigurationExpanded}">
+                <TextBox Classes="ai-config" Text="{Binding AiShellServerAddress, Mode=TwoWay}"
+                         PlaceholderText="http://192.168.1.100:1234"
+                         IsEnabled="{Binding CanEditAiShellConfiguration}" />
+                <TextBox Classes="ai-config" Text="{Binding AiShellApiKey, Mode=TwoWay}" PasswordChar="*"
+                         PlaceholderText="Klucz API (opcjonalnie)" IsEnabled="{Binding CanEditAiShellConfiguration}" />
+                <TextBlock Text="HTTP nie szyfruje danych ani klucza API — używaj tylko w zaufanej sieci lokalnej."
+                           FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" />
+                <ComboBox Classes="ai-config ai-model" ItemsSource="{Binding AiShellModels}"
+                          SelectedItem="{Binding AiShellSelectedModel, Mode=TwoWay}" PlaceholderText="Wybierz model"
+                          IsEnabled="{Binding CanSelectAiShellModel}" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Model LM Studio">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                  <ComboBox Classes="ai-config" SelectedIndex="{Binding AiShellKindIndex, Mode=TwoWay}"
+                            IsEnabled="{Binding CanEditAiShellConfiguration}" HorizontalAlignment="Stretch"
+                            AutomationProperties.Name="Powłoka">
+                    <ComboBoxItem Content="PowerShell" />
+                    <ComboBoxItem Content="Bash" />
+                  </ComboBox>
+                  <Button Grid.Column="1" Classes="accent" Content="Połącz" Click="ConnectAiShellClicked"
+                          IsEnabled="{Binding CanEditAiShellConfiguration}" Height="48" Padding="4,0"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                </Grid>
+              </StackPanel>
+              <ItemsControl ItemsSource="{Binding AiShellMessages}">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:AiShellMessage">
+                  <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="10">
+                    <StackPanel Spacing="3">
+                      <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
+                                 Classes.user="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=user}"
+                                 Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
+                                 Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
+                                 Classes.error="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=error}" />
+                      <Button Grid.Column="1" Classes="icon-button" Width="40" Height="40" MinWidth="40" MinHeight="40"
+                              Padding="0" IsVisible="{Binding CanCopy}" Click="CopyAiShellMessageClicked"
+                              AutomationProperties.Name="Kopiuj wiadomość" ToolTip.Tip="Kopiuj"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                        <Path Width="18" Height="18" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                              StrokeThickness="1.7" StrokeJoin="Round"
+                              Data="M 7,5 L 16,5 L 16,16 L 7,16 Z M 5,13 L 3,13 L 3,2 L 12,2 L 12,5" />
+                      </Button>
+                      </Grid>
+                      <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+          <TextBlock x:Name="AiShellCopyFeedback" Grid.Row="2" IsVisible="False"
+                     HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8"
+                     Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
+                     Foreground="{DynamicResource PrimaryTextBrush}" />
+          <TextBox Grid.Row="3" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
+                   MinHeight="64" MaxHeight="132" TextWrapping="Wrap"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
+          <Grid Grid.Row="4" RowDefinitions="Auto,Auto" RowSpacing="8">
+            <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
+                    IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+            <Button Grid.Row="1" Classes="text-stop" Background="{DynamicResource ErrorBrush}"
+                    Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked"
+                    IsVisible="{Binding AiShellStopVisible}" Height="64" HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Border>
+    </InputPaneAwareDecorator>
+  </Grid>
   <Grid IsVisible="{Binding ReceivedDataOpen}" Background="{DynamicResource DialogOverlayBrush}">
     <InputPaneAwareDecorator Behavior="Resize">
       <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"

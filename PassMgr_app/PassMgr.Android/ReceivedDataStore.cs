@@ -12,26 +12,44 @@ namespace PassMgr.Android;
 
 internal sealed class ReceivedDataStore : IReceivedDataStore
 {
-    private const string KeyName = "passmgr_received_data_aes";
-    private const string PreferencesName = "passmgr_received_data";
     private readonly Context _context;
+    private readonly string _keyName;
+    private readonly string _preferencesName;
+    private readonly bool _strict;
 
-    public ReceivedDataStore(Context context) => _context = context;
+    public ReceivedDataStore(Context context, string keyName = "passmgr_received_data_aes",
+        string preferencesName = "passmgr_received_data", bool strict = false)
+    {
+        _context = context;
+        _keyName = keyName;
+        _preferencesName = preferencesName;
+        _strict = strict;
+    }
 
     public string Load()
     {
-        var preferences = _context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
-        if (preferences is null) return "";
+        var preferences = _context.GetSharedPreferences(_preferencesName, FileCreationMode.Private);
+        if (preferences is null)
+        {
+            if (_strict) throw new InvalidOperationException("Bezpieczny magazyn jest niedostępny.");
+            return "";
+        }
         var encoded = preferences.GetString("ciphertext", null);
         var ivText = preferences.GetString("iv", null);
-        if (string.IsNullOrEmpty(encoded) || string.IsNullOrEmpty(ivText)) return "";
-        var cipher = Cipher.GetInstance("AES/GCM/NoPadding")
+        if (string.IsNullOrEmpty(encoded) && string.IsNullOrEmpty(ivText)) return "";
+        if (string.IsNullOrEmpty(encoded) || string.IsNullOrEmpty(ivText))
+        {
+            if (_strict) throw new CryptographicException("Niekompletne dane bezpiecznego magazynu.");
+            return "";
+        }
+        using var cipher = Cipher.GetInstance("AES/GCM/NoPadding")
             ?? throw new CryptographicException("Brak szyfrowania AES-GCM.");
-        cipher.Init(Javax.Crypto.CipherMode.DecryptMode, GetKey(),
+        cipher.Init(Javax.Crypto.CipherMode.DecryptMode, GetKey(create: !_strict),
             new GCMParameterSpec(128, Convert.FromBase64String(ivText)));
         var plain = cipher.DoFinal(Convert.FromBase64String(encoded))
             ?? throw new CryptographicException("Nie udało się odszyfrować bufora odbiorczego.");
-        return Encoding.UTF8.GetString(plain);
+        try { return Encoding.UTF8.GetString(plain); }
+        finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
     public void Save(string text)
@@ -47,7 +65,7 @@ internal sealed class ReceivedDataStore : IReceivedDataStore
                 throw new InvalidOperationException("Nieprawidłowy parametr szyfrowania.");
             var ciphertext = cipher.DoFinal(bytes)
                 ?? throw new InvalidOperationException("Nie udało się zabezpieczyć bufora odbiorczego.");
-            var editor = _context.GetSharedPreferences(PreferencesName, FileCreationMode.Private)?.Edit()
+            var editor = _context.GetSharedPreferences(_preferencesName, FileCreationMode.Private)?.Edit()
                 ?? throw new InvalidOperationException("Nie można otworzyć szyfrowanego magazynu odbiorczego.");
             editor.PutString("iv", Convert.ToBase64String(iv));
             editor.PutString("ciphertext", Convert.ToBase64String(ciphertext));
@@ -61,22 +79,25 @@ internal sealed class ReceivedDataStore : IReceivedDataStore
 
     public void Clear()
     {
-        var editor = _context.GetSharedPreferences(PreferencesName, FileCreationMode.Private)?.Edit();
+        var editor = _context.GetSharedPreferences(_preferencesName, FileCreationMode.Private)?.Edit();
+        if (_strict && editor is null) throw new InvalidOperationException("Bezpieczny magazyn jest niedostępny.");
         editor?.Remove("iv");
         editor?.Remove("ciphertext");
-        editor?.Commit();
+        var success = editor?.Commit();
+        if (_strict && success != true) throw new InvalidOperationException("Nie udało się usunąć zapisanego klucza API.");
     }
 
-    private Java.Security.IKey GetKey()
+    private Java.Security.IKey GetKey(bool create = true)
     {
         var keyStore = KeyStore.GetInstance("AndroidKeyStore")
             ?? throw new CryptographicException("Android Keystore jest niedostępny.");
         keyStore.Load(null);
-        if (!keyStore.ContainsAlias(KeyName))
+        if (!keyStore.ContainsAlias(_keyName))
         {
+            if (!create) throw new CryptographicException("Brak klucza bezpiecznego magazynu.");
             var generator = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, "AndroidKeyStore")
                 ?? throw new CryptographicException("Nie można utworzyć klucza AES.");
-            generator.Init(new KeyGenParameterSpec.Builder(KeyName,
+            generator.Init(new KeyGenParameterSpec.Builder(_keyName,
                 KeyStorePurpose.Encrypt | KeyStorePurpose.Decrypt)
                 .SetBlockModes(KeyProperties.BlockModeGcm)
                 .SetEncryptionPaddings(KeyProperties.EncryptionPaddingNone)
@@ -84,7 +105,7 @@ internal sealed class ReceivedDataStore : IReceivedDataStore
                 .Build());
             generator.GenerateKey();
         }
-        if (keyStore.GetEntry(KeyName, null) is not Java.Security.KeyStore.SecretKeyEntry entry)
+        if (keyStore.GetEntry(_keyName, null) is not Java.Security.KeyStore.SecretKeyEntry entry)
             throw new CryptographicException("Nie można odczytać klucza AES z Android Keystore.");
         return entry.SecretKey
             ?? throw new CryptographicException("Klucz AES w Android Keystore jest pusty.");

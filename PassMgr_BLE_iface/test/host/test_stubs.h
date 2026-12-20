@@ -200,6 +200,14 @@ size_t typeTransferExpectedBytes = 0, typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
 std::atomic<bool> usbRxEnabled{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
+std::atomic<bool> usbRxSessionEnded{false};
+std::atomic<bool> usbRxOverflow{false};
+using esp_event_base_t = const char*;
+constexpr int ARDUINO_USB_CDC_LINE_STATE_EVENT = 1;
+constexpr int ARDUINO_USB_CDC_RX_OVERFLOW_EVENT = 2;
+struct arduino_usb_cdc_event_data_t {
+  struct { bool dtr; bool rts; } line_state;
+};
 enum class UsbServiceReply : uint8_t { None, Busy, Boot, BootDisabled };
 UsbServiceReply usbServiceReply = UsbServiceReply::None;
 size_t usbServiceReplyOffset = 0;
@@ -219,7 +227,7 @@ void tud_cdc_n_write_flush(int) {}
 void usb_persist_restart(int mode) {
   if (mode == RESTART_BOOTLOADER) ++mockBootRestarts;
 }
-enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody };
+enum class UsbRxParserState : uint8_t { Header, Body, DiscardBody, DiscardHeader, Quarantine };
 UsbRxParserState usbRxParserState = UsbRxParserState::Header;
 char usbRxHeader[kUsbRxHeaderCapacity]{};
 size_t usbRxHeaderLength = 0;

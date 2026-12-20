@@ -12,6 +12,7 @@ using PassMgr.Vault;
 using PassMgr.ViewModels;
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -44,6 +45,10 @@ public partial class MainView : UserControl
     private CancellationTokenSource? _clipboardPasteHold;
     private IPointer? _clipboardPastePointer;
     private bool _clipboardPasteLongPressTriggered;
+    private bool _aiFollowBottom = true;
+    private bool _aiScrollPending;
+    private bool _aiProgrammaticScroll;
+    private CancellationTokenSource? _aiCopyFeedback;
 
     public MainView()
     {
@@ -71,6 +76,11 @@ public partial class MainView : UserControl
         App.CloseTextDrawer = () =>
         {
             if (DataContext is not MainViewModel vm) return false;
+            if (vm.AiShellOpen)
+            {
+                _ = vm.CloseAiShellAsync();
+                return true;
+            }
             if (vm.CloseReceivedData()) return true;
             if (vm.SchemeActionOverlayOpen)
             {
@@ -85,6 +95,107 @@ public partial class MainView : UserControl
             return vm.CloseTextDrawer();
         };
         App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
+    }
+
+    private async void OpenAiShellClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.OpenAiShellAsync();
+    }
+
+    private async void ConnectAiShellClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.ConnectAiShellAsync();
+    }
+
+    private async void InitializeAiShellEnvironmentClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.InitializeAiShellEnvironmentAsync();
+    }
+
+    private void ToggleAiShellConfigurationClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            vm.AiShellConfigurationExpanded = !vm.AiShellConfigurationExpanded;
+    }
+
+    private async void SendAiShellPromptClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.SendAiShellPromptAsync();
+    }
+
+    private void StopAiShellClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            vm.StopAiShell();
+    }
+
+    private async void CloseAiShellClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.CloseAiShellAsync();
+    }
+
+    private async void CopyAiShellMessageClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: AiShellMessage { CanCopy: true } message }) return;
+        var feedback = this.FindControl<TextBlock>("AiShellCopyFeedback")!;
+        _aiCopyFeedback?.Cancel();
+        _aiCopyFeedback?.Dispose();
+        var cts = _aiCopyFeedback = new CancellationTokenSource();
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
+                ?? throw new InvalidOperationException("Schowek jest niedostępny.");
+            await clipboard.SetTextAsync(message.Text);
+            App.ClipboardRegisterOwnText?.Invoke(message.Text);
+            feedback.Text = "Skopiowano";
+        }
+        catch (Exception ex)
+        {
+            feedback.Text = "Nie udało się skopiować: " + ex.Message;
+        }
+        feedback.IsVisible = true;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
+            feedback.IsVisible = false;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+    }
+
+    private void AiShellMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Reset) _aiFollowBottom = true;
+        if (_aiFollowBottom && e.Action == NotifyCollectionChangedAction.Add) ScheduleAiShellScroll();
+    }
+
+    private void AiShellScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (sender is not ScrollViewer scroll || _aiProgrammaticScroll) return;
+        if (Math.Abs(e.ExtentDelta.Y) < 0.1 && Math.Abs(e.ViewportDelta.Y) < 0.1 &&
+            Math.Abs(e.OffsetDelta.Y) > 0.1)
+            _aiFollowBottom = scroll.Offset.Y >= scroll.Extent.Height - scroll.Viewport.Height - 8;
+        if (_aiFollowBottom && (Math.Abs(e.ExtentDelta.Y) > 0.1 || Math.Abs(e.ViewportDelta.Y) > 0.1))
+            ScheduleAiShellScroll();
+    }
+
+    private void ScheduleAiShellScroll()
+    {
+        if (_aiScrollPending) return;
+        _aiScrollPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _aiScrollPending = false;
+            if (!_viewLoaded || !_aiFollowBottom || DataContext is not MainViewModel { AiShellOpen: true }) return;
+            var scroll = this.FindControl<ScrollViewer>("AiShellScroll")!;
+            _aiProgrammaticScroll = true;
+            try { scroll.ScrollToEnd(); }
+            finally { _aiProgrammaticScroll = false; }
+        }, DispatcherPriority.Loaded);
     }
 
     private void ReceivePressed(object? sender, PointerPressedEventArgs e)
@@ -216,6 +327,7 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm)
         {
             vm.PropertyChanged += ViewModelPropertyChanged;
+            vm.AiShellMessages.CollectionChanged += AiShellMessagesChanged;
             PendingSharesChanged();
             await vm.StartBiometricUnlockAsync();
         }
@@ -225,7 +337,15 @@ public partial class MainView : UserControl
     {
         _viewLoaded = false;
         App.PendingShares.Changed -= PendingSharesChanged;
-        if (DataContext is MainViewModel vm) vm.PropertyChanged -= ViewModelPropertyChanged;
+        if (DataContext is MainViewModel vm)
+        {
+            vm.PropertyChanged -= ViewModelPropertyChanged;
+            vm.AiShellMessages.CollectionChanged -= AiShellMessagesChanged;
+        }
+        _aiCopyFeedback?.Cancel();
+        _aiCopyFeedback?.Dispose();
+        _aiCopyFeedback = null;
+        this.FindControl<TextBlock>("AiShellCopyFeedback")!.IsVisible = false;
         _pressedGenerateButton?.Classes.Remove("generator-pressed");
         _pressedGenerateButton = null;
         _generatePointer = null;

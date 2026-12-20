@@ -1,0 +1,185 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using PassMgr.AiShell;
+using Xunit;
+
+namespace PassMgr.Tests;
+
+public sealed class BashShellWrapperTests
+{
+    [Fact]
+    public async Task BashWrapperCapturesOutputAndProducesFirmwareCompatibleFrame()
+    {
+        var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.Bash, "pm1234abcd", "abc123");
+        var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd",
+            "printf 'out λ\\n'; printf 'err\\n' >&2; exit 7", "def456");
+        Assert.All(wrapper, character => Assert.InRange((int)character, 32, 126));
+        Assert.DoesNotContain("mktemp", wrapper);
+        var encoded = Regex.Match(wrapper, "base64\\.b64decode\\(\"([A-Za-z0-9+/=]+)\"\\)");
+        Assert.True(encoded.Success);
+        using var compressed = new MemoryStream(Convert.FromBase64String(encoded.Groups[1].Value));
+        using var decompressor = new ZLibStream(compressed, CompressionMode.Decompress);
+        using var reader = new StreamReader(decompressor, Encoding.UTF8);
+        var helper = await reader.ReadToEndAsync();
+        Assert.Contains("b\"PASSMGR-PING\\n\"", helper);
+        Assert.Contains("\"PASSMGR-RX 1 \" + str(len(body)) + \"\\n\"", helper);
+        Assert.Contains("tty.TIOCM_DTR", helper);
+        Assert.Contains("tty.TIOCM_RTS", helper);
+
+        var wslDistro = Environment.GetEnvironmentVariable("PASSMGR_TEST_WSL_DISTRO");
+        if (!OperatingSystem.IsLinux() && !(OperatingSystem.IsWindows() && !string.IsNullOrEmpty(wslDistro)))
+            return;
+
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "wsl.exe" : "bash")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, StandardInputEncoding = Encoding.UTF8,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            start.ArgumentList.Add("-d");
+            start.ArgumentList.Add(wslDistro!);
+            start.ArgumentList.Add("--");
+            start.ArgumentList.Add("bash");
+        }
+        start.ArgumentList.Add("-s");
+        var script = """
+set -eu
+export LC_ALL=C.UTF-8
+testdir=$(mktemp -d)
+trap 'rm -rf -- "$testdir"' EXIT
+export testdir
+python3() {
+    /usr/bin/python3 -c 'import base64,re,sys,zlib; open(sys.argv[2],"wb").write(zlib.decompress(base64.b64decode(re.search(r"b64decode\(\"([^\"]+)\"",sys.argv[1]).group(1))))' "$3" "$testdir/helper.py"
+    cat > "$testdir/body"
+}
+wrapper=$(printf %s '__WRAPPER__' | base64 --decode)
+invocation=$(printf %s '__INVOCATION__' | base64 --decode)
+printf '%s' "$wrapper" | bash -n
+eval "$wrapper"
+grep -q 'PASSMGR_READY_abc123' "$testdir/body"
+test "$(eval "$wrapper" 2>&1)" = 'PASSMGR: name in use'
+eval "$invocation"
+eval "$invocation"
+unset -f pm1234abcd
+if eval "$invocation" >/dev/null 2>&1; then exit 1; fi
+eval "$wrapper"
+eval "$invocation"
+/usr/bin/python3 - "$testdir" <<'PY'
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import termios
+from unittest.mock import patch
+
+root = sys.argv[1]
+body_path = os.path.join(root, "body")
+source = open(os.path.join(root, "helper.py"), encoding="utf-8").read()
+body = open(body_path, "rb").read()
+expected_body = "out λ\nerr\n\n[exit code: 7]\n__PASSMGR_EOT_def456__\n".encode()
+assert body == expected_body, body
+
+def device(name, vid, pid, interface):
+    usb = os.path.join(root, "sys", name)
+    iface = os.path.join(usb, "interface")
+    tty = os.path.join(root, "tty", name)
+    os.makedirs(iface)
+    os.makedirs(tty)
+    for path, value in ((os.path.join(usb, "idVendor"), vid),
+                        (os.path.join(usb, "idProduct"), pid),
+                        (os.path.join(iface, "bInterfaceNumber"), interface)):
+        with open(path, "w", encoding="ascii") as f:
+            f.write(value)
+    os.symlink(iface, os.path.join(tty, "device"))
+    return tty
+
+valid = device("ttyACM0", "303a", "1001", "01")
+second = device("ttyACM1", "303a", "82c1", "01")
+wrong = device("ttyACM2", "303a", "1001", "00")
+wrong_vendor = device("ttyACM3", "1234", "1001", "01")
+wrong_product = device("ttyACM4", "303a", "9999", "01")
+
+def run(paths, pong=True, payload=body):
+    state = {"written": bytearray(), "closed": [], "modem": [], "attrs": [], "drained": False}
+    incoming = [b"boot message\nPASSMGR-PONG 1.", b"3\r\n"]
+    def write(fd, data):
+        part = bytes(data[:7])
+        state["written"].extend(part)
+        return len(part)
+    def read(fd, count):
+        return incoming.pop(0)
+    def ready(readers, writers, errors, timeout):
+        return (readers if pong and incoming else [], writers, [])
+    def ioctl(fd, request, flags, *args):
+        if request == termios.TIOCMGET:
+            flags[0] = termios.TIOCM_RTS
+        elif request == termios.TIOCMSET:
+            state["modem"].append(flags[0])
+    attrs = [0, 0, 0, 0, 0, 0, [0] * 32]
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.ExitStack() as stack:
+        for target, options in [
+            ("glob.glob", {"return_value": paths}),
+            ("os.open", {"return_value": 42}),
+            ("os.close", {"side_effect": state["closed"].append}),
+            ("os.write", {"side_effect": write}),
+            ("os.read", {"side_effect": read}),
+            ("select.select", {"side_effect": ready}),
+            ("fcntl.ioctl", {"side_effect": ioctl}),
+            ("termios.tcgetattr", {"return_value": attrs}),
+            ("termios.tcsetattr", {"side_effect": lambda fd, when, value: state["attrs"].append(value[:])}),
+            ("termios.tcflush", {}),
+            ("termios.tcdrain", {"side_effect": lambda fd: state.update(drained=True)}),
+            ("time.sleep", {}),
+            ("sys.stdin", {"new": io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")})
+        ]:
+            stack.enter_context(patch(target, **options))
+        stack.enter_context(contextlib.redirect_stdout(out))
+        stack.enter_context(contextlib.redirect_stderr(err))
+        try:
+            exec(compile(source, "helper.py", "exec"), {"__name__": "__main__"})
+            code = 0
+        except SystemExit as error:
+            code = error.code
+    return code, state, out.getvalue(), err.getvalue()
+
+for candidate in (valid, second):
+    code, state, out, err = run([wrong, wrong_vendor, wrong_product, candidate])
+    assert code == 0, err
+    header = ("PASSMGR-RX 1 " + str(len(body)) + "\n").encode("ascii")
+    assert state["written"] == b"PASSMGR-PING\n" + header + body
+    assert state["closed"] == [42] and state["drained"]
+    assert state["modem"][0] & termios.TIOCM_DTR
+    assert not state["modem"][0] & termios.TIOCM_RTS
+    a = state["attrs"][0]
+    assert a[0] == a[1] == a[3] == 0 and a[4] == a[5] == termios.B115200
+    assert a[2] & termios.CS8 and a[2] & termios.CREAD and a[2] & termios.CLOCAL
+    assert not a[2] & (termios.PARENB | termios.CSTOPB | getattr(termios, "CRTSCTS", 0))
+    assert not out and not err
+
+code, state, out, err = run([wrong])
+assert code == 1 and not state["closed"] and "CDC not found" in err
+code, state, out, err = run([valid, second])
+assert code == 1 and not state["closed"] and "Multiple CDC devices" in err
+code, state, out, err = run([valid], pong=False)
+assert code == 1 and state["closed"] == [42] and "CDC PONG timeout" in err
+assert state["written"] == b"PASSMGR-PING\n"
+code, state, out, err = run([valid], payload=b"x" * 32769)
+assert code == 1 and not state["closed"] and "32768" in err
+PY
+""".Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
+   .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("\r\n", "\n");
+        using var process = Process.Start(start)!;
+        await process.StandardInput.WriteAsync(script);
+        process.StandardInput.Close();
+        var output = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(process.ExitCode == 0, await output + "\n" + await errors);
+    }
+}

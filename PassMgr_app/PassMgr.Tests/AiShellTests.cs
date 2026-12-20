@@ -1,0 +1,569 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using PassMgr.AiShell;
+using PassMgr.Vault;
+using PassMgr.ViewModels;
+using PassMgr.Views;
+using Xunit;
+
+namespace PassMgr.Tests;
+
+public class AiShellTests
+{
+    [Theory]
+    [InlineData(AiShellKind.PowerShell)]
+    [InlineData(AiShellKind.Bash)]
+    public void WrapperRejectsUnsafeExecutionId(AiShellKind shell)
+    {
+        Assert.Throws<ArgumentException>(() => ShellCommandWrapper.CreateInitialization(shell, "pm1234abcd", "abc';exit"));
+        Assert.Throws<ArgumentException>(() => ShellCommandWrapper.CreateInvocation("pm1234abcd", "echo test", "abc\n"));
+    }
+
+    [Fact]
+    public void ContractAcceptsExecuteWaitAndFinish()
+    {
+        var execute = AiShellContract.Parse("""{"message":"Lista","action":"execute","command":"Get-ChildItem"}""");
+        Assert.Equal(AiShellAction.Execute, execute.Action);
+        Assert.Equal("Get-ChildItem", execute.Command);
+
+        var wait = AiShellContract.Parse("""{"message":"Wymagana decyzja","action":"wait","command":null}""");
+        Assert.Equal(AiShellAction.Wait, wait.Action);
+
+        var finish = AiShellContract.Parse("""{"message":"Gotowe","action":"finish","command":null}""");
+        Assert.Equal(AiShellAction.Finish, finish.Action);
+    }
+
+    [Collection("Pinned scheme gestures")]
+    public sealed class AiShellLayoutTests : IDisposable
+    {
+        private readonly HeadlessUnitTestSession _session = HeadlessUnitTestSession.StartNew(typeof(GestureTestApp));
+
+        public void Dispose() => _session.Dispose();
+
+        [Fact]
+        public Task ConversationFollowsNewMessagesUnlessUserScrolledUp() => _session.Dispatch(async () =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                for (var i = 0; i < 20; i++) vm.AiShellMessages.Add(new AiShellMessage("technical", new string('x', 120)));
+                await Task.Delay(100);
+                var scroll = view.FindControl<ScrollViewer>("AiShellScroll")!;
+                Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
+                Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
+                scroll.Offset = new Vector(0, 0);
+                await Task.Delay(50);
+                vm.AiShellMessages.Add(new AiShellMessage("result", new string('y', 300)));
+                await Task.Delay(100);
+                Assert.InRange(scroll.Offset.Y, 0, 1);
+                scroll.ScrollToEnd();
+                await Task.Delay(50);
+                vm.AiShellMessages.Add(new AiShellMessage("model", new string('z', 300)));
+                await Task.Delay(100);
+                Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task CopyButtonsCopyOnlyCompleteModelOrResultText() => _session.Dispatch(async () =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var text = "Zażółć\n  wcięcie\n" + new string('x', 9000);
+            vm.AiShellMessages.Add(new AiShellMessage("model", text));
+            vm.AiShellMessages.Add(new AiShellMessage("result", text + "\nkoniec"));
+            vm.AiShellMessages.Add(new AiShellMessage("technical", "technical"));
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var buttons = view.GetVisualDescendants().OfType<Button>()
+                    .Where(b => AutomationProperties.GetName(b) == "Kopiuj wiadomość" && b.IsVisible).ToArray();
+                Assert.Equal(2, buttons.Length);
+                foreach (var button in buttons)
+                {
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Task.Delay(30);
+                    var message = Assert.IsType<AiShellMessage>(button.DataContext);
+                    Assert.Equal(message.Text, await window.Clipboard!.TryGetTextAsync());
+                    Assert.Equal("Skopiowano", view.FindControl<TextBlock>("AiShellCopyFeedback")!.Text);
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task MessageLabelsAreDistinctAndBodyTextKeepsItsColor() => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null);
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var colors = new System.Collections.Generic.Dictionary<string, string>
+            {
+                ["user"] = "#60A5FA", ["model"] = "#C4B5FD", ["technical"] = "#A9BCD0",
+                ["result"] = "#36D6BD", ["error"] = "#FB7185"
+            };
+            foreach (var kind in colors.Keys) vm.AiShellMessages.Add(new AiShellMessage(kind, "body-" + kind));
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var blocks = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
+                var labels = blocks.Where(block => block.Classes.Contains("ai-label")).ToArray();
+                Assert.Equal(colors.Count, labels.Length);
+                foreach (var (kind, color) in colors)
+                {
+                    var label = Assert.Single(labels, block => block.Text == kind.ToUpperInvariant());
+                    Assert.Equal(12, label.FontSize);
+                    Assert.Equal(Avalonia.Media.Color.Parse(color),
+                        Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(label.Foreground).Color);
+                }
+                var bodyColors = blocks.Where(block => block.Text?.StartsWith("body-", StringComparison.Ordinal) == true)
+                    .Select(block => Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(block.Foreground).Color)
+                    .Distinct().ToArray();
+                Assert.Single(bodyColors);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task PromptAcceptsTouchAndTextWhileDisconnected() => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null);
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var prompt = view.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                var toggle = view.GetVisualDescendants().OfType<Button>()
+                    .Single(b => AutomationProperties.GetName(b) == "Rozwiń lub zwiń konfigurację");
+                foreach (var expanded in new[] { true, false })
+                {
+                    vm.AiShellConfigurationExpanded = expanded;
+                    window.UpdateLayout();
+                    var arrow = toggle.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>()
+                        .Single(p => p.IsVisible);
+                    var center = arrow.TranslatePoint(arrow.Data!.Bounds.Center, toggle)!.Value;
+                    Assert.InRange(Math.Abs(center.X - toggle.Bounds.Width / 2), 0, 0.5);
+                    Assert.InRange(Math.Abs(center.Y - toggle.Bounds.Height / 2), 0, 0.5);
+                }
+                Assert.True(prompt.IsEffectivelyEnabled);
+                Assert.False(prompt.IsReadOnly);
+                var point = prompt.TranslatePoint(new Point(prompt.Bounds.Width / 2, prompt.Bounds.Height / 2), window)!.Value;
+                using (var touch = window.TouchBegin(point)) window.TouchEnd(touch, point);
+                Assert.True(prompt.IsKeyboardFocusWithin);
+                window.KeyTextInput("przygotowane zadanie");
+                Assert.Equal("przygotowane zadanie", prompt.Text);
+                Assert.Equal(prompt.Text, vm.AiShellPrompt);
+                var send = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Wyślij"));
+                Assert.False(send.IsEnabled);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Theory]
+        [InlineData(320)]
+        [InlineData(360)]
+        public Task NarrowScreenKeepsModelAndAgentControlsWithinWindow(double width) => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { Unlocked = true, TextDrawerOpen = true };
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = width, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var drawerTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "TEKST");
+                var titleWidth = drawerTitle.Bounds.Width;
+                drawerTitle.TextTrimming = Avalonia.Media.TextTrimming.None;
+                drawerTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert.True(drawerTitle.DesiredSize.Width <= titleWidth);
+
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+                window.UpdateLayout();
+                var initialize = view.GetVisualDescendants().OfType<Button>()
+                    .Single(b => Equals(b.Content, "Inicjalizuj środowisko"));
+                Assert.InRange(initialize.Bounds.Width, width - 40, width);
+                Assert.Equal(48, initialize.Bounds.Height);
+                Assert.Contains("accent", initialize.Classes);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellEnvironmentReady))!.SetValue(vm, true);
+                window.UpdateLayout();
+                var reinitialize = view.GetVisualDescendants().OfType<Button>()
+                    .Single(b => Equals(b.Content, "Inicjalizuj ponownie"));
+                Assert.True(reinitialize.IsVisible);
+                Assert.False(initialize.IsVisible);
+                Assert.Contains("subtle", reinitialize.Classes);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellAgentRunning))!.SetValue(vm, true);
+                Assert.False(reinitialize.IsEnabled);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellAgentRunning))!.SetValue(vm, false);
+                var model = view.GetVisualDescendants().OfType<ComboBox>()
+                    .Single(c => AutomationProperties.GetName(c) == "Model LM Studio");
+                Assert.False(model.IsEnabled);
+                Assert.Equal("Wybierz model", model.PlaceholderText);
+
+                var longModel = new string('M', 180);
+                vm.AiShellModels.Add(longModel);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellConnected))!.SetValue(vm, true);
+                vm.AiShellSelectedModel = longModel;
+                Assert.False(vm.AiShellConfigurationExpanded);
+                vm.AiShellConfigurationExpanded = true;
+                window.UpdateLayout();
+                Assert.InRange(model.Bounds.Width, width - 40, width);
+                model.IsDropDownOpen = true;
+                window.UpdateLayout();
+                var popup = model.GetVisualDescendants().OfType<Popup>().Single();
+                Assert.Equal(model.Bounds.Width, popup.Width, 1);
+                model.IsDropDownOpen = false;
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellAgentRunning))!.SetValue(vm, true);
+                window.UpdateLayout();
+                Assert.False(model.IsEnabled);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellAgentRunning))!.SetValue(vm, false);
+
+                var prompt = view.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                var initialHeight = prompt.Bounds.Height;
+                vm.AiShellPrompt = string.Join('\n', Enumerable.Repeat("linia", 12));
+                window.UpdateLayout();
+                Assert.InRange(prompt.Bounds.Height, initialHeight + 1, 132);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellStopVisible))!.SetValue(vm, true);
+                window.UpdateLayout();
+                var stop = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "ZATRZYMAJ"));
+                var position = stop.TranslatePoint(new Point(), window)!.Value;
+                Assert.InRange(position.Y + stop.Bounds.Height, 0, window.Bounds.Height);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public void ContractRejectsIncompleteExecute()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            AiShellContract.Parse("""{"message":"X","action":"execute","command":null}"""));
+    }
+
+    [Fact]
+    public void EotParserHandlesFragmentedMarker()
+    {
+        var executionId = "abc123";
+        var parser = new EotParser(executionId);
+        Assert.False(parser.TryAppend("wynik przed znacz", 256 * 1024, out _));
+        Assert.False(parser.TryAppend("nikiem __PASSMGR_EO", 256 * 1024, out _));
+        Assert.True(parser.TryAppend("T_" + executionId + "__", 256 * 1024, out var result));
+        Assert.Contains("wynik przed znacznikiem ", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PowerShellInitializationHasValidSyntax()
+    {
+        var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
+        Assert.All(wrapper, character => Assert.InRange((int)character, 32, 126));
+        Assert.DoesNotContain("$matches=", wrapper, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("PASSMGR-PONG 1.3", wrapper);
+        Assert.Contains("finally{if($p){$p.Dispose()}}", wrapper);
+        if (!OperatingSystem.IsWindows()) return;
+
+        var script = "$generated=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" +
+                     Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)) + "'));" +
+                     "$tokens=$null;$errors=$null;[void][System.Management.Automation.Language.Parser]::ParseInput($generated,[ref]$tokens,[ref]$errors);" +
+                     "if($errors.Count -ne 0){[Console]::Error.Write($errors -join ';');exit 1}";
+        var start = new ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        using var process = Process.Start(start)!;
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorsTask = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var output = await outputTask;
+        var errors = await errorsTask;
+        Assert.True(process.ExitCode == 0, errors);
+        Assert.Empty(output);
+    }
+
+    [Fact]
+    public async Task PowerShellWrapperSendsFrameAndDisposesPort()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
+        var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd", "Write-Output 'Zażółć'", "def456");
+        var script = """
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Collections.Generic;
+public class FakePassMgrPort : IDisposable {
+    public static FakePassMgrPort Last;
+    public static List<FakePassMgrPort> Ports = new List<FakePassMgrPort>();
+    public static bool FailFrameWrite;
+    public List<byte> Sent = new List<byte>();
+    public int Baud, Bits, ReadTimeout, WriteTimeout, WriteCount;
+    public bool DtrEnable, RtsEnable, Opened, Disposed;
+    public object Handshake, Parity, StopBits;
+    public Stream BaseStream = new MemoryStream();
+    public FakePassMgrPort(string name, int baud, object parity, int bits, object stop) { Last=this; Ports.Add(this); Baud=baud; Bits=bits; Parity=parity; StopBits=stop; }
+    public void Open() { Opened=true; }
+    public void DiscardInBuffer() { }
+    public string ReadLine() { return "PASSMGR-PONG 1.3"; }
+    public void Write(byte[] data, int offset, int count) { if(++WriteCount>1 && FailFrameWrite) throw new IOException("test write failure"); for(int i=offset;i<offset+count;i++) Sent.Add(data[i]); }
+    public void Dispose() { Disposed=true; }
+}
+'@
+$global:deviceCount=1
+function Get-PnpDevice { for($i=0;$i -lt $global:deviceCount;$i++) { [pscustomobject]@{ Class='Ports'; InstanceId='USB\VID_303A&PID_1001&MI_01\123'; FriendlyName='PassMgr (COM17)' } } }
+function Get-PnpDeviceProperty { param($InstanceId,$KeyName,$ErrorAction) [pscustomobject]@{ Data=@('USB\VID_303A&PID_1001&MI_01\123') } }
+$wrapper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__WRAPPER__'))
+$wrapper=$wrapper.Replace('[IO.Ports.SerialPort]::new','[FakePassMgrPort]::new').Replace('Start-Sleep -Milliseconds 500','Start-Sleep -Milliseconds 0')
+& ([ScriptBlock]::Create($wrapper))
+& ([ScriptBlock]::Create($wrapper))
+$invoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__INVOCATION__'))
+& ([ScriptBlock]::Create($invoke))
+& ([ScriptBlock]::Create($invoke))
+if([FakePassMgrPort]::Ports.Count -ne 3) { throw 'Nieprawidlowa liczba wywolan' }
+foreach($p in [FakePassMgrPort]::Ports) {
+    if(-not $p.Opened -or -not $p.Disposed -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or -not $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu' }
+    [Console]::WriteLine('FRAME:'+[Convert]::ToBase64String($p.Sent.ToArray()))
+}
+Remove-Item Function:pm1234abcd
+if(Get-Command pm1234abcd -ErrorAction SilentlyContinue) { throw 'Funkcja nie zostala usunieta' }
+try { & ([ScriptBlock]::Create($invoke)); throw 'Brak bledu nieistniejacej funkcji' }
+catch [System.Management.Automation.CommandNotFoundException] { }
+& ([ScriptBlock]::Create($wrapper))
+if([FakePassMgrPort]::Ports.Count -ne 4) { throw 'Ponowna inicjalizacja nie powiodla sie' }
+Remove-Item Function:pm1234abcd
+$global:deviceCount=0
+& ([ScriptBlock]::Create($wrapper))
+Remove-Item Function:pm1234abcd
+$global:deviceCount=2
+& ([ScriptBlock]::Create($wrapper))
+if([FakePassMgrPort]::Ports.Count -ne 4) { throw 'Otwarto port mimo nieprawidlowej liczby urzadzen' }
+Remove-Item Function:pm1234abcd
+$global:deviceCount=1
+[FakePassMgrPort]::FailFrameWrite=$true
+& ([ScriptBlock]::Create($wrapper))
+if(-not [FakePassMgrPort]::Last.Disposed) { throw 'Port nie zostal zwolniony po bledzie' }
+""".Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
+   .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)));
+        var start = new ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        using var process = Process.Start(start)!;
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorsTask = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var output = await outputTask;
+        var errors = await errorsTask;
+        Assert.True(process.ExitCode == 0, errors);
+        Assert.Contains("PASSMGR: name in use", output + errors);
+        Assert.Contains("CDC device count: 0", output + errors);
+        Assert.Contains("CDC device count: 2", output + errors);
+        Assert.Contains("test write failure", output + errors);
+        var frames = output.Split('\n').Where(line => line.StartsWith("FRAME:", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, frames.Length);
+        for (var i = 0; i < frames.Length; i++)
+        {
+            var bytes = Convert.FromBase64String(frames[i]["FRAME:".Length..].Trim());
+            var ping = Encoding.ASCII.GetBytes("PASSMGR-PING\n");
+            Assert.Equal(ping, bytes[..ping.Length]);
+            var endOfHeader = Array.IndexOf(bytes, (byte)'\n', ping.Length);
+            Assert.True(endOfHeader > ping.Length);
+            var body = bytes[(endOfHeader + 1)..];
+            Assert.Equal($"PASSMGR-RX 1 {body.Length}\n", Encoding.ASCII.GetString(bytes[ping.Length..(endOfHeader + 1)]));
+            Assert.Equal(i == 0 ? "PASSMGR_READY_abc123\r\n__PASSMGR_EOT_abc123__\n" :
+                "Zażółć\r\n__PASSMGR_EOT_def456__\n", Encoding.UTF8.GetString(body));
+        }
+    }
+
+    [Fact]
+    public void LmStudioBaseUriHandlesV1AndRootAddress()
+    {
+        Assert.Equal("/v1/", LmStudioClient.NormalizeBaseUri("http://localhost:1234").AbsolutePath);
+        Assert.Equal("/v1/", LmStudioClient.NormalizeBaseUri("http://localhost:1234/v1").AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData("http://192.168.1.100:1234", "http://192.168.1.100:1234/v1/models")]
+    [InlineData("https://example.test:1234/v1/", "https://example.test:1234/v1/models")]
+    [InlineData("http://localhost:1234/proxy", "http://localhost:1234/proxy/v1/models")]
+    public void ModelEndpointPreservesBasePath(string address, string expected)
+    {
+        Assert.Equal(expected, new Uri(LmStudioClient.NormalizeBaseUri(address), "models").AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("http://user:password@localhost:1234")]
+    [InlineData("http://localhost:1234/?key=secret")]
+    [InlineData("http://localhost:1234/#secret")]
+    public void ServerAddressRejectsCredentialsAndParameters(string address)
+    {
+        Assert.Throws<ArgumentException>(() => LmStudioClient.NormalizeBaseUri(address));
+    }
+
+    [Fact]
+    public void ConnectionDiagnosticsShowInnerErrorsAndRedactApiKey()
+    {
+        const string key = "test+secret";
+        var exception = new HttpRequestException("Connection failure: " + key,
+            new InvalidOperationException("Inner: " + Uri.EscapeDataString(key)), HttpStatusCode.Unauthorized);
+        var details = LmStudioClient.FormatConnectionError("http://localhost:1234", key, exception);
+        Assert.Contains("http://localhost:1234/v1/models", details);
+        Assert.Contains("401", details);
+        Assert.Contains("Connection failure", details);
+        Assert.Contains("InvalidOperationException", details);
+        Assert.Contains("Inner:", details);
+        Assert.DoesNotContain(key, details, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Uri.EscapeDataString(key), details, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ModelsRequestUsesExpectedEndpointAndReportsHttpStatus()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new LmStudioClient();
+            var request = client.GetModelsAsync($"http://127.0.0.1:{port}/v1", null, CancellationToken.None);
+            using var server = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = server.GetStream();
+            var buffer = new byte[4096];
+            var count = await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.StartsWith("GET /v1/models HTTP/", Encoding.ASCII.GetString(buffer, 0, count));
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => request);
+            Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
+            Assert.Contains("Kod HTTP: 401", LmStudioClient.FormatConnectionError($"http://127.0.0.1:{port}", null, error));
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task ModelsRequestReturnsModelsFromSuccessfulResponse()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new LmStudioClient();
+            var request = client.GetModelsAsync($"http://127.0.0.1:{port}", null, CancellationToken.None);
+            using var server = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = server.GetStream();
+            var buffer = new byte[4096];
+            await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            const string body = """{"data":[{"id":"model-1"}]}""";
+            var response = $"HTTP/1.1 200 OK\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(response));
+            Assert.Equal(new[] { "model-1" }, await request);
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Theory]
+    [InlineData("not-json")]
+    [InlineData("""{"data":[]}""")]
+    public async Task InvalidModelsResponsePreservesHttpStatus(string body)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new LmStudioClient();
+            var request = client.GetModelsAsync($"http://127.0.0.1:{port}", null, CancellationToken.None);
+            using var server = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = server.GetStream();
+            var buffer = new byte[4096];
+            await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            var response = $"HTTP/1.1 200 OK\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(response));
+            var error = await Assert.ThrowsAsync<LmStudioResponseException>(() => request);
+            var details = LmStudioClient.FormatConnectionError($"http://127.0.0.1:{port}", null, error);
+            Assert.Contains("Kod HTTP: 200", details);
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task CallerCancellationIsNotReportedAsTimeout()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new LmStudioClient();
+            using var cancellation = new CancellationTokenSource();
+            var request = client.GetModelsAsync($"http://127.0.0.1:{port}", null, cancellation.Token);
+            using var server = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task ModelsRequestTimesOutWhenServerDoesNotRespond()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new LmStudioClient();
+            var request = client.GetModelsAsync($"http://127.0.0.1:{port}", null, CancellationToken.None);
+            using var server = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<TimeoutException>(() => request.WaitAsync(TimeSpan.FromSeconds(40)));
+            Assert.Contains("30 sekund", error.Message);
+            Assert.NotNull(error.InnerException);
+        }
+        finally { listener.Stop(); }
+    }
+}

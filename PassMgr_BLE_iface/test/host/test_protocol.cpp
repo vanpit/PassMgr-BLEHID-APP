@@ -63,6 +63,8 @@ void reset() {
   clockMs = 0;
   usbRxEnabled.store(false);
   usbRxDrainBeforeEnable.store(false);
+  usbRxSessionEnded.store(false);
+  usbRxOverflow.store(false);
   bootloaderRequested.store(false);
   cpuCommandInProgress.store(false);
   usbServiceReply = UsbServiceReply::None;
@@ -1195,6 +1197,8 @@ void testUsbRxInvalidLengthTimeoutAndDisconnect() {
   }
   feedAndService("PASSMGR-RX 1 nope\n");
   assert(lastJson.find("\"code\":\"invalid_header\"") != std::string::npos);
+  clockMs += kUsbRxTimeoutMs;
+  serviceUsbSerialRx();
 
   feedAndService("PASSMGR-RX 1 8\nabc");
   assert(usbRxParserState == UsbRxParserState::Body && usbRxBuffer != nullptr);
@@ -1321,6 +1325,10 @@ void testUsbBootloaderCommand() {
   reset();
   feedAndService("PASSMGR-RX 1 " + std::string(60, '9') +
                  "\nPASSMGR-BOOTLOADER\n");
+  assert(Serial.output.empty() && !bootloaderRequested.load());
+  clockMs += kUsbRxTimeoutMs;
+  serviceUsbSerialRx();
+  feedAndService("PASSMGR-BOOTLOADER\n");
   serviceUsbBootReply();
   assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
 
@@ -1336,6 +1344,143 @@ void testUsbBootloaderCommand() {
   clockMs += kBootReplyTimeoutMs;
   serviceUsbBootReply();
   assert(!bootloaderRequested.load() && mockBootRestarts == 0);
+}
+
+void testUsbRxRecovery() {
+  auto verifyRecovery = []() {
+    Serial.output.clear();
+    feedAndService("PASSMGR-PING\n");
+    assert(Serial.output == "PASSMGR-PONG 1.3\n");
+    feedAndService("PASSMGR-RX 1 2\nok");
+    assert(usbRxPending && usbRxPendingBytes == 2);
+    assert(memcmp(usbRxBuffer, "ok", 2) == 0);
+    handleUsbRxCancel(1);
+  };
+  auto expire = []() {
+    clockMs += kUsbRxTimeoutMs;
+    serviceUsbSerialRx();
+    assert(usbRxParserState == UsbRxParserState::Header);
+  };
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-R");
+  clockMs += kUsbRxTimeoutMs - 1;
+  serviceUsbSerialRx();
+  assert(usbRxHeaderLength != 0);
+  ++clockMs;
+  // The next byte may already be queued when the timeout is serviced.
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 4");
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 40\nabc");
+  feedAndService("\nPASSMGR-PING\nPASSMGR-BOOTLOADER\n");
+  assert(Serial.output.empty() && !bootloaderRequested.load());
+  expire();
+  verifyRecovery();
+
+  for (const std::string& bad : {
+           std::string("PASSMGR-RX 1 nope\n"),
+           std::string("PASSMGR-RX 1 99999999999999999999999999999\n"),
+           std::string("PASSMGR-RX 1 ") + std::string(80, '9') + "\n"}) {
+    reset();
+    enableUsbRx();
+    feedAndService(bad + "garbage\nPASSMGR-PING\nPASSMGR-BOOTLOADER\n");
+    while (Serial.available() > 0) serviceUsbSerialRx();
+    assert(Serial.output.empty() && !bootloaderRequested.load() && !usbRxPending);
+    assert(usbRxParserState == UsbRxParserState::Quarantine);
+    expire();
+    verifyRecovery();
+  }
+
+  reset();
+  enableUsbRx();
+  feedAndService(std::string(60, 'x'));
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 32769\npayload\nPASSMGR-PING\n");
+  assert(Serial.output.empty() && usbRxParserState == UsbRxParserState::DiscardBody);
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 99\npartial");
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
+  feedAndService("\nPASSMGR-PING\nPASSMGR-BOOTLOADER\n");
+  assert(Serial.output.empty() && usbRxBuffer == nullptr && !usbRxPending);
+  assert(lastJson.find("\"code\":\"overflow\"") != std::string::npos);
+  expire();
+  verifyRecovery();
+
+  for (bool unplug : {false, true}) {
+    reset();
+    enableUsbRx();
+    feedAndService("PASSMGR-RX 1 100\npartial");
+    Serial.feed("stale\nPASSMGR-PING\n");
+    arduino_usb_cdc_event_data_t event{};
+    if (unplug) {
+      usbStoppedEvent(nullptr, nullptr, 0, nullptr);
+    } else {
+      usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &event);
+    }
+    serviceUsbSerialRx();
+    assert(Serial.available() == 0 && Serial.output.empty());
+    assert(usbRxBuffer == nullptr && !usbRxPending);
+    assert(lastJson.find("\"code\":\"interrupted\"") != std::string::npos);
+    verifyRecovery();
+  }
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 2\nok");
+  assert(usbRxPending);
+  usbStoppedEvent(nullptr, nullptr, 0, nullptr);
+  serviceUsbSerialRx();
+  assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
+  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
+  serviceUsbSerialRx();
+  assert(!usbRxPending && usbRxBuffer == nullptr);
+  assert(lastJson.find("\"code\":\"overflow\"") != std::string::npos);
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 99\npartial");
+  handleUsbRxDisable(1);
+  enableUsbRx();
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output.empty() && !usbRxPending);
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  clockMs = UINT32_MAX - 100;
+  feedAndService("PASSMGR-");
+  expire();
+  verifyRecovery();
+
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 ");
+  clockMs += kUsbRxTimeoutMs - 1;
+  feedAndService("5\nhe");
+  clockMs += kUsbRxTimeoutMs - 1;
+  feedAndService("llo");
+  assert(usbRxPending && usbRxPendingBytes == 5);
+  assert(memcmp(usbRxBuffer, "hello", 5) == 0);
 }
 
 void testRemoteBootloaderSetting() {
@@ -1547,6 +1692,7 @@ int main() {
   testUsbRxInvalidLengthTimeoutAndDisconnect();
   testUsbRxBusyBufferAndPingIsolation();
   testUsbRxDiscardAcrossEnable();
+  testUsbRxRecovery();
   testUsbBootloaderCommand();
   testRemoteBootloaderSetting();
   testPairingLock();

@@ -621,7 +621,12 @@ shown on the LCD. It can contain Unicode, CR/LF, tabs, and arbitrary bytes
 including NUL. The count is the UTF-8 byte length, not the character count.
 The header and body may arrive in arbitrarily split USB CDC reads. An
 incomplete header or body expires after 30000 ms of inactivity. A malformed
-header or out-of-range length is rejected before payload allocation. At most
+header or out-of-range length is rejected before payload allocation. When a
+frame's length cannot be determined, subsequent bytes are discarded until
+30000 ms of inactivity; a known out-of-range body is discarded through its
+declared end or the same inactivity timeout. An overlong non-frame line is
+discarded through LF or timeout. After the timeout, both the framing and
+service-command line states are reset before processing new input. At most
 one complete message is queued; a second valid frame is discarded and reports
 `rx_busy` without replacing the queued message. Data sent while disabled is
 discarded. If a valid frame began while disabled, the firmware retains only
@@ -649,14 +654,28 @@ or a pending RX message is active. The receiver must be disabled first.
 When accepted, the firmware blocks new operations, releases HID keys and sends
 `PASSMGR-BOOTLOADER-OK\n`. It waits 300 ms after queuing the complete response
 before restarting into the bootloader. If the response cannot be queued within
-two seconds, the request is cancelled instead of restarting. If an incomplete
-frame body times out, or its declared length cannot be represented, the
+two seconds, the request is cancelled instead of restarting. If a possible
+frame header or incomplete body times out, its length is malformed, or the
+CDC receive queue overflows, the
 firmware conservatively rejects bootloader requests until the next hardware
 restart because later bytes cannot safely be distinguished from that body.
 Cancelled, disabled and rejected frames are discarded through their declared
 end. This local USB command does **not** authenticate the computer.
 
-CDC line-state and 1200-baud automatic reboot are disabled because closing a
+The firmware uses DTR deassertion and USB unmount events to discard queued
+input and incomplete parser state, while retaining a completed pending message.
+An interrupted active frame reports `interrupted` when BLE notifications are
+available. A CDC receive-queue overflow reports `overflow`, wipes any active
+or pending message, and discards input until 30000 ms of inactivity. Event
+delivery is asynchronous: a delayed event can occur after queued bytes have
+already been processed, and a rapid close/reopen can discard newly queued
+bytes. Hosts should wait for the existing 500 ms stabilization period.
+Neither USB CDC nor this framing supplies an unambiguous boundary after a
+timeout or lost bytes: a late fragment arriving after the idle interval can
+look like a new command. Reopening the port and ensuring the old sender has
+stopped provides a stronger session boundary.
+
+CDC line-state and 1200-baud automatic reboot handling is disabled because closing a
 Windows serial port previously caused an unintended bootloader transition.
 Use `.\scripts\enter_bootloader.ps1 -Upload` and confirm the detected device to
 enter the bootloader and program it; omit `-Upload` to only display the
@@ -759,7 +778,8 @@ its RAM buffer.
 
 Receiver errors are returned asynchronously as `rxError` codes: `invalid_header`
 (malformed or overlong header/length), `rx_busy` (pending message already
-occupies the slot), `insufficient_memory`, and `timeout`. BLE operation errors
+occupies the slot), `insufficient_memory`, `timeout`, `interrupted`, and
+`overflow`. BLE operation errors
 include `invalid_offset`, `transfer_not_found`, `invalid_commit`, and
 `mtu_too_small`. `rxCancel` and `rxDisable` are safe when no message is active.
 

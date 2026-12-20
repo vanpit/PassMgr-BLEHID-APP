@@ -50,6 +50,8 @@ public class MainActivity : AvaloniaMainActivity
         App.BleService = _ble;
         App.BiometricUnlock = _biometric;
         App.ReceivedDataStore = new ReceivedDataStore(this);
+        App.LmStudioApiKeyStore = new LmStudioApiKeyStore(
+            ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));
         App.ShareReceivedText = text =>
         {
             var intent = new Intent(Intent.ActionSend);

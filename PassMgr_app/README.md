@@ -241,6 +241,34 @@ zawartość i włączony `{ }`, a następnie ustaw fokus na pulpicie Windows
 i dotknij **Wyślij**. Zweryfikuj wygenerowane polecenia przed wykonaniem;
 nie wklejaj do usług LLM haseł ani innych poufnych danych.
 
+## AI Shell i LM Studio
+
+Wpisz adres dostępny z telefonu, np. `http://192.168.1.100:1234`; aplikacja
+odpyta `/v1/models`. `localhost` na telefonie oznacza telefon, nie komputer z
+LM Studio. Serwer musi akceptować połączenia z sieci, a zapora je przepuszczać.
+
+HTTP nie szyfruje promptów ani klucza API — korzystaj z niego wyłącznie w
+zaufanej sieci lokalnej. Android dopuszcza połączenia HTTP w całej aplikacji,
+ponieważ adres lokalnego serwera jest wybierany przez użytkownika. HTTPS nadal
+wymaga certyfikatu poprawnie zweryfikowanego przez system. Po błędzie szczegóły
+endpointu, kodu HTTP i wyjątku są widoczne w rozmowie AI Shell; klucz API jest
+ukrywany.
+
+Na Androidzie klucz API jest zapisywany po wybraniu **Połącz** w oddzielnym
+magazynie szyfrowanym kluczem Android Keystore. Wyczyszczenie pola i ponowne
+wybranie **Połącz** usuwa zapisany klucz. Klucz nie jest częścią eksportu sejfu.
+
+Po połączeniu wybierz powłokę, ustaw fokus w jej terminalu i wybierz
+**Inicjalizuj środowisko**. Potwierdzenie kanałem zwrotnym umożliwia wysyłanie
+zadań. Po restarcie terminala lub utworzeniu nowej sesji trzeba zainicjalizować
+środowisko ponownie; timeout nie powoduje automatycznego ponowienia polecenia.
+Funkcja wykonawcza pozostaje tylko w pamięci powłoki.
+
+Powłoka Bash jest przeznaczona dla Linuksa i wymaga `python3`, `base64`,
+dostępu do sysfs oraz uprawnień do portu USB CDC dongla. Wynik obejmuje stdout,
+stderr i kod zakończenia polecenia. Błędy portu i transmisji są wyświetlane w
+terminalu, poza wynikiem dla modelu.
+
 ## Sejf i bezpieczeństwo
 
 Sejf jest lokalnym plikiem KDBX 4 (ChaCha20, AES-KDF, 600 000 rund)

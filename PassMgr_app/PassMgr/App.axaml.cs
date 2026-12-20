@@ -5,6 +5,7 @@ using PassMgr.ViewModels;
 using PassMgr.Views;
 using PassMgr.Ble;
 using PassMgr.Vault;
+using PassMgr.AiShell;
 
 namespace PassMgr;
 
@@ -27,6 +28,7 @@ public partial class App : Application
     public static IBiometricUnlock? BiometricUnlock { get; set; }
     public static IScreenCaptureProtection? ScreenCaptureProtection { get; set; }
     public static IAutoPasteSettings? AutoPasteSettings { get; set; }
+    public static IApiKeyStore? LmStudioApiKeyStore { get; set; }
     public static System.Func<string?>? ClipboardTextFallback { get; set; }
     public static PassMgr.Ble.IReceivedDataStore? ReceivedDataStore { get; set; }
     public static System.Func<string, bool>? ShareReceivedText { get; set; }

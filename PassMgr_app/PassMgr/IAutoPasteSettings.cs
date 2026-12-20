@@ -8,4 +8,6 @@ public interface IAutoPasteSettings
     void SetAppendEnterOnSend(bool enabled);
     int TextDelay { get; }
     void SetTextDelay(int milliseconds);
+    string LmStudioServerAddress { get; }
+    void SetLmStudioServerAddress(string address);
 }

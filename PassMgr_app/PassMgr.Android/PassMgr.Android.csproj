@@ -10,6 +10,11 @@
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <PublishRuntimeIdentifier>android-arm64</PublishRuntimeIdentifier>
+    <UseCurrentRuntimeIdentifier>false</UseCurrentRuntimeIdentifier>
+    <RuntimeIdentifiers />
+    <UseMonoRuntime>true</UseMonoRuntime>
   </PropertyGroup>
 
   <ItemGroup>

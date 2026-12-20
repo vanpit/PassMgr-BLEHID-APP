@@ -557,6 +557,8 @@ public sealed class ReceivePresentationTests : IDisposable
         public void SetAppendEnterOnSend(bool enabled) => AppendEnterOnSend = enabled;
         public int TextDelay { get; private set; } = 10;
         public void SetTextDelay(int milliseconds) => TextDelay = milliseconds;
+        public string LmStudioServerAddress { get; private set; } = "";
+        public void SetLmStudioServerAddress(string address) => LmStudioServerAddress = address;
     }
 
     private sealed class IntervalBle : IBleService
