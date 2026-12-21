@@ -127,11 +127,23 @@ public partial class MainView : UserControl
             await vm.SendAiShellPromptAsync();
     }
 
+    private async void RetryAiShellClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            await vm.RetryAiShellAsync();
+    }
+
     private void StopAiShellClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm)
             vm.StopAiShell();
     }
+
+    private void ContinueAiShellWaitingClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.ContinueAiShellWaiting();
+
+    private void EndAiShellWaitingClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.EndAiShellWaiting();
 
     private async void CloseAiShellClicked(object? sender, RoutedEventArgs e)
     {

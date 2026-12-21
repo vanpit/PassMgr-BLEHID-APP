@@ -72,16 +72,23 @@ public sealed class AiShellSession : IDisposable
     {
         if (cancellationToken.IsCancellationRequested)
             throw new OperationCanceledException(cancellationToken);
-        SetState(State.WaitingForLlm, "Oczekiwanie na odpowiedź modelu…");
-        _llmCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _history.Add(new ChatMessage("user", prompt));
         MarkContextStale();
+        return await RetryRequestAsync(address, apiKey, model, shell, cancellationToken);
+    }
+
+    public async Task<AiShellResponse> RetryRequestAsync(string address, string? apiKey, string model,
+        AiShellKind shell, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_history.Count == 0 || _history[^1].Role != "user")
+            throw new InvalidOperationException("Brak zapytania do ponowienia.");
+        SetState(State.WaitingForLlm, "Oczekiwanie na odpowiedź modelu…");
+        _llmCts?.Dispose();
+        _llmCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var messages = new List<ChatMessage> { new("system", CreateSystemPrompt(shell)) };
         messages.AddRange(_history);
         var result = await _client.ChatAsync(address, apiKey, model, messages, TimeSpan.FromSeconds(120), _llmCts.Token);
-        LastUsage = result.Usage;
-        UsageIsStale = false;
-        ContextChanged?.Invoke();
         AiShellResponse response;
         try
         {
@@ -92,6 +99,9 @@ public sealed class AiShellSession : IDisposable
             MarkContextStale();
             throw;
         }
+        LastUsage = result.Usage;
+        UsageIsStale = false;
+        ContextChanged?.Invoke();
         _history.Add(new ChatMessage("assistant", result.Content));
         return response;
     }

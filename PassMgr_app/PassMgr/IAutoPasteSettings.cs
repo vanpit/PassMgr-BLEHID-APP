@@ -10,4 +10,8 @@ public interface IAutoPasteSettings
     void SetTextDelay(int milliseconds);
     string LmStudioServerAddress { get; }
     void SetLmStudioServerAddress(string address);
+    bool HideAiShellTechnicalMessages { get; }
+    void SetHideAiShellTechnicalMessages(bool enabled);
+    int AiShellResultTimeoutSeconds { get; }
+    void SetAiShellResultTimeoutSeconds(int seconds);
 }

@@ -47,7 +47,7 @@ public sealed class ReceivePresentationTests : IDisposable
             window.UpdateLayout();
             var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
             var title = texts.Single(text => text.Text == "PassMgr");
-            var version = texts.Single(text => text.Text == "0.8.2");
+            var version = texts.Single(text => text.Text == "0.8.4");
             var header = Assert.IsType<StackPanel>(title.Parent);
             Assert.Equal(11, version.FontSize);
             Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);
@@ -559,6 +559,10 @@ public sealed class ReceivePresentationTests : IDisposable
         public void SetTextDelay(int milliseconds) => TextDelay = milliseconds;
         public string LmStudioServerAddress { get; private set; } = "";
         public void SetLmStudioServerAddress(string address) => LmStudioServerAddress = address;
+        public bool HideAiShellTechnicalMessages { get; private set; } = true;
+        public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public int AiShellResultTimeoutSeconds { get; private set; } = 120;
+        public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
     }
 
     private sealed class IntervalBle : IBleService

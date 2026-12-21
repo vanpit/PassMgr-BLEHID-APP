@@ -552,6 +552,11 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Contains("Błąd inicjalizacji", vm.AiShellEnvironmentStatus);
         Assert.Equal(2, ble.Transfers.Count);
         Assert.Empty(server.ChatRequests);
+        Assert.True(vm.AiShellAwaitingLateResult);
+        ble.DeliverResponse();
+        using var lateDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (vm.AiShellAwaitingLateResult) await Task.Delay(25, lateDeadline.Token);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "result" && item.Text.Contains("spóźniony"));
         ble.SuppressResponse = false;
         ble.ResetTransfers();
         await InitializeAsync(vm, ble);
@@ -649,13 +654,19 @@ public sealed class AiShellFlowTests : IDisposable
             .SetValue(vm, TimeSpan.FromMilliseconds(100));
         ble.SuppressResponse = true;
         vm.AiShellPrompt = "test";
-        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var send = vm.SendAiShellPromptAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!vm.AiShellTimeoutDecisionVisible) await Task.Delay(25, deadline.Token);
+        vm.EndAiShellWaiting();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(vm.AiShellEnvironmentReady);
-        Assert.Contains("nie odebrano żadnych danych", vm.AiShellStatus);
+        Assert.True(vm.AiShellAwaitingLateResult);
         Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
             item.Text.Contains("[receive-timeout]", StringComparison.Ordinal));
         Assert.Equal(2, ble.Transfers.Count);
         Assert.Single(server.ChatRequests);
+        ble.DeliverResponse();
+        while (vm.AiShellAwaitingLateResult) await Task.Delay(25, deadline.Token);
         ble.SuppressResponse = false;
         ble.ResetTransfers();
         await InitializeAsync(vm, ble);
@@ -700,6 +711,160 @@ public sealed class AiShellFlowTests : IDisposable
         ble.ResetTransfers();
     }
 
+    [Fact]
+    public Task ContinuingWaitDoesNotExecuteAgain() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        typeof(MainViewModel).GetField("_aiShellResultTimeout", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(vm, TimeSpan.FromMilliseconds(100));
+        ble.SuppressResponse = true;
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!vm.AiShellTimeoutDecisionVisible) await Task.Delay(10, deadline.Token);
+        vm.ContinueAiShellWaiting();
+        ble.DeliverResponse();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.Equal(2, server.ChatRequests.Count);
+        Assert.False(ble.Pending);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task TimeoutDuringReadCommitsOnlyAsLateResult() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        typeof(MainViewModel).GetField("_aiShellResultTimeout", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(vm, TimeSpan.FromMilliseconds(100));
+        ble.BlockRead = true;
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await ble.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!vm.AiShellTimeoutDecisionVisible) await Task.Delay(10, deadline.Token);
+        vm.EndAiShellWaiting();
+        Assert.True(vm.AiShellAwaitingLateResult);
+        Assert.False(vm.CanInitializeAiShellEnvironment);
+        ble.ReadGate.TrySetResult();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(ble.Pending);
+        Assert.False(vm.AiShellAwaitingLateResult);
+        Assert.Single(server.ChatRequests);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "result" && item.Text.Contains("spóźniony"));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task InterruptedHttpCanBeRetriedWithoutRepeatingCommand() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { TruncateSecondResponse = true };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.AiShellRetryAvailable);
+        var session = (AiShellSession)typeof(MainViewModel)
+            .GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        Assert.Equal(700, session.LastUsage!.TotalTokens);
+        Assert.Contains("HTTP", vm.AiShellStatus);
+        Assert.False(vm.AiShellWaitingForLlm);
+        Assert.Equal(2, ble.Transfers.Count);
+        await vm.RetryAiShellAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.Equal(3, server.ChatRequests.Count);
+        Assert.Equal(server.ChatRequests[1], server.ChatRequests[2]);
+        Assert.False(vm.AiShellRetryAvailable);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public async Task IncompleteModelResponseIsNotAccepted()
+    {
+        await using var server = new FakeLmStudio { IncompleteFirstResponse = true };
+        using var client = new LmStudioClient();
+        using var session = new AiShellSession(client);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.RequestAsync(server.Address, null, "test-model", AiShellKind.PowerShell, "test", CancellationToken.None));
+        Assert.Contains("niekompletna", error.Message);
+        Assert.Single(session.History);
+        Assert.Null(session.LastUsage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task StopOrCloseKeepsLateResultOwned(bool close) => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        ble.SuppressResponse = true;
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (ble.Transfers.Count < 2) await Task.Delay(10, deadline.Token);
+        if (close) await vm.CloseAiShellAsync();
+        else vm.StopAiShell();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.AiShellAwaitingLateResult);
+        Assert.False(vm.CanToggleReceive);
+        ble.DeliverResponse();
+        while (vm.AiShellAwaitingLateResult) await Task.Delay(10, deadline.Token);
+        Assert.False(ble.Pending);
+        Assert.Single(server.ChatRequests);
+        Assert.Contains("spóźniony wynik", vm.Result);
+        if (!close) await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task DisconnectWhileWaitingPreventsAnotherInitialization() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        ble.SuppressResponse = true;
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (ble.Transfers.Count < 2) await Task.Delay(10, deadline.Token);
+        ble.Disconnect();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.AiShellAwaitingLateResult);
+        Assert.False(vm.CanInitializeAiShellEnvironment);
+        Assert.False(vm.CanToggleReceive);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
     private sealed class FakeAiBle : IBleService
     {
         private byte[]? _body;
@@ -716,6 +881,9 @@ public sealed class AiShellFlowTests : IDisposable
         public bool Enabled { get; set; }
         public int PartialBytes { get; set; }
         public bool BlockCommit { get; set; }
+        public bool BlockRead { get; set; }
+        public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReadGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IncludeEot { get; set; } = true;
         public bool CorruptCrc { get; set; }
         public bool FailCommit { get; set; }
@@ -770,6 +938,12 @@ public sealed class AiShellFlowTests : IDisposable
                 return Task.CompletedTask;
             }
             if (SuppressResponse) return Task.CompletedTask;
+            DeliverResponse();
+            return Task.CompletedTask;
+        }
+
+        public void DeliverResponse()
+        {
             var wrapper = string.Concat(Transfers[^2].Items.Select(item => item.Step.Text));
             var ids = Regex.Matches(wrapper, @"'([0-9a-fA-F]{24})'");
             if (ids.Count == 0) throw new InvalidOperationException("Brak identyfikatora EOT.");
@@ -785,15 +959,19 @@ public sealed class AiShellFlowTests : IDisposable
             _body = Encoding.UTF8.GetBytes(result + (IncludeEot ? marker + "\n" : ""));
             Pending = true;
             RxEventReceived?.Invoke(new RxEvent("rxReady", 7, _body.Length, FrameCrc(), null));
-            return Task.CompletedTask;
         }
 
         private uint FrameCrc() => ReceiveBuffer.Crc32(_body!) ^ (CorruptCrc ? 1u : 0u);
 
-        public Task<RxReadChunk> ReadUsbRxChunkAsync(uint id, int offset, CancellationToken token)
+        public async Task<RxReadChunk> ReadUsbRxChunkAsync(uint id, int offset, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            return Task.FromResult(new RxReadChunk(id, offset, _body!, _body!.Length, true));
+            if (BlockRead)
+            {
+                ReadStarted.TrySetResult();
+                await ReadGate.Task.WaitAsync(token);
+            }
+            return new RxReadChunk(id, offset, _body!, _body!.Length, true);
         }
 
         public async Task<string> CommitUsbRxAsync(uint id, int total, uint crc, CancellationToken token)
@@ -819,6 +997,8 @@ public sealed class AiShellFlowTests : IDisposable
         public bool InvalidUsage { get; set; }
         public bool BlockSecondResponse { get; set; }
         public bool DropSecondResponse { get; set; }
+        public bool TruncateSecondResponse { get; set; }
+        public bool IncompleteFirstResponse { get; set; }
         public bool InvalidSecondResponse { get; set; }
         public bool ExecuteSecondRequest { get; set; }
         public string SecondCommand { get; set; } = "Write-Output 'test'";
@@ -887,12 +1067,21 @@ public sealed class AiShellFlowTests : IDisposable
                         if (InvalidSecondResponse && ChatRequests.Count == 2)
                             result = "invalid";
                         var total = ChatRequests.Count == 1 ? 700 : 900;
-                        response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result } } },
+                        response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result },
+                                finish_reason = IncompleteFirstResponse && ChatRequests.Count == 1 ? "length" : "stop" } },
                             usage = OmitUsage ? null : InvalidUsage
                                 ? (object)new { prompt_tokens = "invalid", completion_tokens = 100, total_tokens = total }
                                 : new { prompt_tokens = total - 100, completion_tokens = 100, total_tokens = total } });
                     }
                     var content = Encoding.UTF8.GetBytes(response);
+                    if (TruncateSecondResponse && ChatRequests.Count == 2 &&
+                        headerText.StartsWith("POST ", StringComparison.Ordinal))
+                    {
+                        var truncatedHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {content.Length + 100}\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(truncatedHeader, _stop.Token);
+                        await stream.WriteAsync(content.AsMemory(0, content.Length / 2), _stop.Token);
+                        continue;
+                    }
                     var prefix = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {content.Length}\r\nConnection: close\r\n\r\n");
                     await stream.WriteAsync(prefix, _stop.Token);
                     await stream.WriteAsync(content, _stop.Token);

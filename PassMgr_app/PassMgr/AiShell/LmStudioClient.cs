@@ -194,45 +194,56 @@ public sealed class LmStudioClient : IDisposable
             }
         };
         var uri = new Uri(NormalizeBaseUri(address), "chat/completions");
-        using var request = CreateRequest(HttpMethod.Post, uri, apiKey);
-        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
-        var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
-        if (!response.IsSuccessStatusCode)
+        try
         {
-            if ((int)response.StatusCode is 400 or 422)
+            using var request = CreateRequest(HttpMethod.Post, uri, apiKey);
+            request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
+            var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            if (!response.IsSuccessStatusCode)
             {
-                var fallback = new
+                if ((int)response.StatusCode is 400 or 422)
                 {
-                    model,
-                    messages = messages.Select(message => new { role = message.Role, content = message.Content }).ToArray(),
-                    temperature = 0.1
-                };
-                using var fallbackRequest = CreateRequest(HttpMethod.Post, uri, apiKey);
-                fallbackRequest.Content = new StringContent(JsonSerializer.Serialize(fallback), Encoding.UTF8, "application/json");
-                using var fallbackResponse = await _http.SendAsync(fallbackRequest, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
-                var fallbackBody = await fallbackResponse.Content.ReadAsStringAsync(timeoutSource.Token);
-                if (!fallbackResponse.IsSuccessStatusCode)
-                    throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)fallbackResponse.StatusCode}.");
-                body = fallbackBody;
+                    var fallback = new
+                    {
+                        model,
+                        messages = messages.Select(message => new { role = message.Role, content = message.Content }).ToArray(),
+                        temperature = 0.1
+                    };
+                    using var fallbackRequest = CreateRequest(HttpMethod.Post, uri, apiKey);
+                    fallbackRequest.Content = new StringContent(JsonSerializer.Serialize(fallback), Encoding.UTF8, "application/json");
+                    using var fallbackResponse = await _http.SendAsync(fallbackRequest, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
+                    var fallbackBody = await fallbackResponse.Content.ReadAsStringAsync(timeoutSource.Token);
+                    if (!fallbackResponse.IsSuccessStatusCode)
+                        throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)fallbackResponse.StatusCode}.");
+                    body = fallbackBody;
+                }
+                else
+                {
+                    throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)response.StatusCode}.");
+                }
             }
-            else
-            {
-                throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)response.StatusCode}.");
-            }
+            using var document = JsonDocument.Parse(body);
+            var choices = document.RootElement.GetProperty("choices");
+            if (choices[0].TryGetProperty("finish_reason", out var finishReason) &&
+                finishReason.ValueKind == JsonValueKind.String &&
+                finishReason.GetString() != "stop")
+                throw new InvalidOperationException("Odpowiedź modelu jest niekompletna i nie zostanie wykonana.");
+            var content = choices[0].GetProperty("message").GetProperty("content").GetString();
+            if (string.IsNullOrWhiteSpace(content))
+                throw new InvalidOperationException("Model zwrócił pustą odpowiedź.");
+            TokenUsage? usage = null;
+            if (document.RootElement.TryGetProperty("usage", out var stats) && stats.ValueKind == JsonValueKind.Object &&
+                stats.TryGetProperty("prompt_tokens", out var prompt) && prompt.ValueKind == JsonValueKind.Number && prompt.TryGetInt32(out var promptTokens) && promptTokens >= 0 &&
+                stats.TryGetProperty("completion_tokens", out var completion) && completion.ValueKind == JsonValueKind.Number && completion.TryGetInt32(out var completionTokens) && completionTokens >= 0 &&
+                stats.TryGetProperty("total_tokens", out var total) && total.ValueKind == JsonValueKind.Number && total.TryGetInt32(out var totalTokens) && totalTokens >= 0)
+                usage = new TokenUsage(promptTokens, completionTokens, totalTokens);
+            return new ChatResult(content, usage);
         }
-        using var document = JsonDocument.Parse(body);
-        var choices = document.RootElement.GetProperty("choices");
-        var content = choices[0].GetProperty("message").GetProperty("content").GetString();
-        if (string.IsNullOrWhiteSpace(content))
-            throw new InvalidOperationException("Model zwrócił pustą odpowiedź.");
-        TokenUsage? usage = null;
-        if (document.RootElement.TryGetProperty("usage", out var stats) && stats.ValueKind == JsonValueKind.Object &&
-            stats.TryGetProperty("prompt_tokens", out var prompt) && prompt.ValueKind == JsonValueKind.Number && prompt.TryGetInt32(out var promptTokens) && promptTokens >= 0 &&
-            stats.TryGetProperty("completion_tokens", out var completion) && completion.ValueKind == JsonValueKind.Number && completion.TryGetInt32(out var completionTokens) && completionTokens >= 0 &&
-            stats.TryGetProperty("total_tokens", out var total) && total.ValueKind == JsonValueKind.Number && total.TryGetInt32(out var totalTokens) && totalTokens >= 0)
-            usage = new TokenUsage(promptTokens, completionTokens, totalTokens);
-        return new ChatResult(content, usage);
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+        {
+            throw new HttpRequestException("Przekroczono czas oczekiwania na odpowiedź HTTP modelu.", ex);
+        }
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, Uri uri, string? apiKey)

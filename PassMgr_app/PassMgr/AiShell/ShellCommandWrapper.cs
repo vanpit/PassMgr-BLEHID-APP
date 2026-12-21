@@ -52,7 +52,7 @@ public static class ShellCommandWrapper
             var invocation = CreateInvocation(functionName, "Write-Output '" + ready + "'", executionId);
             return "if(Get-Command " + functionName + " -ErrorAction SilentlyContinue){Write-Host 'PASSMGR: name in use'}else{" +
                    "function global:" + functionName + "{param($c,$n);$u=[Text.Encoding]::UTF8;" +
-                   "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) 2>&1|Out-String -Width 4096)}" +
+                   "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) *>&1|Out-String -Width 4096)}" +
                    "catch{$o=$_|Out-String -Width 4096};$ErrorActionPreference='Stop';" +
                    "$e='__PASSMGR_EOT_'+$n+'__'+[char]10;$z=$u.GetByteCount($o);$k=$z+$u.GetByteCount($e);" +
                    "if($k -gt 32768){$o='__PASSMGR_SIZE_'+$n+'__:'+$z+':'+$k};" +

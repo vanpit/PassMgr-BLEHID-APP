@@ -1775,6 +1775,18 @@
                          PlaceholderText="Klucz API (opcjonalnie)" IsEnabled="{Binding CanEditAiShellConfiguration}" />
                 <TextBlock Text="HTTP nie szyfruje danych ani klucza API — używaj tylko w zaufanej sieci lokalnej."
                            FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" />
+                <CheckBox Content="Ukryj komunikaty TECHNICAL"
+                          IsChecked="{Binding HideAiShellTechnicalMessages, Mode=TwoWay}"
+                          FontSize="12" MinHeight="36" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Czas oczekiwania na wynik polecenia (s)"
+                             FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <ComboBox Grid.Column="1" Classes="ai-config"
+                            ItemsSource="{Binding AiShellResultTimeoutOptions}"
+                            SelectedItem="{Binding AiShellResultTimeoutSeconds, Mode=TwoWay}"
+                            IsEnabled="{Binding CanEditAiShellConfiguration}"
+                            AutomationProperties.Name="Czas oczekiwania na wynik polecenia w sekundach" />
+                </Grid>
                 <ComboBox Classes="ai-config ai-model" ItemsSource="{Binding AiShellModels}"
                           SelectedItem="{Binding AiShellSelectedModel, Mode=TwoWay}" PlaceholderText="Wybierz model"
                           IsEnabled="{Binding CanSelectAiShellModel}" HorizontalAlignment="Stretch"
@@ -1797,7 +1809,7 @@
                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
                 </Grid>
               </StackPanel>
-              <ItemsControl ItemsSource="{Binding AiShellMessages}">
+              <ItemsControl ItemsSource="{Binding VisibleAiShellMessages}">
               <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:AiShellMessage">
@@ -1857,7 +1869,17 @@
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
           </Grid>
-          <Grid Grid.Row="4" RowDefinitions="Auto,Auto" RowSpacing="8">
+          <Grid Grid.Row="4" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+            <Button Grid.Row="3" Content="Ponów zapytanie do modelu" Click="RetryAiShellClicked"
+                    IsVisible="{Binding AiShellRetryAvailable}" IsEnabled="{Binding CanSendAiShellPrompt}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="8"
+                  IsVisible="{Binding AiShellTimeoutDecisionVisible}">
+              <Button Content="Czekaj dalej" Click="ContinueAiShellWaitingClicked"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+              <Button Grid.Column="1" Content="Zakończ oczekiwanie" Click="EndAiShellWaitingClicked"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            </Grid>
             <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
                     IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />

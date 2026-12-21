@@ -10,6 +10,8 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
     private const string AppendEnterSettingName = "append_enter_on_send";
     private const string TextDelaySettingName = "text_delay_ms";
     private const string LmStudioServerAddressSettingName = "lmstudio_server_address";
+    private const string HideAiShellTechnicalMessagesSettingName = "hide_ai_shell_technical_messages";
+    private const string AiShellResultTimeoutSettingName = "ai_shell_result_timeout_seconds";
     private readonly ISharedPreferences _preferences;
 
     public AutoPasteSettings(Context context)
@@ -31,6 +33,27 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
 
     public string LmStudioServerAddress =>
         _preferences.GetString(LmStudioServerAddressSettingName, "") ?? "";
+    public bool HideAiShellTechnicalMessages =>
+        _preferences.GetBoolean(HideAiShellTechnicalMessagesSettingName, true);
+    public int AiShellResultTimeoutSeconds
+    {
+        get
+        {
+            var value = _preferences.GetInt(AiShellResultTimeoutSettingName, 120);
+            return value is >= 30 and <= 600 && value % 30 == 0 ? value : 120;
+        }
+    }
+
+    public void SetAiShellResultTimeoutSeconds(int seconds)
+    {
+        if (seconds is < 30 or > 600 || seconds % 30 != 0)
+            throw new ArgumentOutOfRangeException(nameof(seconds));
+        var editor = _preferences.Edit()
+            ?? throw new InvalidOperationException("Nie można zapisać czasu oczekiwania na wynik.");
+        editor.PutInt(AiShellResultTimeoutSettingName, seconds);
+        if (!editor.Commit())
+            throw new InvalidOperationException("Nie można zapisać czasu oczekiwania na wynik.");
+    }
 
     public void SetLmStudioServerAddress(string address)
     {
@@ -39,6 +62,15 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         editor.PutString(LmStudioServerAddressSettingName, address.Trim());
         if (!editor.Commit())
             throw new InvalidOperationException("Nie można zapisać adresu LM Studio.");
+    }
+
+    public void SetHideAiShellTechnicalMessages(bool enabled)
+    {
+        var editor = _preferences.Edit()
+            ?? throw new InvalidOperationException("Nie można zapisać ustawienia komunikatów TECHNICAL.");
+        editor.PutBoolean(HideAiShellTechnicalMessagesSettingName, enabled);
+        if (!editor.Commit())
+            throw new InvalidOperationException("Nie można zapisać ustawienia komunikatów TECHNICAL.");
     }
 
     public void SetAutoPasteOnDrawerOpen(bool enabled)

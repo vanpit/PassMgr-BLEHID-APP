@@ -110,7 +110,12 @@ public class AiShellTests
             try
             {
                 window.Show();
-                for (var i = 0; i < 20; i++) vm.AiShellMessages.Add(new AiShellMessage("technical", new string('x', 120)));
+                await Task.Delay(50);
+                for (var i = 0; i < 20; i++)
+                {
+                    vm.AiShellMessages.Add(new AiShellMessage("result", new string('x', 120)));
+                    vm.AiShellMessages.Add(new AiShellMessage("technical", "diagnostic"));
+                }
                 await Task.Delay(100);
                 var scroll = view.FindControl<ScrollViewer>("AiShellScroll")!;
                 Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
@@ -120,9 +125,21 @@ public class AiShellTests
                 vm.AiShellMessages.Add(new AiShellMessage("result", new string('y', 300)));
                 await Task.Delay(100);
                 Assert.InRange(scroll.Offset.Y, 0, 1);
+                vm.HideAiShellTechnicalMessages = false;
+                await Task.Delay(100);
+                Assert.InRange(scroll.Offset.Y, 0, 1);
+                vm.HideAiShellTechnicalMessages = true;
+                await Task.Delay(100);
+                Assert.InRange(scroll.Offset.Y, 0, 1);
                 scroll.ScrollToEnd();
                 await Task.Delay(50);
                 vm.AiShellMessages.Add(new AiShellMessage("model", new string('z', 300)));
+                await Task.Delay(100);
+                Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
+                vm.HideAiShellTechnicalMessages = false;
+                await Task.Delay(100);
+                Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
+                vm.HideAiShellTechnicalMessages = true;
                 await Task.Delay(100);
                 Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
                 return true;
@@ -168,6 +185,7 @@ public class AiShellTests
         {
             using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
             var vm = new MainViewModel(vault, null, null);
+            vm.HideAiShellTechnicalMessages = false;
             typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
             var colors = new System.Collections.Generic.Dictionary<string, string>
             {
@@ -195,6 +213,116 @@ public class AiShellTests
                     .Select(block => Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(block.Foreground).Color)
                     .Distinct().ToArray();
                 Assert.Single(bodyColors);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task TechnicalMessageVisibilityIsPresentationOnlyAndPersistent() => _session.Dispatch(() =>
+        {
+            var settings = new MemoryAiShellSettings();
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null, autoPasteSettings: settings);
+            Assert.True(vm.HideAiShellTechnicalMessages);
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+
+            var messages = new[]
+            {
+                new AiShellMessage("user", "user"), new AiShellMessage("model", "model"),
+                new AiShellMessage("command", "command"), new AiShellMessage("result", "result"),
+                new AiShellMessage("error", "error"), new AiShellMessage("technical", "technical")
+            };
+            foreach (var message in messages) vm.AiShellMessages.Add(message);
+            Assert.Equal(6, vm.AiShellMessages.Count);
+            Assert.Equal(messages.Where(message => message.Kind != "technical"), vm.VisibleAiShellMessages);
+
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var checkbox = view.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(control => Equals(control.Content, "Ukryj komunikaty TECHNICAL"));
+                Assert.True(checkbox.IsChecked);
+                checkbox.IsChecked = false;
+                window.UpdateLayout();
+
+                Assert.False(vm.HideAiShellTechnicalMessages);
+                Assert.False(settings.HideAiShellTechnicalMessages);
+                Assert.Equal(6, vm.AiShellMessages.Count);
+                Assert.Equal(messages, vm.VisibleAiShellMessages);
+                using var secondVault = new VaultStore(System.IO.Path.Combine(
+                    System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+                var secondVm = new MainViewModel(secondVault, null, null, autoPasteSettings: settings);
+                Assert.False(secondVm.HideAiShellTechnicalMessages);
+
+                checkbox.IsChecked = true;
+                Assert.True(vm.HideAiShellTechnicalMessages);
+                Assert.True(settings.HideAiShellTechnicalMessages);
+                Assert.Equal(6, vm.AiShellMessages.Count);
+                Assert.Equal(messages.Where(message => message.Kind != "technical"), vm.VisibleAiShellMessages);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task HiddenTechnicalMessagesLeaveNoContainersOrSpacing() => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            vm.AiShellMessages.Add(new AiShellMessage("technical", "before"));
+            vm.AiShellMessages.Add(new AiShellMessage("user", "first"));
+            for (var i = 0; i < 10; i++)
+                vm.AiShellMessages.Add(new AiShellMessage("technical", "between"));
+            vm.AiShellMessages.Add(new AiShellMessage("model", "second"));
+            vm.AiShellMessages.Add(new AiShellMessage("result", "third"));
+            vm.AiShellMessages.Add(new AiShellMessage("technical", "after"));
+            var history = vm.AiShellMessages.ToArray();
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var items = view.GetVisualDescendants().OfType<ItemsControl>()
+                    .Single(control => ReferenceEquals(control.ItemsSource, vm.VisibleAiShellMessages));
+
+                void AssertCompactFrames()
+                {
+                    window.UpdateLayout();
+                    Assert.Equal(3, items.ItemCount);
+                    var frames = items.GetVisualDescendants().OfType<Border>()
+                        .Where(border => border.Classes.Contains("ai-message")).ToArray();
+                    Assert.Equal(3, frames.Length);
+                    for (var i = 1; i < frames.Length; i++)
+                    {
+                        var previous = frames[i - 1].TranslatePoint(new Point(0, frames[i - 1].Bounds.Height), items)!.Value;
+                        var current = frames[i].TranslatePoint(new Point(), items)!.Value;
+                        Assert.Equal(8, current.Y - previous.Y, 2);
+                    }
+                }
+
+                AssertCompactFrames();
+                var height = items.Bounds.Height;
+                vm.AiShellMessages.Add(new AiShellMessage("technical", "new hidden diagnostic"));
+                AssertCompactFrames();
+                Assert.Equal(height, items.Bounds.Height);
+                vm.HideAiShellTechnicalMessages = false;
+                window.UpdateLayout();
+                Assert.Equal(vm.AiShellMessages, vm.VisibleAiShellMessages);
+                Assert.Equal(vm.AiShellMessages.Count, items.ItemCount);
+                vm.HideAiShellTechnicalMessages = true;
+                AssertCompactFrames();
+                Assert.Equal(height, items.Bounds.Height);
+                Assert.Equal(history, vm.AiShellMessages.Take(history.Length));
+                vm.AiShellMessages.Clear();
+                window.UpdateLayout();
+                Assert.Empty(vm.VisibleAiShellMessages);
+                Assert.Equal(0, items.ItemCount);
                 return true;
             }
             finally { window.Close(); }
@@ -318,6 +446,38 @@ public class AiShellTests
     }
 
     [Fact]
+    public void ResultTimeoutIsValidatedAndPersisted()
+    {
+        var settings = new MemoryAiShellSettings();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, null, null, autoPasteSettings: settings);
+        Assert.Equal(120, vm.AiShellResultTimeoutSeconds);
+        Assert.Equal(Enumerable.Range(1, 20).Select(i => i * 30), vm.AiShellResultTimeoutOptions);
+        vm.AiShellResultTimeoutSeconds = 600;
+        vm.AiShellResultTimeoutSeconds = 31;
+        Assert.Equal(600, vm.AiShellResultTimeoutSeconds);
+        using var secondVault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var second = new MainViewModel(secondVault, null, null, autoPasteSettings: settings);
+        Assert.Equal(600, second.AiShellResultTimeoutSeconds);
+    }
+
+    private sealed class MemoryAiShellSettings : PassMgr.IAutoPasteSettings
+    {
+        public bool AutoPasteOnDrawerOpen => true;
+        public void SetAutoPasteOnDrawerOpen(bool enabled) { }
+        public bool AppendEnterOnSend => false;
+        public void SetAppendEnterOnSend(bool enabled) { }
+        public int TextDelay => 10;
+        public void SetTextDelay(int milliseconds) { }
+        public string LmStudioServerAddress => "";
+        public void SetLmStudioServerAddress(string address) { }
+        public bool HideAiShellTechnicalMessages { get; private set; } = true;
+        public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public int AiShellResultTimeoutSeconds { get; private set; } = 120;
+        public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
+    }
+
+    [Fact]
     public void ContractRejectsIncompleteExecute()
     {
         Assert.Throws<InvalidOperationException>(() =>
@@ -388,6 +548,12 @@ public class AiShellTests
         if (!OperatingSystem.IsWindows()) return;
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
         var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd", "Write-Output 'Zażółć'", "def456");
+        var streamsInvocation = ShellCommandWrapper.CreateInvocation("pm1234abcd",
+            "& { $VerbosePreference='Continue'; $DebugPreference='Continue'; $InformationPreference='Continue'; " +
+            "Write-Output 'OUTPUT'; Write-Error 'ERROR'; Write-Warning 'WARNING'; " +
+            "Write-Verbose 'VERBOSE'; Write-Debug 'DEBUG'; " +
+            "Write-Information 'INFORMATION'; Write-Host 'HOST' }",
+            "fed789");
         var manualScript = await File.ReadAllTextAsync(Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "../../../../scripts/send_usb_rx.ps1")));
         var script = """
@@ -477,7 +643,7 @@ foreach($reply in @('nak','mismatch','timeout')) {
 foreach($spec in @(@('x',32743),@('x',32744),@('ż',20000))) {
     $character=$spec[0]; $count=[int]$spec[1]
     $command="Write-Output ('$character' * $count)"
-    $output=(& ([ScriptBlock]::Create($command)) 2>&1 | Out-String -Width 4096)
+    $output=(& ([ScriptBlock]::Create($command)) *>&1 | Out-String -Width 4096)
     $eot="__PASSMGR_EOT_def456__`n"
     $size=[Text.Encoding]::UTF8.GetByteCount($output)
     $total=$size+[Text.Encoding]::UTF8.GetByteCount($eot)
@@ -491,6 +657,16 @@ foreach($spec in @(@('x',32743),@('x',32744),@('ż',20000))) {
     if($actual -cne $expected) { throw "Nieprawidlowa ramka rozmiaru: $size / $total" }
     if($character -eq 'x' -and $total -ne (32768 + ($count - 32743))) { throw "Bledna granica testu: $total" }
 }
+$streams=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__STREAMS_INVOCATION__'))
+& ([ScriptBlock]::Create($streams))
+$streamBytes=[FakePassMgrPort]::Last.Sent.ToArray()
+$streamPingEnd=[Array]::IndexOf($streamBytes,[byte]10)
+$streamHeaderEnd=[Array]::IndexOf($streamBytes,[byte]10,$streamPingEnd+1)
+$streamResult=[Text.Encoding]::UTF8.GetString($streamBytes,$streamHeaderEnd+1,$streamBytes.Length-$streamHeaderEnd-1)
+foreach($name in @('OUTPUT','ERROR','WARNING','VERBOSE','DEBUG','INFORMATION','HOST')) {
+    if(-not $streamResult.Contains($name)) { throw "Brak strumienia $name w bloku RESULT: $streamResult" }
+}
+if(-not $streamResult.EndsWith("__PASSMGR_EOT_fed789__`n")) { throw 'Brak znacznika EOT po strumieniach' }
 Remove-Item Function:pm1234abcd
 $manual=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__MANUAL__'))
 $manual=$manual -replace '(?m)^\. "\$PSScriptRoot[^\r\n]*', ''
@@ -511,6 +687,7 @@ foreach($reply in @('ack','nak','mismatch','timeout')) {
 }
 """.Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
    .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("__STREAMS_INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(streamsInvocation)))
    .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualScript)));
         var start = new ProcessStartInfo("powershell.exe")
         {

@@ -282,6 +282,11 @@ terminala lub zapytania oznaczenie „poprz.” wskazuje, że pomiar nie obejmuj
 najnowszych danych; „~” oznacza szacunek.
 Niedostępność tych informacji nie blokuje pracy AI Shell.
 
+Opcja **Ukryj komunikaty TECHNICAL** w konfiguracji jest domyślnie włączona
+i zapamiętywana na Androidzie. Filtruje wyłącznie listę wyświetlaną w rozmowie,
+bez pustych ramek i odstępów; wyłączenie opcji przywraca pełną historię.
+Komunikaty pozostają w źródłowej historii i diagnostyce.
+
 HTTP nie szyfruje promptów ani klucza API — korzystaj z niego wyłącznie w
 zaufanej sieci lokalnej. Android dopuszcza połączenia HTTP w całej aplikacji,
 ponieważ adres lokalnego serwera jest wybierany przez użytkownika. HTTPS nadal
@@ -298,6 +303,17 @@ Po połączeniu wybierz powłokę, ustaw fokus w jej terminalu i wybierz
 zadań. Po restarcie terminala lub utworzeniu nowej sesji trzeba zainicjalizować
 środowisko ponownie; timeout nie powoduje automatycznego ponowienia polecenia.
 Funkcja wykonawcza pozostaje tylko w pamięci powłoki.
+W konfiguracji **Czas oczekiwania na wynik polecenia** można ustawić od 30 do
+600 sekund co 30 sekund; domyślnie jest to 120 sekund. Ustawienie jest
+zapamiętywane i nie zmienia limitów połączenia z modelem ani inicjalizacji.
+Po przekroczeniu czasu można czekać dalej lub zakończyć oczekiwanie. Polecenie
+może nadal działać na komputerze. Do odebrania jego spóźnionego wyniku nowe
+polecenia i ręczny odbiór są blokowane; wynik jest wyświetlany, ale nie jest
+przekazywany modelowi. Po rozłączeniu BLE wynik przesłany podczas niedostępności
+kanału może zostać utracony, a aplikacja nie może potwierdzić zakończenia
+polecenia bez jego znacznika EOT.
+Po przerwaniu połączenia HTTP przycisk **Ponów zapytanie do modelu** ponawia
+ostatnie zapytanie z zachowaniem historii, bez ponawiania operacji na komputerze.
 Podczas oczekiwania na odpowiedź modelu przy polu zadania widoczny jest
 animowany wskaźnik „Model pracuje…”.
 
