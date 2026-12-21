@@ -46,6 +46,12 @@ parowań używają odpowiednio `deviceSettingsGet` dla grup `usb`, `bootloader`,
 `pairing` oraz stronicowanego `bondedDevicesGet`; aplikacja nie dopisuje tych
 danych do ustawień globalnych.
 
+Przycisk **Diagnostyka** otwiera raport ośmiu sekcji CDC. Odczyt następuje
+po otwarciu oraz po wybraniu **Odśwież**; raport można skopiować. Niedostępne
+sekcje i pola są oznaczane zamiast zastępowania ich zerami. Firmware nie
+udostępnia własnego numeru wersji, dlatego raport pokazuje dostępne wersje
+protokołu. Diagnostyka nie zeruje liczników ani nie zmienia ustawień dongla.
+
 VID i PID edytuje się jako cztery cyfry HEX (wartości `0001`–`FFFE`). Zmiany
 oraz blokady pozostają lokalne do czasu wybrania **Zapisz**; **Anuluj** je
 odrzuca. Blokada zdalnego wejścia w bootloader jest odwrotnością firmware’owego

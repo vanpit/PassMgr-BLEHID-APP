@@ -27,6 +27,46 @@ public sealed class ReceivePresentationTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Theory]
+    [InlineData(320)]
+    [InlineData(360)]
+    public Task DiagnosticsButtonFitsNarrowScreenAndKeepsFooterStable(double width) => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new DeviceVersionBle();
+        ble.SetConnection("A", new DongleProtocolVersions("1.0", "1.4"));
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window { Width = width, Height = 750, Content = view };
+        try
+        {
+            window.Show();
+            await vm.OpenHidDeviceSettingsAsync(ble.Devices.Single(device => device.Active));
+            window.UpdateLayout();
+            var button = view.FindControl<Button>("OpenDiagnosticsButton")!;
+            var group = Assert.IsType<StackPanel>(button.Content);
+            var icon = Assert.IsType<Canvas>(group.Children[0]);
+            var label = Assert.IsType<TextBlock>(group.Children[1]);
+            Assert.Equal(24, icon.Bounds.Width);
+            Assert.Equal(24, icon.Bounds.Height);
+            Assert.InRange(Math.Abs(icon.Bounds.Center.Y - label.Bounds.Center.Y), 0, 1);
+            Assert.InRange(label.Bounds.X - icon.Bounds.Right, 7.9, 8.1);
+            Assert.InRange(Math.Abs(group.Bounds.Center.X - button.Bounds.Width / 2), 0, 1);
+            var position = button.TranslatePoint(new Point(), window)!.Value;
+            Assert.InRange(position.X, 0, width);
+            Assert.InRange(position.X + button.Bounds.Width, 0, width);
+            var save = view.GetVisualDescendants().OfType<Button>().Single(item => Equals(item.Content, "Zapisz"));
+            var before = save.TranslatePoint(new Point(), window)!.Value;
+            await vm.OpenDiagnosticsAsync();
+            window.UpdateLayout();
+            vm.CloseDiagnostics();
+            window.UpdateLayout();
+            Assert.Equal(before, save.TranslatePoint(new Point(), window)!.Value);
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Theory]
     [InlineData(320, false)]
     [InlineData(320, true)]
     [InlineData(360, false)]
@@ -526,8 +566,15 @@ public sealed class ReceivePresentationTests : IDisposable
         public IReadOnlyList<HidDeviceStatus> Devices => new[] { "A", "B" }
             .Select(id => new HidDeviceStatus(id, id, -50, true, id == _id)
             {
-                ProtocolVersions = id == _id ? _versions : null
+                ProtocolVersions = id == _id ? _versions : null,
+                Authenticated = id == _id
             }).ToArray();
+        public Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(string deviceId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DeviceSettingsSnapshot(0x303A, 0x1001, true, false, true, false));
+        public Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(string deviceId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<BondedBleDevice>>(Array.Empty<BondedBleDevice>());
+        public Task<string> ReadCdcDiagnosticsSectionAsync(string deviceId, int section, CancellationToken cancellationToken) =>
+            Task.FromResult($"{{\"v\":1,\"ok\":true,\"code\":\"cdcDiagnostics\",\"section\":{section},\"sections\":8}}");
         public void SetConnection(string? id, DongleProtocolVersions? versions)
         {
             _id = id;

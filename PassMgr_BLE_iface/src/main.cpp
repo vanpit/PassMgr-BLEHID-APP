@@ -10,6 +10,7 @@
 #include <esp_system.h>
 #include "device_settings.h"
 #include "bond_management.h"
+#include "cdc_tx_guard.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -241,8 +242,12 @@ std::atomic<uint32_t> usbCdcTxExpired{0}, usbCdcTxCancelled{0};
 std::atomic<uint32_t> usbCdcTxPartialExpired{0};
 std::atomic<uint32_t> usbCdcTxDroppedLogs{0}, usbCdcTxFlushDeferred{0};
 std::atomic<uint32_t> usbCdcTxClearFailed{0}, usbCdcTxInvalidLines{0};
-uint32_t usbCdcObservedSession = 0;
-bool usbCdcTxFaulted = false;
+std::atomic<uint32_t> usbCdcObservedSession{0};
+std::atomic<bool> usbCdcTxFaulted{false};
+bool usbCdcTxNeedsClear = false;
+std::atomic<uint32_t> usbLoopIterations{0}, usbCdcActiveRemaining{0};
+std::atomic<uint32_t> usbCdcPings{0}, usbCdcPongs{0}, usbCdcAcks{0}, usbCdcNaks{0};
+std::atomic<uint32_t> usbCdcOverflows{0}, usbCdcInterrupted{0}, usbCdcTimeouts{0};
 bool logUsbCdc(const char* format, ...);
 std::atomic<bool> cpuCommandRequest{false};
 std::atomic<bool> cpuCommandInProgress{false};
@@ -492,8 +497,9 @@ void sendResponse(uint32_t requestId, bool ok, const char* code) {
   sendJson(response);
 }
 
-bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind) {
-  if (!usbCdcTxConnected.load()) {
+bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind,
+                     uint32_t session = usbCdcSession.load()) {
+  if (!usbCdcTxConnected.load() || session != usbCdcSession.load()) {
     ++usbCdcTxUnavailable;
     if (kind == UsbCdcTxKind::Diagnostic) ++usbCdcTxDroppedLogs;
     return false;
@@ -506,7 +512,7 @@ bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind) {
   UsbCdcTxLine line;
   memcpy(line.data, data, length);
   line.length = length;
-  line.session = usbCdcSession.load();
+  line.session = session;
   line.queuedMs = millis();
   line.kind = kind;
   portENTER_CRITICAL(&usbCdcTxMux);
@@ -554,6 +560,7 @@ void finishUsbCdcTxLine(bool queuedToUsb) {
     usbServiceReplyQueued = false;
   }
   usbCdcActiveTx = {};
+  usbCdcActiveRemaining.store(0);
 }
 
 void discardUsbCdcTx() {
@@ -575,19 +582,28 @@ void discardUsbCdcTx() {
 
 void serviceUsbCdcTx() {
   const uint32_t session = usbCdcSession.load();
-  if (session != usbCdcObservedSession) {
+  const bool changedSession = session != usbCdcObservedSession.load();
+  if (changedSession || usbCdcTxNeedsClear) {
     usbCdcTxConnected.store(false);
     discardUsbCdcTx();
-    if (!tud_cdc_n_write_clear(0)) ++usbCdcTxClearFailed;
+    if (!tud_cdc_n_write_clear(0)) {
+      ++usbCdcTxClearFailed;
+      return;
+    }
+    if (session != usbCdcSession.load()) return;
     usbCdcObservedSession = session;
-    usbCdcTxFaulted = false;
+    usbCdcTxNeedsClear = false;
+    if (changedSession) usbCdcTxFaulted = false;
   }
   const bool previouslyConnected = usbCdcTxConnected.load();
   const bool available = tud_cdc_n_connected(0);
-  usbCdcTxConnected.store(available && !usbCdcTxFaulted);
+  usbCdcTxConnected.store(available && !usbCdcTxFaulted.load());
   if (!available) {
     discardUsbCdcTx();
-    if (previouslyConnected && !tud_cdc_n_write_clear(0)) ++usbCdcTxClearFailed;
+    if (previouslyConnected) {
+      passmgr_cdc_block_tx();
+      usbCdcTxNeedsClear = true;
+    }
     return;
   }
   if (usbCdcTxFaulted) return;
@@ -597,8 +613,14 @@ void serviceUsbCdcTx() {
       usbCdcDiagnosticTx.pop(usbCdcActiveTx);
     }
     portEXIT_CRITICAL(&usbCdcTxMux);
+    usbCdcActiveRemaining.store(static_cast<uint32_t>(usbCdcActiveTx.length));
   }
-  if (usbCdcActiveTx.length == 0) return;
+  if (usbCdcActiveTx.length == 0) {
+    // A previous flush may have deferred after the line entered TinyUSB's FIFO.
+    if (tud_cdc_n_write_available(0) < CONFIG_TINYUSB_CDC_TX_BUFSIZE &&
+        tud_cdc_n_write_flush(0) == 0) ++usbCdcTxFlushDeferred;
+    return;
+  }
   if (usbCdcActiveTx.session != session) {
     ++usbCdcTxCancelled;
     finishUsbCdcTxLine(false);
@@ -614,7 +636,8 @@ void serviceUsbCdcTx() {
     if (usbCdcTxFaulted) {
       ++usbCdcTxPartialExpired;
       usbCdcTxConnected.store(false);
-      if (!tud_cdc_n_write_clear(0)) ++usbCdcTxClearFailed;
+      passmgr_cdc_block_tx();
+      usbCdcTxNeedsClear = true;
     }
     finishUsbCdcTxLine(false);
     return;
@@ -633,11 +656,14 @@ void serviceUsbCdcTx() {
   if (written == 0) ++usbCdcTxZeroWrites;
   else if (written < count) ++usbCdcTxShortWrites;
   usbCdcActiveTx.offset += written;
+  usbCdcActiveRemaining.store(
+      static_cast<uint32_t>(usbCdcActiveTx.length - usbCdcActiveTx.offset));
   if (tud_cdc_n_write_flush(0) == 0) ++usbCdcTxFlushDeferred;
   if (usbCdcSession.load() != session || !tud_cdc_n_connected(0)) {
     usbCdcTxConnected.store(false);
     discardUsbCdcTx();
-    if (!tud_cdc_n_write_clear(0)) ++usbCdcTxClearFailed;
+    passmgr_cdc_block_tx();
+    usbCdcTxNeedsClear = true;
     return;
   }
   if (usbCdcActiveTx.offset == usbCdcActiveTx.length) {
@@ -750,26 +776,28 @@ void sendUsbRxEvent(const char* type, const char* errorCode = nullptr,
   sendUsbRxJson(event);
 }
 
-bool sendUsbRxCdcLine(const char* line) {
-  return queueUsbCdcLine(line, strlen(line), UsbCdcTxKind::Protocol);
+bool sendUsbRxCdcLine(const char* line, uint32_t session = usbCdcSession.load()) {
+  return queueUsbCdcLine(line, strlen(line), UsbCdcTxKind::Protocol, session);
 }
 
-void sendUsbRxAck(size_t totalBytes) {
+void sendUsbRxAck(size_t totalBytes, uint32_t session = usbCdcSession.load()) {
+  ++usbCdcAcks;
   char line[48];
   const int length = snprintf(line, sizeof(line),
                               "PASSMGR-RX-ACK 1 %lu\n",
                               static_cast<unsigned long>(totalBytes));
   if (length > 0 && static_cast<size_t>(length) < sizeof(line)) {
-    sendUsbRxCdcLine(line);
+    sendUsbRxCdcLine(line, session);
   }
 }
 
-void sendUsbRxNak(const char* reason) {
+void sendUsbRxNak(const char* reason, uint32_t session = usbCdcSession.load()) {
+  ++usbCdcNaks;
   char line[64];
   const int length = snprintf(line, sizeof(line),
                               "PASSMGR-RX-NAK 1 %s\n", reason);
   if (length > 0 && static_cast<size_t>(length) < sizeof(line)) {
-    sendUsbRxCdcLine(line);
+    sendUsbRxCdcLine(line, session);
   }
 }
 
@@ -851,16 +879,15 @@ uint32_t updateUsbRxCrc32(uint32_t crc, uint8_t byte) {
 enum class UsbServiceCommand : uint8_t { None, Ping, Boot };
 
 void usbCdcEvent(void*, esp_event_base_t, int32_t eventId, void* eventData) {
-  if (eventId == ARDUINO_USB_CDC_LINE_STATE_EVENT &&
-      !static_cast<arduino_usb_cdc_event_data_t*>(eventData)->line_state.dtr) {
-    usbRxSessionEnded.store(true);
-    ++usbCdcSession;
-  } else if (eventId == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
+  (void)eventData;
+  if (eventId == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
+    ++usbCdcOverflows;
     usbRxOverflow.store(true);
   }
 }
 
-void usbStoppedEvent(void*, esp_event_base_t, int32_t, void*) {
+void observeUsbCdcSessionEnd() {
+  usbCdcTxConnected.store(false);
   usbRxSessionEnded.store(true);
   ++usbCdcSession;
 }
@@ -979,6 +1006,7 @@ void serviceUsbBootReply() {
 }
 
 void processUsbRxByte(uint8_t byte, uint32_t now) {
+  const uint32_t session = usbCdcSession.load();
   const char* eventType = nullptr;
   const char* errorCode = nullptr;
   const char* cdcNakReason = nullptr;
@@ -996,7 +1024,9 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
     clearUsbRxParserLocked();
     xSemaphoreGive(usbRxMutex);
     if (command == UsbServiceCommand::Ping) {
-      sendUsbRxCdcLine("PASSMGR-PONG 1.4\n");
+      ++usbCdcPings;
+      ++usbCdcPongs;
+      sendUsbRxCdcLine("PASSMGR-PONG 1.4\n", session);
       logUsbRxDiagnostic("ping", '+');
     } else {
       requestUsbBootloader(now);
@@ -1160,10 +1190,10 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
     sendUsbRxEvent(eventType, errorCode, eventTransferId, eventTotalBytes, eventCrc32);
   }
   if (cdcNakReason != nullptr) {
-    sendUsbRxNak(cdcNakReason);
+    sendUsbRxNak(cdcNakReason, session);
   } else if (eventType != nullptr && strcmp(eventType, "rxReady") == 0 &&
              usbRxTransferAccepted(eventTransferId, eventTotalBytes, eventCrc32)) {
-    sendUsbRxAck(eventTotalBytes);
+    sendUsbRxAck(eventTotalBytes, session);
   }
 }
 
@@ -1172,6 +1202,7 @@ void respondUsbRxError(const char* code) {
 }
 
 void serviceUsbRxTimeout() {
+  const uint32_t session = usbCdcSession.load();
   const uint32_t now = millis();
   const char* timeoutError = nullptr;
   bool sendNak = false;
@@ -1180,6 +1211,7 @@ void serviceUsbRxTimeout() {
                           usbRxParserState != UsbRxParserState::Header;
   if (incomplete && (!usbRxEnabled.load() || !usbRxDrainBeforeEnable.load()) &&
       now - usbRxLastActivityMs >= kUsbRxInactivityTimeoutMs) {
+    ++usbCdcTimeouts;
     constexpr char kFramePrefix[] = "PASSMGR-RX 1 ";
     const size_t prefixBytes = usbRxHeaderLength < sizeof(kFramePrefix) - 1
                                    ? usbRxHeaderLength : sizeof(kFramePrefix) - 1;
@@ -1212,7 +1244,7 @@ void serviceUsbRxTimeout() {
   if (timeoutError != nullptr) {
     respondUsbRxError(timeoutError);
     if (sendNak) {
-      sendUsbRxNak("TIMEOUT");
+      sendUsbRxNak("TIMEOUT", session);
     }
   }
 }
@@ -1229,7 +1261,7 @@ void serviceUsbSerialRx() {
     if (usbRxParserState != UsbRxParserState::Header || overflow) {
       usbRxBootUnsafe = true;
     }
-    if (overflow || !usbRxPending) {
+    if (!usbRxPending) {
       clearUsbRxLocked();
     }
     clearUsbRxParserLocked();
@@ -1252,6 +1284,7 @@ void serviceUsbSerialRx() {
         sendUsbRxNak("OVERFLOW");
       }
     } else if (interrupted) {
+      ++usbCdcInterrupted;
       respondUsbRxError("interrupted");
     }
   }
@@ -1307,6 +1340,115 @@ void sendUsbRxCapabilities(uint32_t requestId) {
   operations.add("rxCommit");
   operations.add("rxCancel");
   sendUsbRxJson(response);
+}
+
+void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t mtu) {
+  JsonDocument response;
+  response["v"] = 1;
+  response["id"] = requestId;
+  response["ok"] = true;
+  response["code"] = "cdcDiagnostics";
+  JsonVariantConst sectionValue = request["section"];
+  if (!sectionValue.is<uint8_t>() || sectionValue.as<uint8_t>() >= 8) {
+    response["ok"] = false;
+    response["code"] = "invalid_section";
+  } else {
+    const uint8_t section = sectionValue.as<uint8_t>();
+    response["section"] = section;
+    response["sections"] = 8;
+    if (section == 0) {
+      response["uptimeMs"] = millis();
+      response["loopIterations"] = usbLoopIterations.load();
+      response["heapFree"] = esp_get_free_heap_size();
+      response["heapMin"] = esp_get_minimum_free_heap_size();
+    } else if (section == 1) {
+      response["dtr"] = (tud_cdc_n_get_line_state(0) & 1) != 0;
+      response["session"] = usbCdcSession.load();
+      response["observedSession"] = usbCdcObservedSession.load();
+      response["txFaulted"] = usbCdcTxFaulted.load();
+      response["txConnected"] = usbCdcTxConnected.load();
+      response["txPaused"] = passmgr_cdc_tx_paused();
+    } else if (section == 2) {
+      const bool locked = xSemaphoreTake(usbRxMutex, 0) == pdTRUE;
+      response["rxBusy"] = !locked;
+      if (locked) {
+        const uint8_t parser = static_cast<uint8_t>(usbRxParserState);
+        const bool enabled = usbRxEnabled.load();
+        const bool pending = usbRxPending;
+        const bool drain = usbRxDrainBeforeEnable.load();
+        const bool discard = usbRxDiscardOnly;
+        const size_t expected = usbRxExpectedBytes;
+        const size_t received = usbRxReceivedBytes;
+        const size_t pendingBytes = usbRxPendingBytes;
+        xSemaphoreGive(usbRxMutex);
+        response["parser"] = parser;
+        response["enabled"] = enabled;
+        response["pending"] = pending;
+        response["drain"] = drain;
+        response["discard"] = discard;
+        response["expectedBytes"] = expected;
+        response["receivedBytes"] = received;
+        response["pendingBytes"] = pendingBytes;
+      }
+    } else if (section == 3) {
+      response["rxArduinoBytes"] = Serial.available();
+      response["rxTinyUsbBytes"] = tud_cdc_n_available(0);
+      response["txTinyUsbFree"] = tud_cdc_n_write_available(0);
+      response["activeRemaining"] = usbCdcActiveRemaining.load();
+      if (portTRY_ENTER_CRITICAL(&usbCdcTxMux, 0)) {
+        const size_t protocol = usbCdcProtocolTx.count;
+        const size_t diagnostic = usbCdcDiagnosticTx.count;
+        portEXIT_CRITICAL(&usbCdcTxMux);
+        response["protocolLines"] = protocol;
+        response["diagnosticLines"] = diagnostic;
+        response["queuesBusy"] = false;
+      } else {
+        response["queuesBusy"] = true;
+      }
+    } else if (section == 4) {
+      response["pingReceived"] = usbCdcPings.load();
+      response["pongGenerated"] = usbCdcPongs.load();
+      response["ackGenerated"] = usbCdcAcks.load();
+      response["nakGenerated"] = usbCdcNaks.load();
+    } else if (section == 5) {
+      response["overflowEvents"] = usbCdcOverflows.load();
+      response["interrupted"] = usbCdcInterrupted.load();
+      response["parserTimeouts"] = usbCdcTimeouts.load();
+    } else if (section == 6) {
+      response["queueFull"] = usbCdcTxQueueFull.load();
+      response["unavailable"] = usbCdcTxUnavailable.load();
+      response["shortWrites"] = usbCdcTxShortWrites.load();
+      response["zeroWrites"] = usbCdcTxZeroWrites.load();
+      response["expired"] = usbCdcTxExpired.load();
+      response["cancelled"] = usbCdcTxCancelled.load();
+    } else {
+      response["droppedLogs"] = usbCdcTxDroppedLogs.load();
+      response["flushDeferred"] = usbCdcTxFlushDeferred.load();
+      response["clearDeferred"] = usbCdcTxClearFailed.load();
+      response["invalidLines"] = usbCdcTxInvalidLines.load();
+      response["partialExpired"] = usbCdcTxPartialExpired.load();
+    }
+  }
+  const bool noMemory = response.overflowed();
+  if (noMemory || mtu <= 3 || measureJson(response) > mtu - 3 ||
+      measureJson(response) >= 512) {
+    response.clear();
+    response["v"] = 1;
+    response["id"] = requestId;
+    response["ok"] = false;
+    response["code"] = noMemory ? "insufficient_memory" : "mtu_too_small";
+  }
+  char payload[512]{};
+  const size_t length = serializeJson(response, payload, sizeof(payload));
+  if (rxNotificationReady() && mtu > 3 && length <= mtu - 3 &&
+      length < sizeof(payload)) {
+    if (!eventCharacteristic->notify(reinterpret_cast<const uint8_t*>(payload), length,
+                                     connectionHandle.load())) {
+      log_e("CDC BLE diagnostic notification failed");
+    }
+  } else {
+    log_e("CDC BLE diagnostic response unavailable");
+  }
 }
 
 void handleUsbRxEnable(uint32_t requestId) {
@@ -2848,15 +2990,8 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
       return;
     }
 
-    CommandCpuGuard cpuGuard;
-    if (!cpuGuard.ready()) {
-      sendResponse(0, false, "busy");
-      return;
-    }
-
     std::string payload = characteristic->getValue();
     const uint16_t mtu = info.getMTU();
-    negotiatedMtu.store(mtu);
     const size_t maxWriteBytes = mtu > 3 ? mtu - 3 : 0;
     if (payload.empty() || payload.size() > kMaxCommandBytes ||
         payload.size() > maxWriteBytes) {
@@ -2892,6 +3027,19 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
 
     const uint32_t requestId = idValue.as<uint32_t>();
     const char* operation = operationValue.as<const char*>();
+
+    if (strcmp(operation, "cdcDiagnostics") == 0 && !bootloaderRequested.load()) {
+      handleUsbCdcDiagnostics(request, requestId, mtu);
+      clearPayload(payload);
+      return;
+    }
+    CommandCpuGuard cpuGuard;
+    if (!cpuGuard.ready()) {
+      sendResponse(requestId, false, "busy");
+      clearPayload(payload);
+      return;
+    }
+    negotiatedMtu.store(mtu);
 
     if (bootloaderRequested.load()) {
       sendResponse(requestId, false, "busy");
@@ -3312,6 +3460,10 @@ void serviceBootButton() {
 
 }  // namespace
 
+extern "C" void passmgr_cdc_session_ended(void) {
+  observeUsbCdcSessionEnd();
+}
+
 void setup() {
   Serial.enableReboot(false);
   Serial.begin(115200);
@@ -3330,9 +3482,7 @@ void setup() {
     logUsbCdc("PassMgr RX: mutex initialization failed");
     abort();
   }
-  Serial.onEvent(ARDUINO_USB_CDC_LINE_STATE_EVENT, usbCdcEvent);
   Serial.onEvent(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, usbCdcEvent);
-  USB.onEvent(ARDUINO_USB_STOPPED_EVENT, usbStoppedEvent);
   if (!ensureActiveCpu()) {
     logUsbCdc("PassMgr CPU: startup at full frequency failed");
   }
@@ -3366,6 +3516,7 @@ void setup() {
 }
 
 void loop() {
+  ++usbLoopIterations;
   serviceUsbCdcTx();
   serviceCpuCommandRequest();
   serviceBondDisconnect();

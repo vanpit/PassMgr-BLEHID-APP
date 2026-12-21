@@ -8,6 +8,25 @@ namespace PassMgr.Tests;
 public class DeviceManagementViewModelTests
 {
     [Fact]
+    public async Task DiagnosticsReadOnlyOnOpenAndRefreshAndStopWhenClosed()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        var vm = new MainViewModel(vault, ble, null);
+        await OpenSettings(vm, ble, "A");
+        await vm.OpenDiagnosticsAsync();
+        Assert.True(vm.DiagnosticsOpen);
+        Assert.Equal(Enumerable.Range(0, 8), ble.DiagnosticRequests);
+        Assert.Contains("Sekcja 7", vm.DiagnosticsReport);
+        await vm.RefreshDiagnosticsAsync();
+        Assert.Equal(16, ble.DiagnosticRequests.Count);
+        vm.CloseDiagnostics();
+        await vm.RefreshDiagnosticsAsync();
+        Assert.Equal(16, ble.DiagnosticRequests.Count);
+        Assert.Empty(ble.WriteAttempts);
+    }
+
+    [Fact]
     public async Task CancellingSettingsDiscardsDraftWithoutSendingWrites()
     {
         using var vault = NewVault();
@@ -231,9 +250,16 @@ public class DeviceManagementViewModelTests
         public string? RemovedBondId { get; private set; }
         public bool RemovedBondWasCurrent { get; private set; }
         public int SettingsReadCount { get; private set; }
+        public List<int> DiagnosticRequests { get; } = new();
         public event Action? DevicesChanged;
 
         public int GetProtocolExtensionMinor(string deviceId) => 4;
+
+        public Task<string> ReadCdcDiagnosticsSectionAsync(string deviceId, int section, CancellationToken cancellationToken)
+        {
+            DiagnosticRequests.Add(section);
+            return Task.FromResult($"{{\"v\":1,\"ok\":true,\"code\":\"cdcDiagnostics\",\"section\":{section},\"sections\":8}}");
+        }
 
         private HidDeviceStatus CreateDeviceStatus(string deviceId, string name)
         {

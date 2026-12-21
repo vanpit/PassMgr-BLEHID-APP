@@ -1,4 +1,5 @@
 #include <ArduinoJson.h>
+#include <array>
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -102,6 +103,11 @@ void reset() {
   mockCdcWriteCalls = mockCdcFlushCalls = mockCdcClearCalls = 0;
   mockCdcFlushResult = 64;
   mockCdcClearResult = true;
+  mockCdcPaused = false;
+  mockRxMutexBusy = false;
+  mockCriticalAvailable = true;
+  mockCpuReady = true;
+  mockCpuAcquires = 0;
   mockCdcDisconnectOnWrite = mockCdcSessionEndOnWrite = false;
   usbCdcProtocolTx = {};
   usbCdcDiagnosticTx = {};
@@ -110,6 +116,10 @@ void reset() {
   usbCdcObservedSession = 0;
   usbCdcTxConnected = true;
   usbCdcTxFaulted = false;
+  usbCdcTxNeedsClear = false;
+  usbLoopIterations = usbCdcActiveRemaining = 0;
+  usbCdcPings = usbCdcPongs = usbCdcAcks = usbCdcNaks = 0;
+  usbCdcOverflows = usbCdcInterrupted = usbCdcTimeouts = 0;
   usbCdcTxQueueFull = usbCdcTxUnavailable = 0;
   usbCdcTxShortWrites = usbCdcTxZeroWrites = 0;
   usbCdcTxExpired = usbCdcTxCancelled = 0;
@@ -1317,7 +1327,7 @@ void testUsbRxAckNakAndSessionRetention() {
   assert(memcmp(usbRxBuffer, body.data(), body.size()) == 0);
 
   arduino_usb_cdc_event_data_t dtrLow{};
-  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  emitCdcSessionEnd();
   serviceRxAndTx();
   assert(usbRxPending && usbRxPendingBytes == body.size());
   assert(memcmp(usbRxBuffer, body.data(), body.size()) == 0);
@@ -1612,17 +1622,13 @@ void testUsbRxRecovery() {
   expire();
   verifyRecovery();
 
-  for (bool unplug : {false, true}) {
+  for (int sessionEnd = 0; sessionEnd < 2; ++sessionEnd) {
     reset();
     enableUsbRx();
     feedAndService("PASSMGR-RX 1 100\npartial");
     Serial.feed("stale\nPASSMGR-PING\n");
-    arduino_usb_cdc_event_data_t event{};
-    if (unplug) {
-      usbStoppedEvent(nullptr, nullptr, 0, nullptr);
-    } else {
-      usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &event);
-    }
+    // Both synchronous driver notifications (DTR-low and bus reset) use this hook.
+    emitCdcSessionEnd();
     serviceRxAndTx();
     assert(Serial.available() == 0 && Serial.output.empty());
     assert(usbRxBuffer == nullptr && !usbRxPending);
@@ -1634,16 +1640,32 @@ void testUsbRxRecovery() {
   enableUsbRx();
   feedAndService("PASSMGR-RX 1 2\nok");
   assert(usbRxPending);
-  usbStoppedEvent(nullptr, nullptr, 0, nullptr);
+  const uint32_t acceptedId = usbRxPendingTransferId;
+  const uint32_t acceptedCrc = usbRxPendingCrc32;
+  emitCdcSessionEnd();
   serviceRxAndTx();
   assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
   assert(Serial.output == "PASSMGR-RX-ACK 1 2\n");
   usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, nullptr);
   serviceRxAndTx();
-  assert(!usbRxPending && usbRxBuffer == nullptr);
+  assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
   assert(Serial.output == "PASSMGR-RX-ACK 1 2\nPASSMGR-RX-NAK 1 OVERFLOW\n");
   assert(lastJson.find("\"code\":\"overflow\"") != std::string::npos);
   expire();
+  feedAndService("PASSMGR-RX 1 2\nno");
+  assert(Serial.output.find("PASSMGR-RX-NAK 1 RX_BUSY\n") != std::string::npos);
+  assert(usbRxPendingTransferId == acceptedId && usbRxPendingCrc32 == acceptedCrc);
+  JsonDocument read;
+  read["transferId"] = acceptedId;
+  read["offset"] = 0;
+  handleUsbRxRead(read, 80);
+  assert(readJson(lastJson)["data"] == "b2s=");
+  JsonDocument commit;
+  commit["transferId"] = acceptedId;
+  commit["totalBytes"] = 2;
+  commit["crc32"] = acceptedCrc;
+  handleUsbRxCommit(commit, 81);
+  assert(!usbRxPending && events.back() == "rx_committed");
   verifyRecovery();
 
   reset();
@@ -1869,7 +1891,7 @@ void testUsbCdcUnavailableAndCallbacks() {
   assert(mockCdcWriteCalls == 0 && mockCdcFlushCalls == 0);
   assert(usbCdcDiagnosticTx.count == 1);
   arduino_usb_cdc_event_data_t dtrLow{};
-  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  emitCdcSessionEnd();
   assert(mockCdcWriteCalls == 0 && mockCdcClearCalls == 0);
   serviceRxAndTx();
   assert(mockCdcClearCalls == 1 && usbCdcDiagnosticTx.count == 0);
@@ -1956,7 +1978,7 @@ void testUsbCdcPartialTimeoutAndSessions() {
   serviceUsbCdcTx();
   assert(Serial.output == "PASS");
   arduino_usb_cdc_event_data_t dtrLow{};
-  usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+  emitCdcSessionEnd();
   serviceRxAndTx();
   assert(!usbCdcTxFaulted);
   mockCdcWriteLimit = SIZE_MAX;
@@ -1966,12 +1988,19 @@ void testUsbCdcPartialTimeoutAndSessions() {
 
   reset();
   assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
-  usbStoppedEvent(nullptr, nullptr, 0, nullptr);
+  sendUsbRxAck(2);
+  sendUsbRxNak("OVERFLOW");
+  const uint32_t previousSession = usbCdcSession;
+  emitCdcSessionEnd();
   assert(mockCdcWriteCalls == 0 && mockCdcClearCalls == 0);
   mockCdcClearResult = false;
   serviceRxAndTx();
-  assert(Serial.output.empty() && usbCdcTxCancelled == 1);
+  assert(Serial.output.empty() && usbCdcTxCancelled == 3);
   assert(usbCdcTxClearFailed == 1);
+  assert(usbCdcObservedSession != usbCdcSession && !usbCdcTxConnected);
+  mockCdcClearResult = true;
+  serviceUsbCdcTx();
+  assert(!sendUsbRxCdcLine("PASSMGR-PONG 1.4\n", previousSession));
   feedAndService("PASSMGR-PING\n");
   assert(Serial.output == "PASSMGR-PONG 1.4\n");
 }
@@ -1993,7 +2022,7 @@ void testUsbCdcAcceptedFrameAndDisconnect() {
     assert(usbRxPending && memcmp(usbRxBuffer, "ok", 2) == 0);
     mockCdcDisconnectOnWrite = mockCdcSessionEndOnWrite = false;
     arduino_usb_cdc_event_data_t dtrLow{};
-    usbCdcEvent(nullptr, nullptr, ARDUINO_USB_CDC_LINE_STATE_EVENT, &dtrLow);
+    emitCdcSessionEnd();
     mockCdcConnected = true;
     serviceRxAndTx();
     assert(usbRxPending && Serial.output == "PASS");
@@ -2031,6 +2060,83 @@ void testUsbCdcBootReplyFailure() {
   assert(usbCdcTxFaulted);
 }
 
+void testUsbCdcDiagnostics() {
+  reset();
+  enableUsbRx();
+  feedAndService("PASSMGR-RX 1 16\nSTATIC-DIAG-ONLY!");
+  assert(usbRxPending && usbRxPendingBytes == 16);
+  Serial.feed("not-consumed");
+  mockCpuReady = false;
+  mockCdcConnected = false;
+  mockCdcPaused = true;
+  usbCdcTxFaulted = true;
+  usbLoopIterations = UINT32_MAX;
+  const auto snapshot = []() {
+    return std::array<uint32_t, 24>{
+        usbCdcSession.load(), usbCdcObservedSession.load(), usbCdcPings.load(),
+        usbCdcPongs.load(), usbCdcAcks.load(), usbCdcNaks.load(),
+        usbCdcOverflows.load(), usbCdcInterrupted.load(), usbCdcTimeouts.load(),
+        usbCdcTxQueueFull.load(), usbCdcTxUnavailable.load(),
+        usbCdcTxShortWrites.load(), usbCdcTxZeroWrites.load(), usbCdcTxExpired.load(),
+        usbCdcTxCancelled.load(), usbCdcTxPartialExpired.load(),
+        usbCdcTxDroppedLogs.load(), usbCdcTxFlushDeferred.load(),
+        usbCdcTxClearFailed.load(), usbCdcTxInvalidLines.load(),
+        static_cast<uint32_t>(usbCdcProtocolTx.count),
+        static_cast<uint32_t>(usbCdcDiagnosticTx.count),
+        static_cast<uint32_t>(usbCdcActiveTx.offset),
+        static_cast<uint32_t>(usbCdcActiveTx.length)};
+  };
+  const auto before = snapshot();
+  const uint32_t transferId = usbRxPendingTransferId;
+  const uint32_t crc = usbRxPendingCrc32;
+  const auto parser = usbRxParserState;
+  const int rxBytes = Serial.available();
+  uint8_t* const buffer = usbRxBuffer;
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto query = [&](int section) {
+    characteristic.value =
+        "{\"v\":1,\"id\":4294967295,\"op\":\"cdcDiagnostics\",\"section\":" +
+        std::to_string(section) + "}";
+    callback.onWrite(&characteristic, info);
+    assert(lastJson.size() <= 511 && lastJson.size() <= mockMtu - 3);
+    return readJson(lastJson);
+  };
+  for (int section = 0; section < 8; ++section) {
+    JsonDocument reply = query(section);
+    assert(reply["ok"] == true && reply["code"] == "cdcDiagnostics");
+    assert(reply["section"] == section && reply["sections"] == 8);
+    assert(lastJson.find("STATIC-DIAG-ONLY!") == std::string::npos);
+    if (section == 0) assert(reply["loopIterations"] == UINT32_MAX);
+    if (section == 1) assert(reply["txFaulted"] == true && reply["dtr"] == false);
+    if (section == 2) assert(reply["pending"] == true && reply["pendingBytes"] == 16);
+  }
+  assert(mockCpuAcquires == 0 && snapshot() == before);
+  assert(usbRxEnabled && usbRxPending && usbCdcTxFaulted && mockCdcPaused);
+  assert(buffer == usbRxBuffer && memcmp(buffer, "STATIC-DIAG-ONLY!", 16) == 0);
+  assert(usbRxPendingTransferId == transferId && usbRxPendingCrc32 == crc);
+  assert(parser == usbRxParserState && Serial.available() == rxBytes);
+
+  mockRxMutexBusy = true;
+  JsonDocument reply = query(2);
+  assert(reply["rxBusy"] == true && reply["pending"].isNull());
+  mockRxMutexBusy = false;
+  mockCriticalAvailable = false;
+  reply = query(3);
+  assert(reply["queuesBusy"] == true && reply["protocolLines"].isNull());
+  mockCriticalAvailable = true;
+  reply = query(8);
+  assert(reply["ok"] == false && reply["code"] == "invalid_section");
+  mockMtu = 100;
+  reply = query(0);
+  assert(reply["ok"] == false && reply["code"] == "mtu_too_small");
+  assert(negotiatedMtu == 517 && snapshot() == before && mockCpuAcquires == 0);
+  mockSecure = false;
+  query(0);
+  assert(events.back() == "authentication_required");
+}
+
 int main() {
   assert(keyIntervalMs.load() == 50);
   testKeyIntervalConfig();
@@ -2064,5 +2170,6 @@ int main() {
   testUsbCdcPartialTimeoutAndSessions();
   testUsbCdcAcceptedFrameAndDisconnect();
   testUsbCdcBootReplyFailure();
-  std::puts("PASS: 31 firmware regression groups, including single-owner CDC TX, parser and security");
+  testUsbCdcDiagnostics();
+  std::puts("PASS: 32 firmware regression groups, including CDC session barriers, RX retention and BLE diagnostics");
 }

@@ -854,6 +854,63 @@ occupies the slot), `insufficient_memory`, `timeout`, `interrupted`, and
 include `invalid_offset`, `transfer_not_found`, `invalid_commit`, and
 `mtu_too_small`. `rxCancel` and `rxDisable` are safe when no message is active.
 
+### Read-only CDC diagnostics over BLE
+
+The authenticated Command/Events channel also accepts:
+
+```json
+{"v":1,"id":25,"op":"cdcDiagnostics","section":0}
+```
+
+`section` is a required integer from 0 through 7. Responses have
+`v`, `id`, `ok:true`, `code:"cdcDiagnostics"`, `section` and `sections:8`,
+plus the fields below. The operation retains all encryption, authentication,
+bond and revoked-session checks. Subscribe to Events and negotiate MTU 483
+or 517 as for the receiver. Each response is one notification, at most
+`min(attMtu-3, 511)` bytes. A smaller MTU returns `mtu_too_small` if that
+error envelope fits. Invalid sections return `invalid_section`.
+
+| Section | Fields |
+| --- | --- |
+| 0 | `uptimeMs`, `loopIterations`, `heapFree`, `heapMin` (heap bytes) |
+| 1 | `dtr`, `session`, `observedSession`, `txFaulted`, `txConnected`, `txPaused` |
+| 2 | `rxBusy`; when false: `parser`, `enabled`, `pending`, `drain`, `discard`, `expectedBytes`, `receivedBytes`, `pendingBytes` |
+| 3 | `rxArduinoBytes`, `rxTinyUsbBytes`, `txTinyUsbFree`, `activeRemaining`, `queuesBusy`; when false: `protocolLines`, `diagnosticLines` |
+| 4 | `pingReceived`, `pongGenerated`, `ackGenerated`, `nakGenerated` |
+| 5 | `overflowEvents`, `interrupted`, `parserTimeouts` |
+| 6 | `queueFull`, `unavailable`, `shortWrites`, `zeroWrites`, `expired`, `cancelled` |
+| 7 | `droppedLogs`, `flushDeferred`, `clearDeferred`, `invalidLines`, `partialExpired` |
+
+Parser values are 0 Header, 1 Body, 2 DiscardBody, 3 DiscardHeader, 4
+Quarantine. `txPaused` is the driver session-clear barrier; `txFaulted` is
+the application partial-TX timeout latch. Queue-line capacities are unchanged
+(six protocol and two diagnostic); `activeRemaining` excludes already enqueued
+TinyUSB bytes. `txTinyUsbFree` reports the public FIFO-space query, not hardware
+endpoint state. Queue/FIFO observations are approximate under concurrent IO.
+`rxBusy` and `queuesBusy` represent unavailable snapshots: their omitted fields
+must not be interpreted as zero/false. Sections are sampled separately.
+
+All counters and uptime are unsigned 32-bit values and wrap naturally;
+counters reset only with firmware restart. Protocol generation counters count
+responses attempted, not delivery; PING counts recognized service commands,
+not matching text embedded in bodies. Overflow counts Arduino overflow events;
+`interrupted` counts reported interrupted partial receives; `parserTimeouts`
+counts inactivity expiration, including discard/quarantine recovery.
+`clearDeferred` exposes the existing TX clear-failure counter (zero-wait
+contention also increments it). Other TX counters retain their existing meanings.
+
+Reading diagnostics does not enable/disable, read/commit/cancel a message,
+drain input, clear faults, reset counters, change CPU frequency, or enqueue CDC
+logs. It sends nothing continuously and never includes payloads or credentials.
+It bypasses the CPU command guard and tries the RX mutex/TX queue snapshot with
+zero wait, so a stopped main loop or busy RX mutex does not by itself prevent
+the request. BLE task/stack or heap failure can still prevent a reply.
+
+An ACKed pending message survives later RX overflow and DTR-low. Overflow still
+quarantines the parser and reports OVERFLOW, while new frames remain RX_BUSY
+until the existing pending message is committed/cancelled or the receiver is
+disabled/disconnected. No automatic retransmission or recovery reset is added.
+
 On Windows, the supplied `scripts/send_usb_rx.ps1` helper automatically finds
 and verifies the dongle; a COM number must not be hard-coded. It enumerates
 currently present serial devices with

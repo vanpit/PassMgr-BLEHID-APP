@@ -20,8 +20,12 @@ def main():
     if re.search(r"Serial\.(?:write|print|println|printf|flush|availableForWrite)\s*\(", SOURCE):
         raise SystemExit("CDC TX must not bypass the single-owner transmitter through Serial.")
     outside_tx = SOURCE.replace(section("void serviceUsbCdcTx()", "void reportUsbCdcTxDiagnostics()"), "")
+    diagnostics = section("void handleUsbCdcDiagnostics(", "void handleUsbRxEnable(")
+    if re.search(r"\btud_cdc_n_write(?:_flush|_clear)?\s*\(", diagnostics):
+        raise SystemExit("BLE diagnostics must not write or clear CDC.")
+    outside_tx = outside_tx.replace(diagnostics, "")
     if re.search(r"\btud_cdc_n_write(?:_flush|_clear|_available)?\s*\(", outside_tx):
-        raise SystemExit("TinyUSB TX calls must remain inside serviceUsbCdcTx.")
+        raise SystemExit("TinyUSB TX calls must remain inside serviceUsbCdcTx (diagnostics may query space).")
     generated = "\n".join(
         [
             section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
@@ -69,6 +73,17 @@ def main():
         ]
         subprocess.run(command, cwd=temp, check=True)
         subprocess.run([str(temp / "test_protocol.exe")], cwd=temp, check=True)
+        guard = (ROOT / "src" / "cdc_tx_guard.cpp").read_text(encoding="utf-8")
+        (temp / "guard_extracted.h").write_text(
+            re.sub(r"^#include .*?$", "", guard, flags=re.MULTILINE), encoding="utf-8"
+        )
+        command[-3:] = [
+            str(Path(__file__).with_name("test_cdc_guard.cpp")),
+            f"/Fe:{temp / 'test_cdc_guard.exe'}",
+            f"/Fo:{temp / 'test_cdc_guard.obj'}",
+        ]
+        subprocess.run(command, cwd=temp, check=True)
+        subprocess.run([str(temp / "test_cdc_guard.exe")], cwd=temp, check=True)
 
 
 if __name__ == "__main__":

@@ -87,8 +87,12 @@ using portMUX_TYPE = int;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(mux) ((void)(mux))
 #define portEXIT_CRITICAL(mux) ((void)(mux))
-#define portMAX_DELAY 0
+bool mockCriticalAvailable = true;
+#define portTRY_ENTER_CRITICAL(mux, timeout) ((void)(mux), (void)(timeout), mockCriticalAvailable)
+#define portMAX_DELAY -1
 #define pdTRUE 1
+#define CONFIG_TINYUSB_CDC_TX_BUFSIZE 64
+#define log_e(...) ((void)0)
 int typeTransferMutex = 0;
 int cpuMutex = 0;
 constexpr int LOW = 0, HIGH = 1;
@@ -124,9 +128,12 @@ void drawPairingScreen(uint32_t) {
   }
 }
 void disableUsbRxOnDisconnect();
-int xSemaphoreTake(int, int) { return pdTRUE; }
+bool mockRxMutexBusy = false;
+int xSemaphoreTake(int handle, int timeout) {
+  return handle == 2 && timeout == 0 && mockRxMutexBusy ? 0 : pdTRUE;
+}
 void xSemaphoreGive(int) {}
-int usbRxMutex = 0;
+int usbRxMutex = 2;
 int usbRxMutexStorage = 0;
 void logUsbRxDiagnostic(const char*, char) {}
 bool logUsbCdc(const char*, ...);
@@ -223,10 +230,22 @@ size_t mockCdcWriteCalls = 0, mockCdcFlushCalls = 0, mockCdcClearCalls = 0;
 size_t mockCdcFlushResult = 64;
 bool mockCdcClearResult = true;
 bool mockCdcDisconnectOnWrite = false, mockCdcSessionEndOnWrite = false;
+bool mockCdcPaused = false;
+void passmgr_cdc_block_tx() { mockCdcPaused = true; }
+bool passmgr_cdc_tx_paused() { return mockCdcPaused; }
+void observeUsbCdcSessionEnd();
+void emitCdcSessionEnd() {
+  passmgr_cdc_block_tx();
+  observeUsbCdcSessionEnd();
+}
 extern std::atomic<uint32_t> usbCdcSession;
 int mockBootRestarts = 0;
 constexpr int RESTART_BOOTLOADER = 1;
 bool tud_cdc_n_connected(int) { return mockCdcConnected; }
+uint8_t tud_cdc_n_get_line_state(int) { return mockCdcConnected ? 1 : 0; }
+uint32_t tud_cdc_n_available(int) { return 0; }
+uint32_t esp_get_free_heap_size() { return 100000; }
+uint32_t esp_get_minimum_free_heap_size() { return 90000; }
 size_t tud_cdc_n_write(int, const void* data, size_t length) {
   ++mockCdcWriteCalls;
   const size_t written = std::min(length, mockCdcWriteLimit);
@@ -242,6 +261,7 @@ size_t tud_cdc_n_write_flush(int) {
 }
 bool tud_cdc_n_write_clear(int) {
   ++mockCdcClearCalls;
+  if (mockCdcClearResult) mockCdcPaused = false;
   return mockCdcClearResult;
 }
 void usb_persist_restart(int mode) {
@@ -278,9 +298,12 @@ void sendJson(JsonDocument& document) {
 void publishStatus() {}
 void sendStatusEvent() {}
 
+bool mockCpuReady = true;
+int mockCpuAcquires = 0;
 class CommandCpuGuard {
  public:
-  bool ready() const { return true; }
+  CommandCpuGuard() { ++mockCpuAcquires; }
+  bool ready() const { return mockCpuReady; }
 };
 
 class NimBLECharacteristic {

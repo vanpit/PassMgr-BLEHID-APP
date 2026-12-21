@@ -76,6 +76,11 @@ public partial class MainView : UserControl
         App.CloseTextDrawer = () =>
         {
             if (DataContext is not MainViewModel vm) return false;
+            if (vm.DiagnosticsOpen)
+            {
+                vm.CloseDiagnostics();
+                return true;
+            }
             if (vm.AiShellOpen)
             {
                 _ = vm.CloseAiShellAsync();
@@ -740,6 +745,39 @@ public partial class MainView : UserControl
     private void CloseDeviceSettingsClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.CloseDeviceSettings();
+    }
+
+    private async void OpenDiagnosticsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.OpenDiagnosticsAsync();
+    }
+
+    private async void RefreshDiagnosticsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) await vm.RefreshDiagnosticsAsync();
+    }
+
+    private void CloseDiagnosticsClicked(object? sender, RoutedEventArgs e) =>
+        (DataContext as MainViewModel)?.CloseDiagnostics();
+
+    private async void CopyDiagnosticsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || vm.DiagnosticsLoading) return;
+        var feedback = this.FindControl<TextBlock>("DiagnosticsCopyFeedback")!;
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
+                ?? throw new InvalidOperationException("Schowek jest niedostępny.");
+            await clipboard.SetTextAsync(vm.DiagnosticsReport);
+            App.ClipboardRegisterOwnText?.Invoke(vm.DiagnosticsReport);
+            feedback.Text = "Skopiowano raport";
+        }
+        catch (Exception ex)
+        {
+            feedback.Text = "Nie udało się skopiować: " + ex.Message;
+        }
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        feedback.Text = "";
     }
 
     private async void RetryDeviceSettingsReadClicked(object? sender, RoutedEventArgs e)

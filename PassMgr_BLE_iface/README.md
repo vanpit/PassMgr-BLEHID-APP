@@ -151,9 +151,14 @@ python test\host\run_tests.py
 
 The tests execute the firmware's parser, Device Settings and bond management with
 mocked NVS and NimBLE,
-USB RX framing/CRC/read lifecycle, bounded CDC TX, transfer, and typing code with mocked BLE,
+USB RX framing/CRC/read lifecycle (including pending-message survival after overflow),
+bounded CDC TX, session-clear retries, read-only BLE diagnostics, transfer, and typing code with mocked BLE,
 Serial, and USB HID; they do not
 replace testing on the physical device.
+The same runner also compiles the production TX guard with a mock FIFO and
+threaded lock-contention cases. This verifies guard exclusion/retry and generation
+handling, not TinyUSB task scheduling, physical endpoint cancellation or Windows
+ERROR_SEM_TIMEOUT recovery.
 
 For Bond Management hardware verification, use at least two real bonded BLE
 peers, including a peer using a resolvable private address. Check paginated
@@ -203,10 +208,42 @@ five-second inactivity timeout is unchanged.
 
 TinyUSB's internal locks and endpoint completion are not bounded by this
 application service. Full FIFO enqueue and flush are not proof of host receipt.
+The project builds `src/tinyusb/cdc_device.c`, derived from the exact bundled
+TinyUSB commit `a0e5626bc50d484a23f33000c48082179f0cc2dd`, instead of the
+archive's CDC class object. No installed framework package is edited or upgraded.
+Its TX reader (including the internal TinyUSB completion path) and TX clear
+share `cdc_tx_guard.cpp`. Clearing first tries TinyUSB's existing writer mutex
+with zero wait, then the shared reader/clear critical section with zero wait;
+the reader also tries that section without waiting. The TX reader mutex is
+NULL in this exact class implementation, so the guarded read does not wait on
+another FIFO mutex. Failed clear is retried by the main-loop owner, never
+treated as success. The version/interface-count compile guard requires review
+if TinyUSB or the number of CDC interfaces changes. Verify the linker map after
+such a change: the archive's `cdc_device.c.obj` must not be selected.
+
+DTR-low and class reset synchronously pause TX and advance the session before
+Arduino's queued event callbacks. The main loop discards old application lines
+and clears the FIFO before admitting new responses; response producers retain
+their originating session ID. An idle service retries a deferred FIFO flush.
 Session-end handling drops application TX queues and requests FIFO clearing;
 already submitted endpoint packets cannot be recalled by that operation.
-Arduino's asynchronous RX and DTR events still do not provide a byte-accurate
-session boundary. The existing conservative RX isolation is retained.
+In particular, this is not a guarantee of recalling bytes already accepted by
+the host driver before close/reopen. The existing conservative RX isolation and
+host input discard/handshake remain necessary.
+
+An accepted pending message now survives a later Arduino RX overflow. Overflow
+still resets/quarantines the current parser and reports OVERFLOW; it does not
+consume the pending slot. Explicit commit/cancel/disable and BLE disconnect or
+authentication loss retain their existing clearing behavior.
+
+When CDC is unresponsive but the authenticated BLE connection still works, use
+the on-demand `cdcDiagnostics` command described in `docs/protocol.md`. Read all
+eight sections before restarting the dongle, ideally twice to compare loop and
+uptime progress. It bypasses the command CPU guard, never waits for the RX mutex
+or TX queue critical section, and does not enqueue CDC diagnostics. `rxBusy` or
+`queuesBusy` means those fields could not be sampled, not that they are empty.
+Snapshots across sections are not atomic. The Android app is unchanged; a
+bonded, authenticated BLE client subscribed to Events is required.
 
 ### Static CDC hardware test (no HID)
 

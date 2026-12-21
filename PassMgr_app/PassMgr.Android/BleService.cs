@@ -1551,6 +1551,15 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         return settings;
     }
 
+    public async Task<string> ReadCdcDiagnosticsSectionAsync(
+        string deviceId, int section, CancellationToken cancellationToken)
+    {
+        var session = GetDeviceManagementSession(deviceId, 4);
+        var id = NextRequestId();
+        return await SendRequestAsync(session.Gatt, session.Command, session.Callback,
+            id, CdcDiagnostics.Request(id, section), cancellationToken);
+    }
+
     public async Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(
         string deviceId,
         CancellationToken cancellationToken = default)

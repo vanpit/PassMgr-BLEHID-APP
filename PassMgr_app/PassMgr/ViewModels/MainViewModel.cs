@@ -61,6 +61,8 @@ public partial class MainViewModel : ViewModelBase
     private long _deviceSettingsRequestVersion;
     private bool _unconfirmedDeviceSettingsDraft;
     private CancellationTokenSource? _deviceSettingsLoadCancellation;
+    private CancellationTokenSource? _diagnosticsCancellation;
+    private long _diagnosticsRequestVersion;
     private CancellationTokenSource? _textCancellation;
     private double _drawerHeight = 400;
     private bool _drawerTextLoadedFromVault;
@@ -115,6 +117,9 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string SelectionModeText { get; private set; } = "Tryb: automatyczny";
     [ObservableProperty] public partial bool DeviceManagerOpen { get; set; }
     [ObservableProperty] public partial bool DeviceSettingsOpen { get; private set; }
+    [ObservableProperty] public partial bool DiagnosticsOpen { get; private set; }
+    [ObservableProperty] public partial bool DiagnosticsLoading { get; private set; }
+    [ObservableProperty] public partial string DiagnosticsReport { get; private set; } = "";
     [ObservableProperty] public partial bool DeviceSettingsLoading { get; private set; }
     [ObservableProperty] public partial bool DeviceSettingsSaving { get; private set; }
     [ObservableProperty] public partial bool BondDeleteConfirming { get; private set; }
@@ -2849,6 +2854,7 @@ public partial class MainViewModel : ViewModelBase
     public void CloseDeviceSettings()
     {
         if (DeviceSettingsSaving || BondDeleteRunning) return;
+        CloseDiagnostics();
         ++_deviceSettingsRequestVersion;
         _deviceSettingsLoadCancellation?.Cancel();
         _deviceSettingsLoadCancellation?.Dispose();
@@ -2861,6 +2867,52 @@ public partial class MainViewModel : ViewModelBase
         _settingsDeviceId = null;
         _deviceSettingsSnapshot = null;
         RefreshDeviceSettingsState();
+    }
+
+    public async Task OpenDiagnosticsAsync()
+    {
+        if (!DeviceSettingsOpen || _settingsDeviceId is null || _ble is null) return;
+        DiagnosticsOpen = true;
+        await RefreshDiagnosticsAsync();
+    }
+
+    public async Task RefreshDiagnosticsAsync()
+    {
+        if (!DiagnosticsOpen || DiagnosticsLoading || _settingsDeviceId is null || _ble is null) return;
+        var deviceId = _settingsDeviceId;
+        var version = ++_diagnosticsRequestVersion;
+        var cancellation = _diagnosticsCancellation = new CancellationTokenSource();
+        DiagnosticsLoading = true;
+        DiagnosticsReport = "Odczyt diagnostyki…";
+        var protocol = _ble.Devices.FirstOrDefault(device =>
+            string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))?.ProtocolDisplay
+            ?? "niedostępne";
+        try
+        {
+            var report = await CdcDiagnostics.ReadReportAsync(
+                (section, token) => _ble.ReadCdcDiagnosticsSectionAsync(deviceId, section, token),
+                protocol, DateTimeOffset.Now, cancellation.Token);
+            if (version == _diagnosticsRequestVersion) DiagnosticsReport = report;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally
+        {
+            if (version == _diagnosticsRequestVersion)
+            {
+                DiagnosticsLoading = false;
+                _diagnosticsCancellation = null;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    public void CloseDiagnostics()
+    {
+        ++_diagnosticsRequestVersion;
+        _diagnosticsCancellation?.Cancel();
+        _diagnosticsCancellation = null;
+        DiagnosticsLoading = false;
+        DiagnosticsOpen = false;
     }
 
     [RelayCommand]
