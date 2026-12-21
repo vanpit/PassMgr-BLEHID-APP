@@ -35,9 +35,10 @@ public class CdcDiagnosticsTests
                 _ => ""
             };
             return Task.FromResult($"{{\"v\":1,\"ok\":true,\"code\":\"cdcDiagnostics\",\"section\":{section},\"sections\":8{fields}}}");
-        }, "Protocol 1.0", new DateTimeOffset(2026, 12, 21, 12, 30, 0, TimeSpan.FromHours(1)), CancellationToken.None);
+        }, "Protocol 1.0", new DateTimeOffset(2026, 12, 21, 12, 30, 0, TimeSpan.FromHours(1)), CancellationToken.None, "0.1.0");
 
         Assert.Equal(Enumerable.Range(0, 8), calls);
+        Assert.Contains("Wersja firmware: 0.1.0", report);
         Assert.Contains("2026-12-21 12:30:00 +01:00", report);
         Assert.Contains("uptimeMs: 4294967295", report);
         Assert.Contains("rxBusy: true", report);

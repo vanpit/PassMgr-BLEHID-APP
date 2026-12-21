@@ -1011,6 +1011,8 @@
                            TextWrapping="Wrap" />
                 <TextBlock Text="{Binding SettingsDeviceId}" Foreground="{DynamicResource SecondaryTextBrush}"
                            FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SettingsFirmwareVersion}" Foreground="{DynamicResource SecondaryTextBrush}"
+                           FontSize="11" TextWrapping="Wrap" />
               </StackPanel>
               <Button Grid.Column="1" Classes="icon-button"
                       Click="CloseDeviceSettingsClicked" IsEnabled="{Binding CanCloseDeviceSettings}"
@@ -1076,6 +1078,18 @@
                                 AutomationProperties.Name="Blokada parowania nowych urządzeń" />
                 </Grid>
                 <TextBlock Text="Włączona blokada uniemożliwia nowe parowanie; istniejące połączenie i zapisane parowania pozostają dostępne."
+                           Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <TextBlock Text="Komunikaty diagnostyczne przez CDC"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <ToggleSwitch Grid.Column="1" Classes="device-setting" Width="56"
+                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                IsChecked="{Binding CdcDiagnosticsEnabled, Mode=TwoWay}"
+                                IsEnabled="{Binding CanEditCdcDiagnostics}" OnContent="" OffContent=""
+                                AutomationProperties.Name="Komunikaty diagnostyczne przez CDC" />
+                </Grid>
+                <TextBlock Text="To firmware nie udostępnia ustawienia komunikatów CDC."
+                           IsVisible="{Binding CdcDiagnosticsUnavailable}"
                            Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
 
                 <Expander IsExpanded="{Binding BondedDevicesExpanded, Mode=TwoWay}"

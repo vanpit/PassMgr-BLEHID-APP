@@ -33,6 +33,7 @@ def main():
             section("enum class ActionKind", "TFT_eSPI display;"),
             section("enum class LcdNotice", "LcdNotice lcdNotice"),
             '#include "test_stubs.h"',
+            '#include "firmware_version.h"',
             section("enum class UsbCdcTxKind", "std::atomic<bool> cpuCommandRequest"),
             section("bool queueUsbCdcLine", "void logUsbRxDiagnostic"),
             '#include "nvs_guard.cpp"',

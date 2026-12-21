@@ -226,6 +226,15 @@ The separate `pairing` group contains:
 | Field | Type | Default | Restart |
 |---|---|---|---|
 | `pairingLocked` | boolean | `false` | not required |
+| `cdcDiagnosticsEnabled` | boolean | `false` | not required |
+
+The pairing read response also includes the independent `firmwareVersion`
+field (`"0.1.0"`). Older firmware may omit both this field and
+`cdcDiagnosticsEnabled`. Missing persisted settings default to `false` after
+an upgrade. The CDC setting takes effect immediately after a successful NVS
+write. Disabling it drops unstarted diagnostic lines and completes any partially
+transmitted diagnostic line; counters, BLE `cdcDiagnostics`, PONG, ACK, NAK,
+and service replies remain available.
 
 ```json
 {"v":1,"id":15,"op":"deviceSettingsGet","group":"pairing"}
@@ -595,8 +604,8 @@ passed the same validation as an unfragmented `type`.
 
 ### USB CDC reverse text channel (extension 1.4)
 
-The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware 1.4
-advertises `protocolExtensionVersion:"1.4"`; at ATT MTU 500 or greater `info`
+The base protocol remains `v:1` and `protocolVersion:"1.0"`. Firmware supporting
+extension 1.4 advertises `protocolExtensionVersion:"1.4"`; at ATT MTU 500 or greater `info`
 also includes `supportsUsbRx:true`. `rxCapabilities` always returns the support
 flag, detailed limits, and operation list. The BLE RX operations and their
 request formats are unchanged. The USB CDC RX wire protocol, however, advances

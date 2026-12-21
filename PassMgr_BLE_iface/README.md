@@ -4,6 +4,9 @@ PlatformIO firmware for the LilyGo T-Dongle-S3. The Android password manager
 connects over encrypted BLE; the dongle presents as a USB HID keyboard to the
 computer.
 
+Firmware version: **0.1.0**. BLE protocol: **1.0**; protocol extension and
+USB CDC protocol: **1.4**. These versions are independent.
+
 ## Build and flash
 
 Install the PlatformIO IDE extension, open this folder, and use **Build** or
@@ -172,7 +175,12 @@ delivery, real address resolution, or actual NVS persistence.
 ### USB RX restart diagnostics
 
 Monitor the application CDC port continuously with DTR enabled and RTS
-disabled while reproducing a transfer. `RX` lines mark entry (`+`) and exit
+disabled while reproducing a transfer. First enable `cdcDiagnosticsEnabled` in
+Device Settings; CDC diagnostic logging defaults to off, including on upgrade.
+The change is persistent and takes effect immediately. Disabling it discards
+queued unstarted diagnostic lines, but completes an already started line.
+Protocol and service replies and on-demand BLE diagnostics are unaffected.
+`RX` lines mark entry (`+`) and exit
 (`-`) for `rxReceiving`, `rxReady`, `rxRead`, `rxCommit` and RX JSON
 notifications. They include the task name, minimum free task stack `s`,
 current free heap `h`, largest free 8-bit heap block `b` (all in bytes), and
@@ -242,7 +250,7 @@ eight sections before restarting the dongle, ideally twice to compare loop and
 uptime progress. It bypasses the command CPU guard, never waits for the RX mutex
 or TX queue critical section, and does not enqueue CDC diagnostics. `rxBusy` or
 `queuesBusy` means those fields could not be sampled, not that they are empty.
-Snapshots across sections are not atomic. The Android app is unchanged; a
+Snapshots across sections are not atomic. A
 bonded, authenticated BLE client subscribed to Events is required.
 
 ### Static CDC hardware test (no HID)

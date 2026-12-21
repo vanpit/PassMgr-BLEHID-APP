@@ -84,11 +84,28 @@ public class DeviceManagementProtocolTests
         Assert.False(settings.PairingLocked);
         Assert.True(settings.Writable);
         Assert.False(settings.RestartRequired);
+        Assert.Null(settings.CdcDiagnosticsEnabled);
+        Assert.Null(settings.FirmwareVersion);
 
         using var locked = JsonDocument.Parse(
             """{"ok":true,"code":"deviceSettings","group":"bootloader","writable":true,"restartRequired":false,"settings":{"remoteBootloaderEnabled":false}}""");
         settings = DeviceManagementProtocol.ReadSettingsGroup(settings, locked.RootElement, "bootloader");
         Assert.True(settings.BootloaderLocked);
+    }
+
+    [Fact]
+    public void ReadsNewDiagnosticSettingAndFirmwareVersionWithoutConfusingProtocolVersion()
+    {
+        using var response = JsonDocument.Parse(
+            """{"ok":true,"code":"deviceSettings","group":"pairing","firmwareVersion":"0.1.0","writable":true,"restartRequired":false,"settings":{"pairingLocked":false,"cdcDiagnosticsEnabled":true}}""");
+        var saved = DeviceManagementProtocol.ReadSettingsGroup(
+            DeviceSettingsSnapshot.Empty with { UsbVid = 0x303A, UsbPid = 0x1001 },
+            response.RootElement, "pairing");
+        Assert.True(saved.CdcDiagnosticsEnabled);
+        Assert.Equal("0.1.0", saved.FirmwareVersion);
+        var change = Assert.Single(DeviceManagementProtocol.GetChanges(saved, "303A", "1001", true, false, false));
+        Assert.Equal(false, change.Values["cdcDiagnosticsEnabled"]);
+        Assert.Empty(DeviceManagementProtocol.GetChanges(saved with { CdcDiagnosticsEnabled = null }, "303A", "1001", true, false, false));
     }
 
     [Fact]

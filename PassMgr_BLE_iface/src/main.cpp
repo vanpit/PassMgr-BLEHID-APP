@@ -9,6 +9,7 @@
 #include <esp_random.h>
 #include <esp_system.h>
 #include "device_settings.h"
+#include "firmware_version.h"
 #include "bond_management.h"
 #include "cdc_tx_guard.h"
 
@@ -234,6 +235,7 @@ portMUX_TYPE usbCdcTxMux = portMUX_INITIALIZER_UNLOCKED;
 UsbCdcTxQueue<6> usbCdcProtocolTx;
 UsbCdcTxQueue<2> usbCdcDiagnosticTx;
 UsbCdcTxLine usbCdcActiveTx;
+std::atomic<bool> usbCdcDiscardUnstartedDiagnostic{false};
 std::atomic<uint32_t> usbCdcSession{0};
 std::atomic<bool> usbCdcTxConnected{false};
 std::atomic<uint32_t> usbCdcTxQueueFull{0}, usbCdcTxUnavailable{0};
@@ -499,6 +501,7 @@ void sendResponse(uint32_t requestId, bool ok, const char* code) {
 
 bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind,
                      uint32_t session = usbCdcSession.load()) {
+  if (kind == UsbCdcTxKind::Diagnostic && !deviceSettings.cdcDiagnosticsEnabled()) return false;
   if (!usbCdcTxConnected.load() || session != usbCdcSession.load()) {
     ++usbCdcTxUnavailable;
     if (kind == UsbCdcTxKind::Diagnostic) ++usbCdcTxDroppedLogs;
@@ -516,10 +519,13 @@ bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind,
   line.queuedMs = millis();
   line.kind = kind;
   portENTER_CRITICAL(&usbCdcTxMux);
-  const bool queued = kind == UsbCdcTxKind::Diagnostic
+  const bool disabled = kind == UsbCdcTxKind::Diagnostic &&
+                        !deviceSettings.cdcDiagnosticsEnabled();
+  const bool queued = !disabled && (kind == UsbCdcTxKind::Diagnostic
                           ? usbCdcDiagnosticTx.push(line)
-                          : usbCdcProtocolTx.push(line);
+                          : usbCdcProtocolTx.push(line));
   portEXIT_CRITICAL(&usbCdcTxMux);
+  if (disabled) return false;
   if (!queued) {
     if (kind == UsbCdcTxKind::Diagnostic) ++usbCdcTxDroppedLogs;
     else ++usbCdcTxQueueFull;
@@ -528,6 +534,7 @@ bool queueUsbCdcLine(const char* data, size_t length, UsbCdcTxKind kind,
 }
 
 bool logUsbCdc(const char* format, ...) {
+  if (!deviceSettings.cdcDiagnosticsEnabled()) return false;
   char line[kUsbCdcTxLineCapacity];
   const int prefix = snprintf(line, sizeof(line), "CDC t=%lu ",
                               static_cast<unsigned long>(millis()));
@@ -580,7 +587,22 @@ void discardUsbCdcTx() {
   }
 }
 
+void discardPendingUsbCdcDiagnostics() {
+  usbCdcDiscardUnstartedDiagnostic.store(true);
+  UsbCdcTxLine discarded;
+  portENTER_CRITICAL(&usbCdcTxMux);
+  while (usbCdcDiagnosticTx.pop(discarded)) ++usbCdcTxDroppedLogs;
+  portEXIT_CRITICAL(&usbCdcTxMux);
+}
+
 void serviceUsbCdcTx() {
+  const bool discardUnstarted = usbCdcDiscardUnstartedDiagnostic.exchange(false);
+  if ((discardUnstarted || !deviceSettings.cdcDiagnosticsEnabled()) &&
+      usbCdcActiveTx.length != 0 && usbCdcActiveTx.offset == 0 &&
+      usbCdcActiveTx.kind == UsbCdcTxKind::Diagnostic) {
+    ++usbCdcTxDroppedLogs;
+    finishUsbCdcTxLine(false);
+  }
   const uint32_t session = usbCdcSession.load();
   const bool changedSession = session != usbCdcObservedSession.load();
   if (changedSession || usbCdcTxNeedsClear) {
@@ -609,7 +631,7 @@ void serviceUsbCdcTx() {
   if (usbCdcTxFaulted) return;
   if (usbCdcActiveTx.length == 0) {
     portENTER_CRITICAL(&usbCdcTxMux);
-    if (!usbCdcProtocolTx.pop(usbCdcActiveTx)) {
+    if (!usbCdcProtocolTx.pop(usbCdcActiveTx) && deviceSettings.cdcDiagnosticsEnabled()) {
       usbCdcDiagnosticTx.pop(usbCdcActiveTx);
     }
     portEXIT_CRITICAL(&usbCdcTxMux);
@@ -672,6 +694,7 @@ void serviceUsbCdcTx() {
 }
 
 void reportUsbCdcTxDiagnostics() {
+  if (!deviceSettings.cdcDiagnosticsEnabled()) return;
   static uint32_t lastReportedMs = 0;
   static uint32_t lastCounters[11]{};
   const uint32_t now = millis();
@@ -697,6 +720,7 @@ void reportUsbCdcTxDiagnostics() {
 }
 
 void logUsbRxDiagnostic(const char* stage, char phase) {
+  if (!deviceSettings.cdcDiagnosticsEnabled()) return;
   const unsigned long stack = uxTaskGetStackHighWaterMark(nullptr);
   const unsigned long heap = esp_get_free_heap_size();
   const unsigned long largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
@@ -2520,11 +2544,13 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
     response["schemaVersion"] = device_settings::kSchemaVersion;
     response["restartRequired"] = deviceSettings.restartRequired();
     response["writable"] = deviceSettings.writable();
+    if (strcmp(groupName, "pairing") == 0) response["firmwareVersion"] = kFirmwareVersion;
     device_settings::encode(response["settings"].to<JsonObject>(), deviceSettings.current(),
                             groupName);
     sendJson(response);
     return;
   }
+  const bool diagnosticsWereEnabled = deviceSettings.cdcDiagnosticsEnabled();
   if (strcmp(operation, "deviceSettingsSet") == 0) {
     JsonObjectConst values = request["settings"].as<JsonObjectConst>();
     device_settings::Settings candidate = deviceSettings.current();
@@ -2541,6 +2567,8 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
     sendResponse(requestId, false, "settings_storage_error");
     return;
   }
+  if (diagnosticsWereEnabled && !deviceSettings.cdcDiagnosticsEnabled())
+    discardPendingUsbCdcDiagnostics();
   enforcePairingLock();
   JsonDocument response;
   response["v"] = 1;
@@ -3401,12 +3429,15 @@ void initializeBootButton() {
 
 void resetSettingsFromBootButton() {
   bool success = false;
+  const bool diagnosticsWereEnabled = deviceSettings.cdcDiagnosticsEnabled();
   if (!connected.load() && !typing.load() && !bootloaderRequested.load() &&
       ensureActiveCpu()) {
     xSemaphoreTake(cpuMutex, portMAX_DELAY);
     if (!connected.load() && !typing.load() && !bootloaderRequested.load()) {
       success = deviceSettings.reset();
     }
+    if (success && diagnosticsWereEnabled && !deviceSettings.cdcDiagnosticsEnabled())
+      discardPendingUsbCdcDiagnostics();
     xSemaphoreGive(cpuMutex);
   }
   if (success && pairingModeActive.exchange(false)) {

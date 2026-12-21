@@ -21,11 +21,12 @@ struct Settings {
   char usbProduct[kMaxUsbStringBytes + 1];
   bool remoteBootloaderEnabled;
   bool pairingLocked;
+  bool cdcDiagnosticsEnabled;
 };
 
 constexpr Settings kDefaults = {
     0x303A, 0x1001, "Espressif Systems",
-    "LilyGo T-Dongle S3 (16 MB QD, No PSRAM)", true, false};
+    "LilyGo T-Dongle S3 (16 MB QD, No PSRAM)", true, false, false};
 
 enum class FieldType : uint8_t { UsbId, UsbString, Boolean };
 struct Field {
@@ -45,6 +46,8 @@ constexpr Field kFields[] = {
      offsetof(Settings, remoteBootloaderEnabled), false},
     {"pairingLocked", "pairing", FieldType::Boolean,
      offsetof(Settings, pairingLocked), false},
+    {"cdcDiagnosticsEnabled", "pairing", FieldType::Boolean,
+     offsetof(Settings, cdcDiagnosticsEnabled), false},
 };
 
 inline void* address(Settings& settings, const Field& field) {
@@ -139,6 +142,7 @@ class Store {
     applied_ = kDefaults;
     remoteBootloaderEnabled_.store(kDefaults.remoteBootloaderEnabled);
     pairingLocked_.store(kDefaults.pairingLocked);
+    cdcDiagnosticsEnabled_.store(kDefaults.cdcDiagnosticsEnabled);
     writable_ = true;
     repair_ = false;
     future_ = false;
@@ -184,6 +188,7 @@ class Store {
     applied_ = candidate;
     remoteBootloaderEnabled_.store(candidate.remoteBootloaderEnabled);
     pairingLocked_.store(candidate.pairingLocked);
+    cdcDiagnosticsEnabled_.store(candidate.cdcDiagnosticsEnabled);
   }
 
   bool save(const Settings& candidate) {
@@ -204,6 +209,7 @@ class Store {
     current_ = candidate;
     remoteBootloaderEnabled_.store(candidate.remoteBootloaderEnabled);
     pairingLocked_.store(candidate.pairingLocked);
+    cdcDiagnosticsEnabled_.store(candidate.cdcDiagnosticsEnabled);
     repair_ = false;
     return true;
   }
@@ -229,12 +235,14 @@ class Store {
   bool needsRepair() const { return repair_; }
   bool remoteBootloaderEnabled() const { return remoteBootloaderEnabled_.load(); }
   bool pairingLocked() const { return pairingLocked_.load(); }
+  bool cdcDiagnosticsEnabled() const { return cdcDiagnosticsEnabled_.load(); }
 
  private:
   Settings current_ = kDefaults;
   Settings applied_ = kDefaults;
   std::atomic<bool> remoteBootloaderEnabled_{kDefaults.remoteBootloaderEnabled};
   std::atomic<bool> pairingLocked_{kDefaults.pairingLocked};
+  std::atomic<bool> cdcDiagnosticsEnabled_{kDefaults.cdcDiagnosticsEnabled};
   bool writable_ = true;
   bool repair_ = false;
   bool future_ = false;

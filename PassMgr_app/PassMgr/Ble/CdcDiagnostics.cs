@@ -31,11 +31,11 @@ public static class CdcDiagnostics
 
     public static async Task<string> ReadReportAsync(
         Func<int, CancellationToken, Task<string>> readSection, string protocolVersion,
-        DateTimeOffset readAt, CancellationToken cancellationToken)
+        DateTimeOffset readAt, CancellationToken cancellationToken, string? firmwareVersion = null)
     {
         var report = new StringBuilder();
         report.AppendLine("Diagnostyka CDC");
-        report.AppendLine("Wersja firmware: niedostępna (firmware nie podaje wersji)");
+        report.AppendLine("Wersja firmware: " + (firmwareVersion ?? "niedostępna (firmware nie podaje wersji)"));
         report.AppendLine("Wersje protokołu: " + protocolVersion);
         report.AppendLine("Data i godzina odczytu: " + readAt.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture));
         report.AppendLine("Sekcje są próbkowane osobno.");

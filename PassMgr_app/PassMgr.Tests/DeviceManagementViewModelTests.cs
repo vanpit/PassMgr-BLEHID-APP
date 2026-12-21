@@ -158,6 +158,31 @@ public class DeviceManagementViewModelTests
     }
 
     [Fact]
+    public async Task DiagnosticSettingIsReadSavedAndUnavailableOnOlderFirmware()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle();
+        ble.Settings["A"] = ble.Settings["A"] with { CdcDiagnosticsEnabled = true, FirmwareVersion = "0.1.0" };
+        var vm = new MainViewModel(vault, ble, null);
+        await OpenSettings(vm, ble, "A");
+        Assert.True(vm.CanEditCdcDiagnostics);
+        Assert.True(vm.CdcDiagnosticsEnabled);
+        Assert.Equal("Wersja firmware: 0.1.0", vm.SettingsFirmwareVersion);
+        vm.CdcDiagnosticsEnabled = false;
+        await vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+        Assert.False(ble.Settings["A"].CdcDiagnosticsEnabled);
+        Assert.False(vm.HasDeviceSettingsChanges);
+        await vm.OpenDiagnosticsAsync();
+        Assert.Contains("Wersja firmware: 0.1.0", vm.DiagnosticsReport);
+        vm.CloseDeviceSettings();
+        ble.SetConnection("B", ready: true);
+        await OpenSettings(vm, ble, "B");
+        Assert.False(vm.CanEditCdcDiagnostics);
+        Assert.True(vm.CdcDiagnosticsUnavailable);
+        Assert.Equal("Wersja firmware: niedostępna", vm.SettingsFirmwareVersion);
+    }
+
+    [Fact]
     public async Task RemovingInactiveBondUsesBondIdAndRefreshesTheList()
     {
         using var vault = NewVault();
@@ -314,6 +339,8 @@ public class DeviceManagementViewModelTests
                 UsbPid = pid,
                 RemoteBootloaderEnabled = remoteBootloader,
                 PairingLocked = pairingLocked,
+                CdcDiagnosticsEnabled = change.Values.TryGetValue("cdcDiagnosticsEnabled", out var diagnostics)
+                    ? (bool)diagnostics : current.CdcDiagnosticsEnabled,
                 RestartRequired = current.RestartRequired || change.Group == "usb"
             };
             return new DeviceSettingsWriteResult(_settings[deviceId].RestartRequired);

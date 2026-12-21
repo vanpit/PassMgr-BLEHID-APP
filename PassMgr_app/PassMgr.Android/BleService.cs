@@ -1593,7 +1593,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         {
             "usb" => new[] { "usbVid", "usbPid" },
             "bootloader" => new[] { "remoteBootloaderEnabled" },
-            "pairing" => new[] { "pairingLocked" },
+            "pairing" => new[] { "pairingLocked", "cdcDiagnosticsEnabled" },
             _ => Array.Empty<string>()
         };
         if (change.Values.Count == 0 || change.Values.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal)))

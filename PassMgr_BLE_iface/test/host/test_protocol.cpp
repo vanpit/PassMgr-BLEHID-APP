@@ -112,6 +112,7 @@ void reset() {
   usbCdcProtocolTx = {};
   usbCdcDiagnosticTx = {};
   usbCdcActiveTx = {};
+  usbCdcDiscardUnstartedDiagnostic = false;
   usbCdcSession = 0;
   usbCdcObservedSession = 0;
   usbCdcTxConnected = true;
@@ -756,6 +757,12 @@ void testBondManagement() {
 
 void testBondMetadataFailuresAndCleanup() {
   reset();
+  auto enableLogs = []() {
+    auto settings = deviceSettings.current();
+    settings.cdcDiagnosticsEnabled = true;
+    assert(deviceSettings.save(settings));
+  };
+  enableLogs();
   CommandCallbacks callback;
   NimBLECharacteristic characteristic;
   NimBLEConnInfo info;
@@ -801,6 +808,7 @@ void testBondMetadataFailuresAndCleanup() {
   eventsSubscribed = true;
 
   reset();
+  enableLogs();
   mockBonds = {a, sameBytesOtherType};
   mockPersistedBonds = mockBonds;
   mockCurrentAddress = sameBytesOtherType;
@@ -816,6 +824,7 @@ void testBondMetadataFailuresAndCleanup() {
   assert(Serial.output.find("metadata unavailable") != std::string::npos);
 
   reset();
+  enableLogs();
   mockBonds = {a, sameBytesOtherType};
   mockPersistedBonds = mockBonds;
   mockCurrentAddress = sameBytesOtherType;
@@ -830,6 +839,7 @@ void testBondMetadataFailuresAndCleanup() {
   assert(Serial.output.find("metadata reconciliation failed") != std::string::npos);
 
   reset();
+  enableLogs();
   mockBonds = {a, sameBytesOtherType};
   mockPersistedBonds = mockBonds;
   mockCurrentAddress = sameBytesOtherType;
@@ -952,7 +962,7 @@ void testLocalSettingsReset() {
   assert(deviceSettings.remoteBootloaderEnabled() && !deviceSettings.pairingLocked());
   assert(!deviceSettings.restartRequired() && mockBonds.size() == 1);
   drainUsbCdcTx();
-  assert(Serial.output.find("settings reset;") != std::string::npos);
+  assert(Serial.output.find("settings reset;") == std::string::npos);
   assert(lcdNotice == LcdNotice::SettingsReset);
   displayStatus();
   assert(display.text.find("SETTINGS RESET") != std::string::npos);
@@ -992,7 +1002,7 @@ void testLocalSettingsReset() {
   mockNvsCommitFail = false;
   assert(deviceSettings.current().usbPid == 43 && lcdNotice == LcdNotice::SettingsResetFailed);
   drainUsbCdcTx();
-  assert(Serial.output.find("settings reset failed") != std::string::npos);
+  assert(Serial.output.find("settings reset failed") == std::string::npos);
   displayStatus();
   assert(display.text.find("SETTINGS RESET FAILED") != std::string::npos);
   release();
@@ -1886,6 +1896,9 @@ void testPairingLock() {
 
 void testUsbCdcUnavailableAndCallbacks() {
   reset();
+  auto settings = deviceSettings.current();
+  settings.cdcDiagnosticsEnabled = true;
+  assert(deviceSettings.save(settings));
   eventCharacteristicInstance.fail = true;
   handleUsbRxStatus(1);
   assert(mockCdcWriteCalls == 0 && mockCdcFlushCalls == 0);
@@ -1908,6 +1921,9 @@ void testUsbCdcUnavailableAndCallbacks() {
 
 void testUsbCdcQueueAndPriority() {
   reset();
+  auto settings = deviceSettings.current();
+  settings.cdcDiagnosticsEnabled = true;
+  assert(deviceSettings.save(settings));
   for (int i = 0; i < 6; ++i) assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
   assert(!sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
   logUsbCdc("first static diagnostic");
@@ -1922,6 +1938,9 @@ void testUsbCdcQueueAndPriority() {
   assert(Serial.output == expected);
 
   reset();
+  settings = deviceSettings.current();
+  settings.cdcDiagnosticsEnabled = true;
+  assert(deviceSettings.save(settings));
   mockCdcWriteLimit = 3;
   logUsbCdc("static diagnostic");
   serviceUsbCdcTx();
@@ -1929,6 +1948,58 @@ void testUsbCdcQueueAndPriority() {
   drainUsbCdcTx();
   assert(Serial.output == "CDC t=0 static diagnostic\nPASSMGR-PONG 1.4\n");
   assert(usbCdcTxShortWrites > 0);
+}
+
+void testCdcLoggingSetting() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  mockNvsValue = R"({"schema":1,"values":{"usbVid":4444,"pairingLocked":true}})";
+  mockNvsExists = true;
+  deviceSettings.load();
+  assert(!deviceSettings.cdcDiagnosticsEnabled() && deviceSettings.current().usbVid == 4444);
+  command(R"({"v":1,"id":4294967295,"op":"deviceSettingsGet","group":"pairing"})");
+  auto reply = readJson(lastJson);
+  assert(reply["firmwareVersion"] == "0.1.0");
+  assert(reply["settings"]["cdcDiagnosticsEnabled"] == false && lastJson.size() <= 480);
+  assert(!logUsbCdc("disabled"));
+  feedAndService("PASSMGR-PING\n");
+  assert(Serial.output == "PASSMGR-PONG 1.4\n");
+  assert(usbCdcDiagnosticTx.count == 0);
+
+  command(R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"pairing","settings":{"cdcDiagnosticsEnabled":true}})");
+  assert(events.back() == "deviceSettingsUpdated" && deviceSettings.cdcDiagnosticsEnabled());
+  deviceSettings.load();
+  assert(deviceSettings.cdcDiagnosticsEnabled() && deviceSettings.current().usbVid == 4444);
+  mockCdcWriteAvailable = 0;
+  assert(logUsbCdc("unstarted"));
+  serviceUsbCdcTx();
+  assert(usbCdcActiveTx.offset == 0 && usbCdcActiveTx.length != 0);
+  assert(logUsbCdc("queued"));
+  command(R"({"v":1,"id":3,"op":"deviceSettingsSet","group":"pairing","settings":{"cdcDiagnosticsEnabled":false}})");
+  assert(!deviceSettings.cdcDiagnosticsEnabled() && usbCdcDiagnosticTx.count == 0);
+  deviceSettings.load();
+  assert(!deviceSettings.cdcDiagnosticsEnabled());
+  mockCdcWriteAvailable = 64;
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  drainUsbCdcTx();
+  assert(Serial.output == "PASSMGR-PONG 1.4\nPASSMGR-PONG 1.4\n");
+
+  command(R"({"v":1,"id":4,"op":"deviceSettingsSet","group":"pairing","settings":{"cdcDiagnosticsEnabled":true}})");
+  mockCdcWriteLimit = 3;
+  assert(logUsbCdc("partial"));
+  serviceUsbCdcTx();
+  assert(usbCdcActiveTx.offset == 3);
+  assert(logUsbCdc("discard"));
+  command(R"({"v":1,"id":5,"op":"deviceSettingsSet","group":"pairing","settings":{"cdcDiagnosticsEnabled":false}})");
+  assert(sendUsbRxCdcLine("PASSMGR-PONG 1.4\n"));
+  drainUsbCdcTx();
+  assert(Serial.output == "PASSMGR-PONG 1.4\nPASSMGR-PONG 1.4\nCDC t=0 partial\nPASSMGR-PONG 1.4\n");
 }
 
 void testUsbCdcBoundedWritesAndTimeout() {
@@ -2171,5 +2242,6 @@ int main() {
   testUsbCdcAcceptedFrameAndDisconnect();
   testUsbCdcBootReplyFailure();
   testUsbCdcDiagnostics();
-  std::puts("PASS: 32 firmware regression groups, including CDC session barriers, RX retention and BLE diagnostics");
+  testCdcLoggingSetting();
+  std::puts("PASS: firmware regression groups, including CDC session barriers, RX retention and BLE diagnostics");
 }

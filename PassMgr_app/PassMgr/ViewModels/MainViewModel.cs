@@ -135,6 +135,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string UsbPidText { get; set; } = "";
     [ObservableProperty] public partial bool BootloaderLocked { get; set; }
     [ObservableProperty] public partial bool PairingLocked { get; set; }
+    [ObservableProperty] public partial bool CdcDiagnosticsEnabled { get; set; }
     [ObservableProperty] public partial bool DeviceScanRunning { get; private set; }
     [ObservableProperty] public partial bool DeviceSearchCompleted { get; private set; }
     [ObservableProperty] public partial string ScreenCaptureSettingsError { get; private set; } = "";
@@ -442,12 +443,16 @@ public partial class MainViewModel : ViewModelBase
     public bool HasBleDeviceManager => _ble is not null;
     public bool CanEditDeviceSettings => _deviceSettingsSnapshot?.Writable == true &&
         !DeviceSettingsLoading && !DeviceSettingsSaving && !BondDeleteRunning;
+    public bool CanEditCdcDiagnostics => CanEditDeviceSettings && _deviceSettingsSnapshot?.CdcDiagnosticsEnabled is not null;
+    public bool CdcDiagnosticsUnavailable => _deviceSettingsSnapshot is not null && _deviceSettingsSnapshot.CdcDiagnosticsEnabled is null;
+    public string SettingsFirmwareVersion => "Wersja firmware: " + (_deviceSettingsSnapshot?.FirmwareVersion ?? "niedostępna");
     public bool HasDeviceSettingsChanges => _deviceSettingsSnapshot is not null &&
         DeviceManagementProtocol.TryParseUsbId(UsbVidText, out var vid) &&
         DeviceManagementProtocol.TryParseUsbId(UsbPidText, out var pid) &&
         (vid != _deviceSettingsSnapshot.UsbVid || pid != _deviceSettingsSnapshot.UsbPid ||
          BootloaderLocked != _deviceSettingsSnapshot.BootloaderLocked ||
-         PairingLocked != _deviceSettingsSnapshot.PairingLocked);
+         PairingLocked != _deviceSettingsSnapshot.PairingLocked ||
+         (_deviceSettingsSnapshot.CdcDiagnosticsEnabled is bool enabled && CdcDiagnosticsEnabled != enabled));
     public bool CanSaveDeviceSettings => CanEditDeviceSettings && HasDeviceSettingsChanges &&
         string.IsNullOrEmpty(DeviceSettingsValidationMessage);
     public bool CanRetryDeviceSettingsRead => DeviceSettingsOpen && !DeviceSettingsLoading &&
@@ -800,6 +805,7 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnBootloaderLockedChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnPairingLockedChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnCdcDiagnosticsEnabledChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnDeviceSettingsLoadingChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnDeviceSettingsSavingChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnBondDeleteRunningChanged(bool value) => RefreshDeviceSettingsState();
@@ -2891,7 +2897,7 @@ public partial class MainViewModel : ViewModelBase
         {
             var report = await CdcDiagnostics.ReadReportAsync(
                 (section, token) => _ble.ReadCdcDiagnosticsSectionAsync(deviceId, section, token),
-                protocol, DateTimeOffset.Now, cancellation.Token);
+                protocol, DateTimeOffset.Now, cancellation.Token, _deviceSettingsSnapshot?.FirmwareVersion);
             if (version == _diagnosticsRequestVersion) DiagnosticsReport = report;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -2981,7 +2987,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             changes = DeviceManagementProtocol.GetChanges(_deviceSettingsSnapshot,
-                UsbVidText, UsbPidText, BootloaderLocked, PairingLocked);
+                UsbVidText, UsbPidText, BootloaderLocked, PairingLocked, CdcDiagnosticsEnabled);
         }
         catch (ArgumentException ex)
         {
@@ -2995,6 +3001,7 @@ public partial class MainViewModel : ViewModelBase
         var previousPid = UsbPidText;
         var previousBootloaderLocked = BootloaderLocked;
         var previousPairingLocked = PairingLocked;
+        var previousCdcDiagnosticsEnabled = CdcDiagnosticsEnabled;
         var completed = 0;
         var restartRequired = _deviceSettingsSnapshot.RestartRequired;
         DeviceSettingsSaving = true;
@@ -3029,6 +3036,7 @@ public partial class MainViewModel : ViewModelBase
                 UsbPidText = previousPid;
                 BootloaderLocked = previousBootloaderLocked;
                 PairingLocked = previousPairingLocked;
+                CdcDiagnosticsEnabled = previousCdcDiagnosticsEnabled;
                 SetDeviceSettingsMessage($"{saveStatus} Zapis nie został w pełni zakończony: {ex.Message} " +
                     "Odczytano stan dongla; możesz ponowić zapis.",
                     OperationMessageKind.Error);
@@ -3055,6 +3063,7 @@ public partial class MainViewModel : ViewModelBase
             UsbPidText = DeviceManagementProtocol.FormatUsbId(snapshot.UsbPid);
             BootloaderLocked = snapshot.BootloaderLocked;
             PairingLocked = snapshot.PairingLocked;
+            CdcDiagnosticsEnabled = snapshot.CdcDiagnosticsEnabled ?? false;
         }
         RefreshDeviceSettingsState();
     }
@@ -3062,6 +3071,9 @@ public partial class MainViewModel : ViewModelBase
     private void RefreshDeviceSettingsState()
     {
         OnPropertyChanged(nameof(CanEditDeviceSettings));
+        OnPropertyChanged(nameof(CanEditCdcDiagnostics));
+        OnPropertyChanged(nameof(CdcDiagnosticsUnavailable));
+        OnPropertyChanged(nameof(SettingsFirmwareVersion));
         OnPropertyChanged(nameof(HasDeviceSettingsChanges));
         OnPropertyChanged(nameof(CanSaveDeviceSettings));
         OnPropertyChanged(nameof(CanRetryDeviceSettingsRead));
@@ -3167,7 +3179,8 @@ public partial class MainViewModel : ViewModelBase
         (UsbVidText != DeviceManagementProtocol.FormatUsbId(_deviceSettingsSnapshot.UsbVid) ||
          UsbPidText != DeviceManagementProtocol.FormatUsbId(_deviceSettingsSnapshot.UsbPid) ||
          BootloaderLocked != _deviceSettingsSnapshot.BootloaderLocked ||
-         PairingLocked != _deviceSettingsSnapshot.PairingLocked);
+         PairingLocked != _deviceSettingsSnapshot.PairingLocked ||
+         (_deviceSettingsSnapshot.CdcDiagnosticsEnabled is bool enabled && CdcDiagnosticsEnabled != enabled));
 
     private void CloseAfterCurrentBondRemoval()
     {

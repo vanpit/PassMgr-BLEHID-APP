@@ -15,6 +15,8 @@ public sealed record DeviceSettingsSnapshot(
 {
     public static DeviceSettingsSnapshot Empty { get; } = new(0, 0, false, false, true, false);
     public bool BootloaderLocked => !RemoteBootloaderEnabled;
+    public bool? CdcDiagnosticsEnabled { get; init; }
+    public string? FirmwareVersion { get; init; }
 }
 
 public sealed record BondedBleDevice(string BondId, string Address, string? Name, bool Current)
@@ -93,6 +95,13 @@ public static class DeviceManagementProtocol
             "pairing" => current with
             {
                 PairingLocked = ReadBoolean(settings, "pairingLocked"),
+                CdcDiagnosticsEnabled = settings.TryGetProperty("cdcDiagnosticsEnabled", out _)
+                    ? ReadBoolean(settings, "cdcDiagnosticsEnabled") : null,
+                FirmwareVersion = response.TryGetProperty("firmwareVersion", out var firmware)
+                    ? firmware.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(firmware.GetString())
+                        ? firmware.GetString()
+                        : throw new InvalidOperationException("Dongiel zwrócił nieprawidłową wersję firmware.")
+                    : null,
                 Writable = writable,
                 RestartRequired = restartRequired
             },
@@ -105,7 +114,8 @@ public static class DeviceManagementProtocol
         string usbVidText,
         string usbPidText,
         bool bootloaderLocked,
-        bool pairingLocked)
+        bool pairingLocked,
+        bool cdcDiagnosticsEnabled = false)
     {
         if (!TryParseUsbId(usbVidText, out var usbVid))
             throw new ArgumentException("VID musi być czterocyfrową wartością HEX z zakresu 0001–FFFE.", nameof(usbVidText));
@@ -128,13 +138,13 @@ public static class DeviceManagementProtocol
                 }));
         }
 
-        if (pairingLocked != saved.PairingLocked)
+        var pairingValues = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (pairingLocked != saved.PairingLocked) pairingValues["pairingLocked"] = pairingLocked;
+        if (saved.CdcDiagnosticsEnabled is bool savedDiagnostics && cdcDiagnosticsEnabled != savedDiagnostics)
+            pairingValues["cdcDiagnosticsEnabled"] = cdcDiagnosticsEnabled;
+        if (pairingValues.Count > 0)
         {
-            changes.Add(new DeviceSettingsWrite("pairing",
-                new Dictionary<string, object>(StringComparer.Ordinal)
-                {
-                    ["pairingLocked"] = pairingLocked
-                }));
+            changes.Add(new DeviceSettingsWrite("pairing", pairingValues));
         }
 
         return changes;
