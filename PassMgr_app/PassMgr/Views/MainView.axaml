@@ -1824,6 +1824,12 @@
                      Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
                      Foreground="{DynamicResource PrimaryTextBrush}" />
           <Grid Grid.Row="3" RowDefinitions="28,Auto">
+            <Grid Margin="0,0,0,8" RowDefinitions="16,4" IsVisible="{Binding !AiShellWaitingForLlm}">
+              <TextBlock Text="{Binding AiShellContextText}" FontSize="11" Height="16"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <ProgressBar Grid.Row="1" Minimum="0" Maximum="100" Value="{Binding AiShellContextPercent}"
+                           Foreground="{Binding AiShellContextBrush}" Height="4" MinHeight="0" />
+            </Grid>
             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" Margin="0,0,0,8"
                         IsVisible="{Binding AiShellWaitingForLlm}">
               <Path Classes.unlock-spinner="True" Classes.animating="{Binding AiShellWaitingForLlm}"

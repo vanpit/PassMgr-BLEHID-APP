@@ -3,7 +3,9 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Threading;
 using System.Globalization;
@@ -85,6 +87,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly LmStudioClient _lmStudioClient = new();
     private AiShellSession? _aiShellSession;
     private CancellationTokenSource? _aiShellCts;
+    private CancellationTokenSource? _aiContextMetadataCts;
+    private int? _aiContextLength;
     private TaskCompletionSource<string>? _aiEotCompletion;
     private EotParser? _aiEotParser;
     private readonly SemaphoreSlim _aiShellGate = new(1, 1);
@@ -283,6 +287,9 @@ public partial class MainViewModel : ViewModelBase
     public partial bool AiShellAgentRunning { get; private set; }
     [ObservableProperty] public partial bool AiShellStopVisible { get; private set; }
     [ObservableProperty] public partial bool AiShellWaitingForLlm { get; private set; }
+    [ObservableProperty] public partial string AiShellContextText { get; private set; } = "Kontekst: zajętość i pojemność nieznane";
+    [ObservableProperty] public partial double AiShellContextPercent { get; private set; }
+    [ObservableProperty] public partial IBrush AiShellContextBrush { get; private set; } = Brushes.DodgerBlue;
     [ObservableProperty] public partial string AiShellPrompt { get; set; } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
@@ -737,8 +744,64 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnAiShellSelectedModelChanged(string? value)
     {
+        _aiContextMetadataCts?.Cancel();
+        _aiContextLength = null;
+        _aiShellSession?.ResetUsage();
+        UpdateAiShellContext();
         if (AiShellConnected && !string.IsNullOrWhiteSpace(value))
+        {
             AiShellConfigurationExpanded = false;
+            RefreshAiShellContextLength();
+        }
+    }
+
+    private void UpdateAiShellContext()
+    {
+        var usage = _aiShellSession?.LastUsage;
+        var culture = CultureInfo.GetCultureInfo("pl-PL");
+        var used = usage is null ? "nieznana" : "~" + usage.TotalTokens.ToString("N0", culture);
+        var capacity = _aiContextLength?.ToString("N0", culture) ?? "nieznana";
+        var stale = _aiShellSession?.UsageIsStale == true ? " (poprz.)" : "";
+        AiShellContextPercent = usage is not null && _aiContextLength is > 0
+            ? 100.0 * usage.TotalTokens / _aiContextLength.Value : 0;
+        AiShellContextBrush = AiShellContextPercent < 70 ? Brushes.DodgerBlue :
+            AiShellContextPercent < 90 ? Brushes.DarkOrange : Brushes.Red;
+        var percent = usage is not null && _aiContextLength is > 0
+            ? $" ({AiShellContextPercent.ToString("N1", culture)}%)" : "";
+        AiShellContextText = $"Kontekst{stale}: {used} / {capacity} tokenów{percent}";
+    }
+
+    private void RefreshAiShellContextLength()
+    {
+        _aiContextMetadataCts?.Cancel();
+        if (!AiShellOpen || !AiShellConnected || string.IsNullOrWhiteSpace(AiShellSelectedModel)) return;
+        var cancellation = _aiContextMetadataCts = new CancellationTokenSource();
+        _ = RefreshAiShellContextLengthAsync(AiShellServerAddress, AiShellApiKey, AiShellSelectedModel, cancellation);
+    }
+
+    private async Task RefreshAiShellContextLengthAsync(string address, string apiKey, string model,
+        CancellationTokenSource cancellation)
+    {
+        try
+        {
+            var length = await _lmStudioClient.GetContextLengthAsync(address, apiKey, model, cancellation.Token);
+            if (ReferenceEquals(_aiContextMetadataCts, cancellation))
+            {
+                _aiContextLength = length;
+                UpdateAiShellContext();
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TimeoutException or ArgumentException)
+        {
+            if (ReferenceEquals(_aiContextMetadataCts, cancellation))
+                ReportAiShellDiagnostic("context-metadata", "Nie udało się pobrać pojemności kontekstu.");
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiContextMetadataCts, cancellation)) _aiContextMetadataCts = null;
+            cancellation.Dispose();
+        }
     }
     partial void OnDrawerTextChanged(string value)
     {
@@ -908,6 +971,8 @@ public partial class MainViewModel : ViewModelBase
             $"owner={GetAiShellReceiveOwner()}.");
         AiShellModels.Clear();
         AiShellSelectedModel = null;
+        _aiContextLength = null;
+        UpdateAiShellContext();
         AiShellApiKey = "";
         try
         {
@@ -920,6 +985,11 @@ public partial class MainViewModel : ViewModelBase
         }
         _aiShellSession?.Dispose();
         var session = _aiShellSession = new AiShellSession(_lmStudioClient);
+        session.ContextChanged += () =>
+        {
+            if (ReferenceEquals(_aiShellSession, session)) UpdateAiShellContext();
+        };
+        UpdateAiShellContext();
         SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
         session.StateChanged += (state, description) => Dispatcher.UIThread.Post(() =>
         {
@@ -934,6 +1004,10 @@ public partial class MainViewModel : ViewModelBase
         if (!AiShellOpen || _ble is null || _aiShellSession is null || !CanEditAiShellConfiguration)
             return;
         AiShellBusy = true;
+        AiShellConnected = false;
+        _aiContextMetadataCts?.Cancel();
+        _aiContextLength = null;
+        _aiShellSession.ResetUsage();
         AiShellStopVisible = false;
         AiShellLlmError = false;
         AiShellDongleError = false;
@@ -958,6 +1032,7 @@ public partial class MainViewModel : ViewModelBase
             await _ble.EnableUsbRxAsync(CancellationToken.None);
             AiShellDongleConnected = true;
             AiShellConnected = true;
+            RefreshAiShellContextLength();
             ReportAiShellDiagnostic("rx-owner",
                 $"USB RX enabled after LM Studio connected; owner={GetAiShellReceiveOwner()}.");
             if (!string.IsNullOrWhiteSpace(AiShellSelectedModel))
@@ -988,6 +1063,7 @@ public partial class MainViewModel : ViewModelBase
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
         AiShellWaitingForLlm = false;
+        _aiContextMetadataCts?.Cancel();
         _aiShellCts?.Cancel();
         _aiEotCompletion?.TrySetCanceled();
         _aiShellSession?.Stop();
@@ -1268,7 +1344,11 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             if (ReferenceEquals(_aiShellSession, session))
+            {
                 AiShellWaitingForLlm = false;
+                if (_aiContextLength is null && !cancellationToken.IsCancellationRequested)
+                    RefreshAiShellContextLength();
+            }
         }
     }
 

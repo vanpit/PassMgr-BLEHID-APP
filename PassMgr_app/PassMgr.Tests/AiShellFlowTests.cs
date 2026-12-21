@@ -20,6 +20,117 @@ public sealed class AiShellFlowTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Fact]
+    public async Task ContextMetadataUsesLoadedInstanceAndBearerAuthentication()
+    {
+        await using var server = new FakeLmStudio
+        {
+            MetadataResponse = """
+                {"models":[{"key":"test-model","max_context_length":999999,"loaded_instances":[
+                  {"id":"instance-a","config":{"context_length":4096}},
+                  {"id":"instance-b","config":{"context_length":8192}}]}]}
+                """
+        };
+        using var client = new LmStudioClient();
+        Assert.Equal(8192, await client.GetContextLengthAsync(server.Address + "/proxy/v1", "secret", "instance-b", CancellationToken.None));
+        Assert.Null(await client.GetContextLengthAsync(server.Address, "secret", "test-model", CancellationToken.None));
+        Assert.Contains(server.MetadataRequests, header => header.StartsWith("GET /proxy/api/v1/models ", StringComparison.Ordinal) &&
+            header.Contains("Authorization: Bearer secret", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task MissingOrInvalidUsageDoesNotBreakChat(bool missing, bool invalid)
+    {
+        await using var server = new FakeLmStudio { OmitUsage = missing, InvalidUsage = invalid };
+        using var client = new LmStudioClient();
+        var result = await client.ChatAsync(server.Address, null, "test-model",
+            new[] { new ChatMessage("user", "test") }, TimeSpan.FromSeconds(10), CancellationToken.None);
+        Assert.Null(result.Usage);
+        Assert.Equal(AiShellAction.Execute, AiShellContract.Parse(result.Content).Action);
+    }
+
+    [Theory]
+    [InlineData(6999, "DodgerBlue")]
+    [InlineData(7000, "DarkOrange")]
+    [InlineData(8999, "DarkOrange")]
+    [InlineData(9000, "Red")]
+    public Task ContextColorUsesExactThresholds(int used, string color) => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        using var client = new LmStudioClient();
+        using var session = new AiShellSession(client);
+        var vm = new MainViewModel(vault, null, null);
+        typeof(AiShellSession).GetProperty(nameof(AiShellSession.LastUsage))!.SetValue(session, new TokenUsage(used, 0, used));
+        typeof(MainViewModel).GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, session);
+        typeof(MainViewModel).GetField("_aiContextLength", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, 10000);
+        typeof(MainViewModel).GetMethod("UpdateAiShellContext", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, null);
+        var expected = Avalonia.Media.Color.Parse(color);
+        Assert.Equal(expected, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(vm.AiShellContextBrush).Color);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task InvalidMetadataDoesNotBlockConversation() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { MetadataResponse = "invalid json" };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        Assert.True(vm.AiShellConnected);
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, server.ChatRequests.Count);
+        Assert.Contains("nieznana", vm.AiShellContextText);
+        Assert.Contains("900", vm.AiShellContextText);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task ContextTracksLatestResponseAndResetsForModelAndSession() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { ContextAfterFirstChat = true, BlockSecondResponse = true };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        Assert.Contains("nieznana", vm.AiShellContextText);
+        await InitializeAsync(vm, ble);
+        ble.BlockCommit = true;
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await ble.CommitStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (vm.AiShellContextPercent != 70) await Task.Delay(20, deadline.Token);
+        Assert.Contains("700 / 1 000", vm.AiShellContextText);
+        Assert.Equal(Avalonia.Media.Brushes.DarkOrange, vm.AiShellContextBrush);
+
+        ble.CommitGate.TrySetResult();
+        await server.SecondChatReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("(poprz.)", vm.AiShellContextText);
+        server.SecondResponseGate.TrySetResult();
+        await send.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(90, vm.AiShellContextPercent);
+        Assert.Contains("900 / 1 000", vm.AiShellContextText);
+        Assert.Equal(Avalonia.Media.Brushes.Red, vm.AiShellContextBrush);
+
+        vm.AiShellSelectedModel = "other-model";
+        Assert.Contains("nieznana", vm.AiShellContextText);
+        Assert.Equal(0, vm.AiShellContextPercent);
+        await vm.CloseAiShellAsync();
+        await vm.OpenAiShellAsync();
+        Assert.Contains("nieznana", vm.AiShellContextText);
+        Assert.Equal(0, vm.AiShellContextPercent);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
     public Task ApiKeyIsSavedLoadedAndExplicitlyCleared() => _session.Dispatch(async () =>
     {
         await using var server = new FakeLmStudio();
@@ -699,6 +810,11 @@ public sealed class AiShellFlowTests : IDisposable
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _server;
         public List<string> ChatRequests { get; } = new();
+        public List<string> MetadataRequests { get; } = new();
+        public string? MetadataResponse { get; set; }
+        public bool ContextAfterFirstChat { get; set; }
+        public bool OmitUsage { get; set; }
+        public bool InvalidUsage { get; set; }
         public bool BlockSecondResponse { get; set; }
         public bool DropSecondResponse { get; set; }
         public bool InvalidSecondResponse { get; set; }
@@ -723,9 +839,10 @@ public sealed class AiShellFlowTests : IDisposable
                 TcpClient client;
                 try { client = await _listener.AcceptTcpClientAsync(_stop.Token); }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
-                using (client)
-                using (var stream = client.GetStream())
+                try
                 {
+                    using var connection = client;
+                    using var stream = client.GetStream();
                     var header = new List<byte>();
                     var one = new byte[1];
                     while (true)
@@ -741,7 +858,15 @@ public sealed class AiShellFlowTests : IDisposable
                     var body = new byte[length.Success ? int.Parse(length.Groups[1].Value) : 0];
                     await stream.ReadExactlyAsync(body, _stop.Token);
                     string response;
-                    if (headerText.StartsWith("GET ", StringComparison.Ordinal))
+                    if (headerText.StartsWith("GET ", StringComparison.Ordinal) &&
+                        headerText.Contains("/api/v1/models ", StringComparison.Ordinal))
+                    {
+                        MetadataRequests.Add(headerText);
+                        response = MetadataResponse ?? (ContextAfterFirstChat && ChatRequests.Count > 0
+                            ? """{"models":[{"key":"test-model","loaded_instances":[{"id":"test-model","config":{"context_length":1000}}]}]}"""
+                            : """{"models":[{"key":"test-model","max_context_length":999999,"loaded_instances":[]}]}""");
+                    }
+                    else if (headerText.StartsWith("GET ", StringComparison.Ordinal))
                         response = """{"data":[{"id":"test-model"}]}""";
                     else
                     {
@@ -759,13 +884,18 @@ public sealed class AiShellFlowTests : IDisposable
                             : """{"message":"Gotowe","action":"finish","command":null}""";
                         if (InvalidSecondResponse && ChatRequests.Count == 2)
                             result = "invalid";
-                        response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result } } } });
+                        var total = ChatRequests.Count == 1 ? 700 : 900;
+                        response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = result } } },
+                            usage = OmitUsage ? null : InvalidUsage
+                                ? (object)new { prompt_tokens = "invalid", completion_tokens = 100, total_tokens = total }
+                                : new { prompt_tokens = total - 100, completion_tokens = 100, total_tokens = total } });
                     }
                     var content = Encoding.UTF8.GetBytes(response);
                     var prefix = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {content.Length}\r\nConnection: close\r\n\r\n");
                     await stream.WriteAsync(prefix, _stop.Token);
                     await stream.WriteAsync(content, _stop.Token);
                 }
+                catch (IOException) { }
             }
         }
 
@@ -773,7 +903,8 @@ public sealed class AiShellFlowTests : IDisposable
         {
             _stop.Cancel();
             _listener.Stop();
-            await _server;
+            try { await _server; }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             _stop.Dispose();
         }
     }

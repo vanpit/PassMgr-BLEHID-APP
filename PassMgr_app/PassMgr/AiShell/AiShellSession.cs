@@ -27,7 +27,10 @@ public sealed class AiShellSession : IDisposable
     public string? FunctionName { get; private set; }
     public string? EnvironmentDeviceId { get; private set; }
     public event Action<State, string>? StateChanged;
+    public event Action? ContextChanged;
     public IReadOnlyList<ChatMessage> History => _history;
+    public TokenUsage? LastUsage { get; private set; }
+    public bool UsageIsStale { get; private set; }
 
     private readonly LmStudioClient _client;
     private readonly List<ChatMessage> _history = new();
@@ -72,11 +75,24 @@ public sealed class AiShellSession : IDisposable
         SetState(State.WaitingForLlm, "Oczekiwanie na odpowiedź modelu…");
         _llmCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _history.Add(new ChatMessage("user", prompt));
+        MarkContextStale();
         var messages = new List<ChatMessage> { new("system", CreateSystemPrompt(shell)) };
         messages.AddRange(_history);
-        var json = await _client.ChatAsync(address, apiKey, model, messages, TimeSpan.FromSeconds(120), _llmCts.Token);
-        var response = AiShellContract.Parse(json);
-        _history.Add(new ChatMessage("assistant", json));
+        var result = await _client.ChatAsync(address, apiKey, model, messages, TimeSpan.FromSeconds(120), _llmCts.Token);
+        LastUsage = result.Usage;
+        UsageIsStale = false;
+        ContextChanged?.Invoke();
+        AiShellResponse response;
+        try
+        {
+            response = AiShellContract.Parse(result.Content);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            MarkContextStale();
+            throw;
+        }
+        _history.Add(new ChatMessage("assistant", result.Content));
         return response;
     }
 
@@ -90,9 +106,28 @@ public sealed class AiShellSession : IDisposable
     {
         _history.Add(new ChatMessage("user",
             "Wynik wykonania polecenia przez terminal:\n" + output));
+        MarkContextStale();
     }
 
-    public void ClearHistory() => _history.Clear();
+    public void ResetUsage()
+    {
+        LastUsage = null;
+        UsageIsStale = false;
+        ContextChanged?.Invoke();
+    }
+
+    public void ClearHistory()
+    {
+        _history.Clear();
+        ResetUsage();
+    }
+
+    private void MarkContextStale()
+    {
+        if (LastUsage is null) return;
+        UsageIsStale = true;
+        ContextChanged?.Invoke();
+    }
 
     private static string CreateSystemPrompt(AiShellKind shell)
     {

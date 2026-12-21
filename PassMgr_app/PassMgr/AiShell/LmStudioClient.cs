@@ -73,6 +73,56 @@ public sealed class LmStudioClient : IDisposable
         }
     }
 
+    public async Task<int?> GetContextLengthAsync(string address, string? apiKey, string model,
+        CancellationToken cancellationToken)
+    {
+        var baseUri = NormalizeBaseUri(address);
+        var path = baseUri.AbsolutePath.TrimEnd('/');
+        var uri = new UriBuilder(baseUri) { Path = path[..^3] + "/api/v1/models" }.Uri;
+        using var request = CreateRequest(HttpMethod.Get, uri, apiKey);
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(ModelsTimeout);
+        try
+        {
+            using var response = await _http.SendAsync(request, timeoutSource.Token);
+            response.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeoutSource.Token));
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+                return null;
+            var matches = new List<(string? Id, int? Length)>();
+            foreach (var item in models.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty("loaded_instances", out var instances) || instances.ValueKind != JsonValueKind.Array)
+                    continue;
+                var key = item.TryGetProperty("key", out var keyElement) && keyElement.ValueKind == JsonValueKind.String
+                    ? keyElement.GetString() : null;
+                foreach (var instance in instances.EnumerateArray())
+                {
+                    if (instance.ValueKind != JsonValueKind.Object) continue;
+                    var id = instance.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.String
+                        ? idElement.GetString() : null;
+                    if (!string.Equals(key, model, StringComparison.Ordinal) &&
+                        !string.Equals(id, model, StringComparison.Ordinal)) continue;
+                    int? length = instance.TryGetProperty("config", out var config) && config.ValueKind == JsonValueKind.Object &&
+                        config.TryGetProperty("context_length", out var context) && context.ValueKind == JsonValueKind.Number &&
+                        context.TryGetInt32(out var value) && value > 0
+                        ? value : null;
+                    matches.Add((id, length));
+                }
+            }
+            var exact = matches.Where(item => string.Equals(item.Id, model, StringComparison.Ordinal)).ToArray();
+            var candidates = exact.Length > 0 ? exact : matches.ToArray();
+            return candidates.Length > 0 && candidates.All(item => item.Length == candidates[0].Length)
+                ? candidates[0].Length : null;
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+        {
+            throw new TimeoutException("Przekroczono limit czasu pobierania metadanych modelu.", ex);
+        }
+    }
+
     public static string FormatConnectionError(string address, string? apiKey, Exception exception)
     {
         string endpoint;
@@ -111,7 +161,7 @@ public sealed class LmStudioClient : IDisposable
         return result;
     }
 
-    public async Task<string> ChatAsync(string address, string? apiKey, string model,
+    public async Task<ChatResult> ChatAsync(string address, string? apiKey, string model,
         IReadOnlyList<ChatMessage> messages, TimeSpan timeout, CancellationToken cancellationToken)
     {
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -176,7 +226,13 @@ public sealed class LmStudioClient : IDisposable
         var content = choices[0].GetProperty("message").GetProperty("content").GetString();
         if (string.IsNullOrWhiteSpace(content))
             throw new InvalidOperationException("Model zwrócił pustą odpowiedź.");
-        return content;
+        TokenUsage? usage = null;
+        if (document.RootElement.TryGetProperty("usage", out var stats) && stats.ValueKind == JsonValueKind.Object &&
+            stats.TryGetProperty("prompt_tokens", out var prompt) && prompt.ValueKind == JsonValueKind.Number && prompt.TryGetInt32(out var promptTokens) && promptTokens >= 0 &&
+            stats.TryGetProperty("completion_tokens", out var completion) && completion.ValueKind == JsonValueKind.Number && completion.TryGetInt32(out var completionTokens) && completionTokens >= 0 &&
+            stats.TryGetProperty("total_tokens", out var total) && total.ValueKind == JsonValueKind.Number && total.TryGetInt32(out var totalTokens) && totalTokens >= 0)
+            usage = new TokenUsage(promptTokens, completionTokens, totalTokens);
+        return new ChatResult(content, usage);
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, Uri uri, string? apiKey)
@@ -195,3 +251,5 @@ public sealed class LmStudioResponseException(string message, HttpStatusCode sta
 }
 
 public sealed record ChatMessage(string Role, string Content);
+public sealed record TokenUsage(int PromptTokens, int CompletionTokens, int TotalTokens);
+public sealed record ChatResult(string Content, TokenUsage? Usage);

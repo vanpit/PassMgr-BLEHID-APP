@@ -56,6 +56,50 @@ public class AiShellTests
         public void Dispose() => _session.Dispose();
 
         [Fact]
+        public Task ContextIndicatorKeepsConversationAndPromptInPlace() => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 320, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var scroll = view.FindControl<ScrollViewer>("AiShellScroll")!;
+                var prompt = view.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                var label = view.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.Text == vm.AiShellContextText);
+                var indicator = Assert.IsType<Grid>(label.GetVisualParent());
+                var bar = indicator.GetVisualDescendants().OfType<ProgressBar>().Single();
+                var container = Assert.IsType<Grid>(indicator.GetVisualParent());
+                Assert.Equal(28, container.RowDefinitions[0].ActualHeight);
+                Assert.Equal(20, indicator.Bounds.Height);
+                Assert.Equal(4, bar.Bounds.Height);
+                Assert.Equal(indicator.Bounds.Width, bar.Bounds.Width);
+                Assert.Equal(11, label.FontSize);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellContextText))!
+                    .SetValue(vm, "Kontekst (poprz.): ~18 452 / 65 536 tokenów (28,2%)");
+                window.UpdateLayout();
+                label.Measure(new Size(double.PositiveInfinity, 16));
+                Assert.True(label.DesiredSize.Width <= indicator.Bounds.Width);
+                window.UpdateLayout();
+                var promptPosition = prompt.TranslatePoint(new Point(), window);
+                var conversationBounds = scroll.Bounds;
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellWaitingForLlm))!.SetValue(vm, true);
+                window.UpdateLayout();
+                Assert.Equal(promptPosition, prompt.TranslatePoint(new Point(), window));
+                Assert.Equal(conversationBounds, scroll.Bounds);
+                Assert.True(view.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.Text == "Model pracuje…").IsVisible);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
         public Task ConversationFollowsNewMessagesUnlessUserScrolledUp() => _session.Dispatch(async () =>
         {
             using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));

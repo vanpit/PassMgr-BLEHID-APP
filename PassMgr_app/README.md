@@ -276,6 +276,12 @@ Wpisz adres dostępny z telefonu, np. `http://192.168.1.100:1234`; aplikacja
 odpyta `/v1/models`. `localhost` na telefonie oznacza telefon, nie komputer z
 LM Studio. Serwer musi akceptować połączenia z sieci, a zapora je przepuszczać.
 
+Wskaźnik kontekstu pokazuje przybliżone zużycie z ostatniej odpowiedzi modelu
+oraz pojemność załadowanej instancji z `/api/v1/models`. Po dopisaniu wyniku
+terminala lub zapytania oznaczenie „poprz.” wskazuje, że pomiar nie obejmuje
+najnowszych danych; „~” oznacza szacunek.
+Niedostępność tych informacji nie blokuje pracy AI Shell.
+
 HTTP nie szyfruje promptów ani klucza API — korzystaj z niego wyłącznie w
 zaufanej sieci lokalnej. Android dopuszcza połączenia HTTP w całej aplikacji,
 ponieważ adres lokalnego serwera jest wybierany przez użytkownika. HTTPS nadal
