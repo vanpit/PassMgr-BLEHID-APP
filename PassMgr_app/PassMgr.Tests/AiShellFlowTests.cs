@@ -243,6 +243,8 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Contains("Wynik wykonania polecenia przez terminal:\nwynik testowy\n", messages);
         Assert.Contains(vm.AiShellMessages, item => item.Text.EndsWith("Odebrano prawidłowy EOT.", StringComparison.Ordinal));
         Assert.Contains(vm.AiShellMessages, item => item.Text.EndsWith("Przekazywanie wyniku do LLM.", StringComparison.Ordinal));
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "command" &&
+            item.Text == "Write-Output 'test'");
         Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
             item.Text.Contains("[ble-data-read]", StringComparison.Ordinal) &&
             Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));

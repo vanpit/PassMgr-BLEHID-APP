@@ -131,7 +131,7 @@ public class AiShellTests
         }, CancellationToken.None);
 
         [Fact]
-        public Task CopyButtonsCopyOnlyCompleteModelOrResultText() => _session.Dispatch(async () =>
+        public Task CopyButtonsCopyCompleteModelResultAndCommandText() => _session.Dispatch(async () =>
         {
             using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
             var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
@@ -140,6 +140,7 @@ public class AiShellTests
             vm.AiShellMessages.Add(new AiShellMessage("model", text));
             vm.AiShellMessages.Add(new AiShellMessage("result", text + "\nkoniec"));
             vm.AiShellMessages.Add(new AiShellMessage("technical", "technical"));
+            vm.AiShellMessages.Add(new AiShellMessage("command", "Write-Output 'Zażółć'\nGet-ChildItem"));
             var view = new MainView { DataContext = vm };
             var window = new Window { Width = 360, Height = 750, Content = view };
             try
@@ -148,7 +149,7 @@ public class AiShellTests
                 window.UpdateLayout();
                 var buttons = view.GetVisualDescendants().OfType<Button>()
                     .Where(b => AutomationProperties.GetName(b) == "Kopiuj wiadomość" && b.IsVisible).ToArray();
-                Assert.Equal(2, buttons.Length);
+                Assert.Equal(3, buttons.Length);
                 foreach (var button in buttons)
                 {
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -171,7 +172,7 @@ public class AiShellTests
             var colors = new System.Collections.Generic.Dictionary<string, string>
             {
                 ["user"] = "#60A5FA", ["model"] = "#C4B5FD", ["technical"] = "#A9BCD0",
-                ["result"] = "#36D6BD", ["error"] = "#FB7185"
+                ["command"] = "#FFF7ED", ["result"] = "#36D6BD", ["error"] = "#FB7185"
             };
             foreach (var kind in colors.Keys) vm.AiShellMessages.Add(new AiShellMessage(kind, "body-" + kind));
             var view = new MainView { DataContext = vm };

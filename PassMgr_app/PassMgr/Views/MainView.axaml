@@ -105,6 +105,9 @@
     <Style Selector="Border.ai-message.result">
       <Setter Property="Background" Value="#22583D" />
     </Style>
+    <Style Selector="Border.ai-message.command">
+      <Setter Property="Background" Value="#B45309" />
+    </Style>
     <Style Selector="TextBlock.ai-label">
       <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
     </Style>
@@ -116,6 +119,12 @@
     </Style>
     <Style Selector="TextBlock.ai-label.result">
       <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.ai-label.command">
+      <Setter Property="Foreground" Value="#FFF7ED" />
+    </Style>
+    <Style Selector="TextBlock.ai-command-body.command">
+      <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
     <Style Selector="TextBlock.ai-label.error">
       <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
@@ -1794,13 +1803,15 @@
                 <DataTemplate x:DataType="vm:AiShellMessage">
                   <Border Classes="ai-message" CornerRadius="10" Padding="10"
                           Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
-                          Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}">
+                          Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
+                          Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}">
                     <StackPanel Spacing="3">
                       <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
                                  Classes.user="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=user}"
                                  Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
                                  Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
+                                 Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}"
                                  Classes.error="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=error}" />
                       <Button Grid.Column="1" Classes="icon-button" Width="40" Height="40" MinWidth="40" MinHeight="40"
                               Padding="0" IsVisible="{Binding CanCopy}" Click="CopyAiShellMessageClicked"
@@ -1811,7 +1822,8 @@
                               Data="M 7,5 L 16,5 L 16,16 L 7,16 Z M 5,13 L 3,13 L 3,2 L 12,2 L 12,5" />
                       </Button>
                       </Grid>
-                      <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                      <TextBlock Classes="ai-command-body" Text="{Binding Text}" TextWrapping="Wrap"
+                                 Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}" />
                     </StackPanel>
                   </Border>
                 </DataTemplate>

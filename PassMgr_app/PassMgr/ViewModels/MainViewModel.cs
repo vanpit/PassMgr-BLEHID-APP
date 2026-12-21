@@ -23,7 +23,7 @@ public enum OperationMessageKind { Information, Success, Warning, Error }
 public sealed record AiShellMessage(string Kind, string Text)
 {
     public string Label => Kind.ToUpperInvariant();
-    public bool CanCopy => Kind is "model" or "result";
+    public bool CanCopy => Kind is "model" or "result" or "command";
 }
 
 public partial class MainViewModel : ViewModelBase
