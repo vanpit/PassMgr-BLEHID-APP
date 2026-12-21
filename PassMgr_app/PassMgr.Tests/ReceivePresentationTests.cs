@@ -236,7 +236,7 @@ public sealed class ReceivePresentationTests : IDisposable
                 Assert.InRange(position.X, 0, header.Bounds.Width - button.Bounds.Width);
             }
             for (var i = 1; i < buttons.Length; i++)
-                Assert.Equal(4, buttons[i].Bounds.X - buttons[i - 1].Bounds.Right, 2);
+                Assert.Equal(2, buttons[i].Bounds.X - buttons[i - 1].Bounds.Right, 2);
             var icon = Assert.IsType<Viewbox>(enter.Content);
             Assert.Equal(new Size(24, 24), icon.Bounds.Size);
             var iconPosition = icon.TranslatePoint(new Point(), enter)!.Value;

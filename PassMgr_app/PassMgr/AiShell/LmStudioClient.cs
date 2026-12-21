@@ -162,8 +162,13 @@ public sealed class LmStudioClient : IDisposable
     }
 
     public async Task<ChatResult> ChatAsync(string address, string? apiKey, string model,
-        IReadOnlyList<ChatMessage> messages, TimeSpan timeout, CancellationToken cancellationToken)
+        IReadOnlyList<ChatMessage> messages, TimeSpan timeout, CancellationToken cancellationToken,
+        bool freshConnection = false)
     {
+        using var freshClient = freshConnection
+            ? new HttpClient(new SocketsHttpHandler()) { Timeout = Timeout.InfiniteTimeSpan }
+            : null;
+        var http = freshClient ?? _http;
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(timeout);
         var payload = new
@@ -198,11 +203,24 @@ public sealed class LmStudioClient : IDisposable
         {
             using var request = CreateRequest(HttpMethod.Post, uri, apiKey);
             request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
-            var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
+            string body;
             if (!response.IsSuccessStatusCode)
             {
-                if ((int)response.StatusCode is 400 or 422)
+                if ((int)response.StatusCode is not (400 or 422))
+                    throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)response.StatusCode}.");
+                try
+                {
+                    body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or System.IO.IOException)
+                {
+                    throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)response.StatusCode}.", ex);
+                }
+                if (body.Contains("response_format", StringComparison.OrdinalIgnoreCase) &&
+                    (body.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                     body.Contains("not supported", StringComparison.OrdinalIgnoreCase) ||
+                     body.Contains("unrecognized", StringComparison.OrdinalIgnoreCase)))
                 {
                     var fallback = new
                     {
@@ -212,21 +230,24 @@ public sealed class LmStudioClient : IDisposable
                     };
                     using var fallbackRequest = CreateRequest(HttpMethod.Post, uri, apiKey);
                     fallbackRequest.Content = new StringContent(JsonSerializer.Serialize(fallback), Encoding.UTF8, "application/json");
-                    using var fallbackResponse = await _http.SendAsync(fallbackRequest, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
-                    var fallbackBody = await fallbackResponse.Content.ReadAsStringAsync(timeoutSource.Token);
+                    using var fallbackResponse = await http.SendAsync(fallbackRequest, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
                     if (!fallbackResponse.IsSuccessStatusCode)
                         throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)fallbackResponse.StatusCode}.");
-                    body = fallbackBody;
+                    body = await fallbackResponse.Content.ReadAsStringAsync(timeoutSource.Token);
                 }
                 else
                 {
                     throw new InvalidOperationException($"LM Studio zwrócił błąd API: {(int)response.StatusCode}.");
                 }
             }
+            else
+            {
+                body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            }
             using var document = JsonDocument.Parse(body);
             var choices = document.RootElement.GetProperty("choices");
-            if (choices[0].TryGetProperty("finish_reason", out var finishReason) &&
-                finishReason.ValueKind == JsonValueKind.String &&
+            if (!choices[0].TryGetProperty("finish_reason", out var finishReason) ||
+                finishReason.ValueKind != JsonValueKind.String ||
                 finishReason.GetString() != "stop")
                 throw new InvalidOperationException("Odpowiedź modelu jest niekompletna i nie zostanie wykonana.");
             var content = choices[0].GetProperty("message").GetProperty("content").GetString();

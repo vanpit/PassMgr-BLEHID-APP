@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -28,9 +30,11 @@ public sealed class AiShellSession : IDisposable
     public string? EnvironmentDeviceId { get; private set; }
     public event Action<State, string>? StateChanged;
     public event Action? ContextChanged;
+    public event Action<int, int>? HttpRetrying;
     public IReadOnlyList<ChatMessage> History => _history;
     public TokenUsage? LastUsage { get; private set; }
     public bool UsageIsStale { get; private set; }
+    public bool LastRequestHadTransportRetry { get; private set; }
 
     private readonly LmStudioClient _client;
     private readonly List<ChatMessage> _history = new();
@@ -88,7 +92,27 @@ public sealed class AiShellSession : IDisposable
         _llmCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var messages = new List<ChatMessage> { new("system", CreateSystemPrompt(shell)) };
         messages.AddRange(_history);
-        var result = await _client.ChatAsync(address, apiKey, model, messages, TimeSpan.FromSeconds(120), _llmCts.Token);
+        var token = _llmCts.Token;
+        LastRequestHadTransportRetry = false;
+        ChatResult result;
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                result = await _client.ChatAsync(address, apiKey, model, messages,
+                    TimeSpan.FromSeconds(120), token, freshConnection: attempt > 0);
+                break;
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && attempt < 3 && IsTransientTransportError(ex))
+            {
+                var delaySeconds = 1 << attempt;
+                LastRequestHadTransportRetry = true;
+                HttpRetrying?.Invoke(attempt + 1, delaySeconds);
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), token);
+            }
+        }
+        token.ThrowIfCancellationRequested();
         AiShellResponse response;
         try
         {
@@ -99,12 +123,22 @@ public sealed class AiShellSession : IDisposable
             MarkContextStale();
             throw;
         }
+        token.ThrowIfCancellationRequested();
         LastUsage = result.Usage;
         UsageIsStale = false;
         ContextChanged?.Invoke();
         _history.Add(new ChatMessage("assistant", result.Content));
         return response;
     }
+
+    private static bool IsTransientTransportError(Exception exception) => exception switch
+    {
+        HttpRequestException http => http.StatusCode is null &&
+            http.HttpRequestError is HttpRequestError.Unknown or HttpRequestError.ConnectionError or
+                HttpRequestError.ResponseEnded,
+        IOException => true,
+        _ => false
+    };
 
     public void Stop()
     {

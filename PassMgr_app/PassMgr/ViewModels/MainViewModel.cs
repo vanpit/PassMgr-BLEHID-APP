@@ -90,6 +90,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly HashSet<uint> _readingTransferIds = new();
     private readonly LmStudioClient _lmStudioClient = new();
     private AiShellSession? _aiShellSession;
+    private CancellationTokenSource? _aiShellSessionCts;
     private CancellationTokenSource? _aiShellCts;
     private CancellationTokenSource? _aiContextMetadataCts;
     private int? _aiContextLength;
@@ -105,6 +106,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _aiShellClosing;
     private bool _aiLateMonitorRunning;
     private bool _aiLateReadFailed;
+    private bool _aiHttpRequestFailed;
+    private bool _aiStopRequested;
+    private bool _aiSendingScript;
     private string? _aiReceiveDeviceId;
     private TaskCompletionSource<bool>? _aiTimeoutDecision;
     private readonly HashSet<string> _aiExecutedCommands = new(StringComparer.Ordinal);
@@ -1092,7 +1096,15 @@ public partial class MainViewModel : ViewModelBase
             AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
         }
         _aiShellSession?.Dispose();
+        _aiShellSessionCts?.Dispose();
+        _aiShellSessionCts = new CancellationTokenSource();
         var session = _aiShellSession = new AiShellSession(_lmStudioClient);
+        session.HttpRetrying += (attempt, seconds) =>
+        {
+            if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
+                ReportAiShellDiagnostic("http-retry",
+                    $"Ponawianie zapytania do modelu: próba {attempt}/3 za {seconds} s.");
+        };
         session.ContextChanged += () =>
         {
             if (ReferenceEquals(_aiShellSession, session)) UpdateAiShellContext();
@@ -1181,6 +1193,7 @@ public partial class MainViewModel : ViewModelBase
         AiShellStopVisible = false;
         AiShellWaitingForLlm = false;
         _aiContextMetadataCts?.Cancel();
+        _aiShellSessionCts?.Cancel();
         _aiShellCts?.Cancel();
         AbandonAiShellResult();
         _aiShellSession?.Stop();
@@ -1223,21 +1236,27 @@ public partial class MainViewModel : ViewModelBase
         _aiShellSession = null;
         _aiShellCts?.Dispose();
         _aiShellCts = null;
+        _aiShellSessionCts?.Dispose();
+        _aiShellSessionCts = null;
     }
 
     public void StopAiShell()
     {
-        if (!AiShellOpen) return;
+        if (!AiShellOpen || !AiShellStopVisible) return;
         ReportAiShellDiagnostic("cancellation",
             $"Stop requested; receive owner={GetAiShellReceiveOwner()}.");
+        _aiStopRequested = true;
         AiShellExecutionActive = false;
         AiShellStopVisible = false;
         AiShellWaitingForLlm = false;
-        AbandonAiShellResult();
         _aiShellCts?.Cancel();
+        AbandonAiShellResult();
         _aiShellSession?.Stop();
-        AiShellStatus = "Zatrzymano. Polecenie wcześniej uruchomione na komputerze może nadal działać.";
-        AiShellMessages.Add(new AiShellMessage("technical", AiShellStatus));
+        AiShellStatus = "Praca modelu zatrzymana przez użytkownika";
+        AiShellMessages.Add(new AiShellMessage("status", AiShellStatus));
+        if (_aiSendingScript)
+            AiShellMessages.Add(new AiShellMessage("status",
+                "Przed kolejnym poleceniem usuń z terminala niekompletny tekst wpisany przez HID."));
     }
 
     private void SetAiShellEnvironmentState(AiShellSession.EnvironmentState state,
@@ -1267,8 +1286,9 @@ public partial class MainViewModel : ViewModelBase
         AiShellAgentRunning = true;
         AiShellStopVisible = true;
         AiShellExecutionActive = true;
+        _aiStopRequested = false;
         _aiShellCts?.Dispose();
-        _aiShellCts = new CancellationTokenSource();
+        _aiShellCts = CancellationTokenSource.CreateLinkedTokenSource(_aiShellSessionCts!.Token);
         var token = _aiShellCts.Token;
         SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Initializing);
         ReportAiShellDiagnostic("initialization",
@@ -1349,12 +1369,14 @@ public partial class MainViewModel : ViewModelBase
             _aiExecutedCommands.Clear();
         }
         AiShellRetryAvailable = false;
+        _aiHttpRequestFailed = false;
         AiShellBusy = true;
         AiShellAgentRunning = true;
         AiShellStopVisible = true;
         AiShellExecutionActive = true;
+        _aiStopRequested = false;
         _aiShellCts?.Dispose();
-        _aiShellCts = new CancellationTokenSource();
+        _aiShellCts = CancellationTokenSource.CreateLinkedTokenSource(_aiShellSessionCts!.Token);
         var cancellationToken = _aiShellCts.Token;
         try
         {
@@ -1364,16 +1386,16 @@ public partial class MainViewModel : ViewModelBase
         {
             if (AiShellOpen && ReferenceEquals(_aiShellSession, session))
             {
-                AiShellStatus = "Zatrzymano przez użytkownika.";
+                AiShellStatus = "Praca modelu zatrzymana przez użytkownika";
                 _aiShellSession?.SetState(AiShellSession.State.Ready, AiShellStatus);
             }
         }
         catch (Exception ex) when (cancellationToken.IsCancellationRequested && (ex is HttpRequestException or IOException))
         {
             if (AiShellOpen && ReferenceEquals(_aiShellSession, session))
-                AiShellStatus = "Zatrzymano przez użytkownika.";
+                AiShellStatus = "Praca modelu zatrzymana przez użytkownika";
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (Exception ex) when (_aiHttpRequestFailed && (ex is HttpRequestException or IOException))
         {
             if (AiShellOpen && ReferenceEquals(_aiShellSession, session))
             {
@@ -1438,7 +1460,7 @@ public partial class MainViewModel : ViewModelBase
                 session.SetState(AiShellSession.State.Ready, AiShellStatus);
                 return;
             }
-            if (retry && _aiExecutedCommands.Contains(response.Command.Trim()))
+            if ((retry || session.LastRequestHadTransportRetry) && _aiExecutedCommands.Contains(response.Command.Trim()))
             {
                 AiShellStatus = "Nie powtórzono polecenia wykonanego przed błędem HTTP.";
                 AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
@@ -1454,6 +1476,10 @@ public partial class MainViewModel : ViewModelBase
                 _aiExecutedCommands.Add(response.Command.Trim());
                 terminalResult = await ExecuteAiShellScriptAsync(session, wrapped, executionId, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && _aiStopRequested)
+            {
+                throw;
             }
             catch
             {
@@ -1500,6 +1526,11 @@ public partial class MainViewModel : ViewModelBase
                     AiShellSelectedModel!, AiShellKind, cancellationToken)
                 : await session.RequestAsync(AiShellServerAddress, AiShellApiKey,
                     AiShellSelectedModel!, AiShellKind, prompt, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            _aiHttpRequestFailed = true;
+            throw;
         }
         finally
         {
@@ -1551,13 +1582,19 @@ public partial class MainViewModel : ViewModelBase
                 $"Sending script ({Encoding.UTF8.GetByteCount(script)} UTF-8 bytes) to terminal.");
             session.SetState(AiShellSession.State.SendingCommand, "Wysyłanie polecenia przez HID.");
             ReportAiShellProgress("Wysyłanie polecenia przez HID.");
-            await _ble.SendTextAsync(TextShortcutParser.Parse(script, false, cancellationToken),
-                interval, target, new Progress<int>(_ => { }), cancellationToken);
+            _aiSendingScript = true;
+            try
+            {
+                await _ble.SendTextAsync(TextShortcutParser.Parse(script, false, cancellationToken),
+                    interval, target, new Progress<int>(_ => { }), cancellationToken);
+            }
+            finally { _aiSendingScript = false; }
             cancellationToken.ThrowIfCancellationRequested();
             if (completion.Task.IsCompleted)
                 throw new InvalidOperationException("Kanał zwrotny zakończył odbiór przed wysłaniem Entera.",
                     completion.Task.Exception);
             ReportAiShellProgress("Polecenie wysłane.");
+            cancellationToken.ThrowIfCancellationRequested();
             _aiEnterMayHaveBeenSent = true;
             await _ble.SendTextAsync(TextShortcutParser.Parse("\n", false, cancellationToken),
                 interval, target, new Progress<int>(_ => { }), cancellationToken);

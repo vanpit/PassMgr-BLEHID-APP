@@ -286,6 +286,17 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.False(vm.AiShellWaitingForLlm);
         if (!cancel)
             Assert.Contains(vm.AiShellMessages, item => item.Kind == "error");
+        else
+        {
+            Assert.True(vm.AiShellEnvironmentReady);
+            Assert.True(vm.CanSendAiShellPrompt);
+            vm.AiShellPrompt = "Kontynuuj po STOP";
+            await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(3, server.ChatRequests.Count);
+            Assert.Equal(2, ble.Transfers.Count);
+            Assert.Contains("Wynik wykonania polecenia przez terminal", server.ChatRequests[2]);
+            Assert.Contains("Kontynuuj po STOP", server.ChatRequests[2]);
+        }
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -350,9 +361,18 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Single(ble.Transfers);
         Assert.Single(server.ChatRequests);
         if (cancel)
+        {
             Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
                 item.Text.Contains("[cancellation]", StringComparison.Ordinal) &&
                 Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
+            Assert.True(vm.AiShellEnvironmentReady);
+            Assert.True(vm.CanSendAiShellPrompt);
+            ble.OnFirstSend = null;
+            vm.AiShellPrompt = "Kontynuuj";
+            await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, server.ChatRequests.Count);
+            Assert.Single(ble.Transfers);
+        }
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -770,7 +790,7 @@ public sealed class AiShellFlowTests : IDisposable
     }, CancellationToken.None);
 
     [Fact]
-    public Task InterruptedHttpCanBeRetriedWithoutRepeatingCommand() => _session.Dispatch(async () =>
+    public Task InterruptedHttpIsRetriedWithoutRepeatingCommand() => _session.Dispatch(async () =>
     {
         await using var server = new FakeLmStudio { TruncateSecondResponse = true };
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
@@ -781,18 +801,75 @@ public sealed class AiShellFlowTests : IDisposable
         await InitializeAsync(vm, ble);
         vm.AiShellPrompt = "test";
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(vm.AiShellRetryAvailable);
+        Assert.False(vm.AiShellRetryAvailable);
         var session = (AiShellSession)typeof(MainViewModel)
             .GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
-        Assert.Equal(700, session.LastUsage!.TotalTokens);
-        Assert.Contains("HTTP", vm.AiShellStatus);
+        Assert.Equal(900, session.LastUsage!.TotalTokens);
         Assert.False(vm.AiShellWaitingForLlm);
-        Assert.Equal(2, ble.Transfers.Count);
-        await vm.RetryAiShellAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, ble.Transfers.Count);
         Assert.Equal(3, server.ChatRequests.Count);
         Assert.Equal(server.ChatRequests[1], server.ChatRequests[2]);
+        Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" && item.Text.Contains("próba 1/3 za 1 s"));
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task ExhaustedHttpRetriesAllowManualRetryWithoutRepeatingCommand() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { TruncateFromSecondCount = 4 };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(vm.AiShellRetryAvailable);
+        Assert.True(vm.AiShellEnvironmentReady);
+        Assert.Equal(5, server.ChatRequests.Count);
+        Assert.All(server.ChatRequests.Skip(2), request => Assert.Equal(server.ChatRequests[1], request));
+        Assert.Equal(3, vm.AiShellMessages.Count(item => item.Kind == "technical" && item.Text.Contains("[http-retry]")));
+        await vm.RetryAiShellAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(server.ChatRequests[1], server.ChatRequests[5]);
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.Single(vm.AiShellMessages, item => item.Kind == "command");
+        Assert.Single(vm.AiShellMessages, item => item.Kind == "user");
         Assert.False(vm.AiShellRetryAvailable);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task StopDuringHttpRetryCancelsDelayAndPreservesSession() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { TruncateFromSecondCount = 4 };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!vm.AiShellMessages.Any(item => item.Text.Contains("[http-retry]")))
+            await Task.Delay(10, deadline.Token);
+        Assert.True(vm.AiShellStopVisible);
+        vm.StopAiShell();
+        await send.WaitAsync(TimeSpan.FromMilliseconds(800));
+        Assert.Equal(2, server.ChatRequests.Count);
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.True(vm.AiShellEnvironmentReady);
+        Assert.True(vm.CanSendAiShellPrompt);
+        Assert.Contains(vm.AiShellMessages, item => item.Text == "Praca modelu zatrzymana przez użytkownika");
+        server.TruncateFromSecondCount = 0;
+        vm.AiShellPrompt = "Kontynuuj";
+        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(3, server.ChatRequests.Count);
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.Contains("Wynik wykonania polecenia przez terminal", server.ChatRequests[2]);
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -808,6 +885,21 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Contains("niekompletna", error.Message);
         Assert.Single(session.History);
         Assert.Null(session.LastUsage);
+    }
+
+    [Theory]
+    [InlineData(401, "unauthorized")]
+    [InlineData(400, "context length exceeded")]
+    [InlineData(422, "invalid configuration")]
+    public async Task ApiErrorsAreNotRetried(int status, string message)
+    {
+        await using var server = new FakeLmStudio { ChatStatus = status, ChatError = message };
+        using var client = new LmStudioClient();
+        using var session = new AiShellSession(client);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.RequestAsync(server.Address, null, "test-model", AiShellKind.PowerShell, "test", CancellationToken.None));
+        Assert.Single(server.ChatRequests);
+        Assert.Single(session.History);
     }
 
     [Theory]
@@ -837,6 +929,15 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.False(ble.Pending);
         Assert.Single(server.ChatRequests);
         Assert.Contains("spóźniony wynik", vm.Result);
+        if (!close)
+        {
+            Assert.True(vm.AiShellEnvironmentReady);
+            Assert.True(vm.CanSendAiShellPrompt);
+            vm.AiShellPrompt = "Kontynuuj";
+            await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, server.ChatRequests.Count);
+            Assert.Equal(2, ble.Transfers.Count);
+        }
         if (!close) await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -998,11 +1099,14 @@ public sealed class AiShellFlowTests : IDisposable
         public bool BlockSecondResponse { get; set; }
         public bool DropSecondResponse { get; set; }
         public bool TruncateSecondResponse { get; set; }
+        public int TruncateFromSecondCount { get; set; }
         public bool IncompleteFirstResponse { get; set; }
         public bool InvalidSecondResponse { get; set; }
         public bool ExecuteSecondRequest { get; set; }
         public string SecondCommand { get; set; } = "Write-Output 'test'";
         public bool ExecuteThirdRequest { get; set; }
+        public int ChatStatus { get; set; }
+        public string ChatError { get; set; } = "";
         public TaskCompletionSource SecondChatReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondResponseGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Address { get; }
@@ -1053,6 +1157,14 @@ public sealed class AiShellFlowTests : IDisposable
                     else
                     {
                         ChatRequests.Add(Encoding.UTF8.GetString(body));
+                        if (ChatStatus != 0)
+                        {
+                            var error = Encoding.UTF8.GetBytes(ChatError);
+                            var errorHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {ChatStatus} Error\r\nContent-Length: {error.Length}\r\nConnection: close\r\n\r\n");
+                            await stream.WriteAsync(errorHeader, _stop.Token);
+                            await stream.WriteAsync(error, _stop.Token);
+                            continue;
+                        }
                         if (ChatRequests.Count == 2)
                         {
                             SecondChatReceived.TrySetResult();
@@ -1074,7 +1186,8 @@ public sealed class AiShellFlowTests : IDisposable
                                 : new { prompt_tokens = total - 100, completion_tokens = 100, total_tokens = total } });
                     }
                     var content = Encoding.UTF8.GetBytes(response);
-                    if (TruncateSecondResponse && ChatRequests.Count == 2 &&
+                    if (((TruncateSecondResponse && ChatRequests.Count == 2) ||
+                         (ChatRequests.Count >= 2 && ChatRequests.Count < 2 + TruncateFromSecondCount)) &&
                         headerText.StartsWith("POST ", StringComparison.Ordinal))
                     {
                         var truncatedHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {content.Length + 100}\r\nConnection: close\r\n\r\n");

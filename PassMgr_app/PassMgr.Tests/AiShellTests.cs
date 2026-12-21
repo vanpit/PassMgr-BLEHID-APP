@@ -187,10 +187,12 @@ public class AiShellTests
             var vm = new MainViewModel(vault, null, null);
             vm.HideAiShellTechnicalMessages = false;
             typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
-            var colors = new System.Collections.Generic.Dictionary<string, string>
+            var colors = new System.Collections.Generic.Dictionary<string, (string Label, string Body)>
             {
-                ["user"] = "#60A5FA", ["model"] = "#C4B5FD", ["technical"] = "#A9BCD0",
-                ["command"] = "#FFF7ED", ["result"] = "#36D6BD", ["error"] = "#FB7185"
+                ["user"] = ("#60A5FA", "#F1F5F9"), ["model"] = ("#C4B5FD", "#F1F5F9"),
+                ["technical"] = ("#A9BCD0", "#F1F5F9"), ["status"] = ("#A9BCD0", "#F1F5F9"),
+                ["command"] = ("#FFF7ED", "#FFFFFF"), ["result"] = ("#36D6BD", "#F1F5F9"),
+                ["error"] = ("#FB7185", "#F1F5F9")
             };
             foreach (var kind in colors.Keys) vm.AiShellMessages.Add(new AiShellMessage(kind, "body-" + kind));
             var view = new MainView { DataContext = vm };
@@ -206,13 +208,12 @@ public class AiShellTests
                 {
                     var label = Assert.Single(labels, block => block.Text == kind.ToUpperInvariant());
                     Assert.Equal(12, label.FontSize);
-                    Assert.Equal(Avalonia.Media.Color.Parse(color),
+                    Assert.Equal(Avalonia.Media.Color.Parse(color.Label),
                         Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(label.Foreground).Color);
+                    var body = Assert.Single(blocks, block => block.Text == "body-" + kind);
+                    Assert.Equal(Avalonia.Media.Color.Parse(color.Body),
+                        Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(body.Foreground).Color);
                 }
-                var bodyColors = blocks.Where(block => block.Text?.StartsWith("body-", StringComparison.Ordinal) == true)
-                    .Select(block => Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(block.Foreground).Color)
-                    .Distinct().ToArray();
-                Assert.Single(bodyColors);
                 return true;
             }
             finally { window.Close(); }

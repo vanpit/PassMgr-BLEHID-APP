@@ -1023,7 +1023,7 @@
               </Button>
             </Grid>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden"
                           HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="True">
               <StackPanel Spacing="14">
                 <TextBlock Text="IDENTYFIKACJA USB" Foreground="{DynamicResource SecondaryTextBrush}"

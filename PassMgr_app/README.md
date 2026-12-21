@@ -318,8 +318,16 @@ polecenia i ręczny odbiór są blokowane; wynik jest wyświetlany, ale nie jest
 przekazywany modelowi. Po rozłączeniu BLE wynik przesłany podczas niedostępności
 kanału może zostać utracony, a aplikacja nie może potwierdzić zakończenia
 polecenia bez jego znacznika EOT.
-Po przerwaniu połączenia HTTP przycisk **Ponów zapytanie do modelu** ponawia
-ostatnie zapytanie z zachowaniem historii, bez ponawiania operacji na komputerze.
+Przejściowe błędy transportu HTTP powodują maksymalnie trzy dodatkowe próby
+po 1, 2 i 4 sekundach, zawsze z nowym połączeniem. Informacje o próbach są
+widoczne jako TECHNICAL. Po wyczerpaniu prób przycisk **Ponów zapytanie do
+modelu** ponawia ostatnie zapytanie z zachowaniem historii, bez ponawiania
+operacji na komputerze.
+Przycisk **ZATRZYMAJ** przerywa bieżącą pracę modelu, ale nie zamyka sesji ani
+nie inicjalizuje ponownie środowiska. Jeśli przerwano wpisywanie, usuń z
+terminala niekompletny tekst przed wysłaniem kolejnego polecenia. Uruchomione
+już polecenie może nadal działać; aplikacja nie wysyła Ctrl+C i blokuje kolejne
+operacje do odebrania spóźnionego wyniku.
 Podczas oczekiwania na odpowiedź modelu przy polu zadania widoczny jest
 animowany wskaźnik „Model pracuje…”.
 
