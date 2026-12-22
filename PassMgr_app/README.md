@@ -135,6 +135,13 @@ aby utworzyć sekwencję kroków KEY, SHORTCUT, DELAY lub TEXT. Przytrzymaj
 przycisk akcji, aby ją edytować albo usunąć. Edytor zmniejsza dostępną
 wysokość zgodnie z obszarem klawiatury ekranowej Androida; stopka pozostaje
 nad klawiaturą, a lista kroków jest niezależnie przewijalna.
+Suwak DELAY zmienia wartość po poziomym przeciągnięciu; samo dotknięcie
+ani pionowe przewijanie jej nie zmienia. Wartość można też wpisać liczbowo.
+Tymczasowa diagnostyka DELAY działa także w buildzie Release. Aby zebrać log,
+podłącz Androida przez ADB i uruchom `adb logcat -v time -s PASSMGR_DELAY:I`,
+następnie otwórz edytor i odtwórz problem przez przewijanie lub dotykanie
+okolic suwaka. Log zawiera identyfikatory kroków, wartości opóźnień, wymiary
+oraz zdarzenia i współrzędne wskaźnika, ale nie zawiera treści akcji ani haseł.
 Wykonanie wymaga połączenia z
 donglem; aplikacja sprawdza jego zgłoszone możliwości przed wysłaniem całej
 sekwencji. Dla rozszerzenia 1.2 pobiera również `macroCapabilities`, nawet

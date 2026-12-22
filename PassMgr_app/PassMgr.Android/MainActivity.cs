@@ -36,6 +36,7 @@ public class MainActivity : AvaloniaMainActivity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+        App.DelayDiagnosticLog = message => global::Android.Util.Log.Info("PASSMGR_DELAY", message);
         ReceiveShare(Intent, savedInstanceState is null);
         _screenCaptureProtection = App.ScreenCaptureProtection as ScreenCaptureProtection
             ?? new ScreenCaptureProtection(ApplicationContext ?? throw new InvalidOperationException("Kontekst aplikacji jest niedostępny."));

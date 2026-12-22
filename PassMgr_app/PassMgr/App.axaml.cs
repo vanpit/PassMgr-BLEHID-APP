@@ -34,6 +34,7 @@ public partial class App : Application
     public static System.Func<string, bool>? ShareReceivedText { get; set; }
     public static System.Func<string, bool>? ClipboardTextIsOwn { get; set; }
     public static System.Action<string>? ClipboardRegisterOwnText { get; set; }
+    public static System.Action<string>? DelayDiagnosticLog { get; set; }
 #if DEBUG
     protected virtual bool EnableDeveloperTools => true;
 #endif

@@ -7,6 +7,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using PassMgr.Ble;
 using PassMgr.Vault;
 using PassMgr.ViewModels;
@@ -26,6 +27,13 @@ public partial class MainView : UserControl
     private enum DrawerSource { Clipboard, SharedText }
     private bool _viewLoaded;
     private readonly Dictionary<QuickActionStepViewModel, Border> _stepRows = new();
+    private readonly Dictionary<Slider, Rect> _delaySliderLayouts = new();
+    private Slider? _delayGestureSlider;
+    private IPointer? _delayGesturePointer;
+    private TopLevel? _delayGestureRoot;
+    private Point _delayGestureOrigin;
+    private double _delayGestureStartValue;
+    private bool _delayGestureDragging;
     private QuickActionStepViewModel? _draggedStep;
     private CancellationTokenSource? _quickActionHold;
     private QuickActionViewModel? _pressedQuickAction;
@@ -861,6 +869,7 @@ public partial class MainView : UserControl
 
     private void EditQuickActionClicked(object? sender, RoutedEventArgs e)
     {
+        App.DelayDiagnosticLog?.Invoke("editor-open source=edit-button-click");
         if (DataContext is MainViewModel vm) vm.BeginEditQuickAction();
     }
 
@@ -889,6 +898,173 @@ public partial class MainView : UserControl
     {
         if (sender is Border row && row.DataContext is QuickActionStepViewModel step)
             _stepRows.Remove(step);
+    }
+
+    private void DelaySliderLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Slider slider) return;
+        slider.AddHandler(PointerPressedEvent, DelayPointerBefore, RoutingStrategies.Tunnel, true);
+        slider.AddHandler(PointerPressedEvent, DelayGesturePressed, RoutingStrategies.Tunnel, true);
+        slider.AddHandler(PointerMovedEvent, DelayPointerBefore, RoutingStrategies.Tunnel, true);
+        slider.AddHandler(PointerReleasedEvent, DelayPointerBefore, RoutingStrategies.Tunnel, true);
+        slider.AddHandler(PointerPressedEvent, DelayPointerAfter, RoutingStrategies.Bubble, true);
+        slider.AddHandler(PointerMovedEvent, DelayPointerAfter, RoutingStrategies.Bubble, true);
+        slider.AddHandler(PointerReleasedEvent, DelayPointerAfter, RoutingStrategies.Bubble, true);
+        slider.AddHandler(PointerCaptureLostEvent, DelayPointerCaptureLost, RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
+        slider.AddHandler(RangeBase.ValueChangedEvent, DelaySliderValueChanged, RoutingStrategies.Bubble, true);
+        slider.LayoutUpdated += DelaySliderLayoutUpdated;
+        LogDelaySlider(slider, $"loaded value={slider.Value} size={slider.Bounds.Size} visible={slider.IsEffectivelyVisible}");
+    }
+
+    private void DelaySliderUnloaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Slider slider) return;
+        if (_delayGestureSlider == slider) CancelDelayGesture();
+        LogDelaySlider(slider, "unloaded");
+        slider.RemoveHandler(PointerPressedEvent, DelayPointerBefore);
+        slider.RemoveHandler(PointerPressedEvent, DelayGesturePressed);
+        slider.RemoveHandler(PointerMovedEvent, DelayPointerBefore);
+        slider.RemoveHandler(PointerReleasedEvent, DelayPointerBefore);
+        slider.RemoveHandler(PointerPressedEvent, DelayPointerAfter);
+        slider.RemoveHandler(PointerMovedEvent, DelayPointerAfter);
+        slider.RemoveHandler(PointerReleasedEvent, DelayPointerAfter);
+        slider.RemoveHandler(PointerCaptureLostEvent, DelayPointerCaptureLost);
+        slider.RemoveHandler(RangeBase.ValueChangedEvent, DelaySliderValueChanged);
+        slider.LayoutUpdated -= DelaySliderLayoutUpdated;
+        _delaySliderLayouts.Remove(slider);
+    }
+
+    private static void LogDelaySlider(Slider slider, string message)
+    {
+        if (slider.DataContext is QuickActionStepViewModel step)
+            App.DelayDiagnosticLog?.Invoke($"step={step.DelayDiagnosticId} index={step.DelayDiagnosticIndex} {message}");
+    }
+
+    private static void DelayPointerBefore(object? sender, PointerEventArgs e) => LogDelayPointer(sender, e, "tunnel");
+    private static void DelayPointerAfter(object? sender, PointerEventArgs e) => LogDelayPointer(sender, e, "bubble");
+
+    private static void LogDelayPointer(object? sender, PointerEventArgs e, string phase)
+    {
+        if (sender is not Slider slider) return;
+        var point = e.GetPosition(slider);
+        LogDelaySlider(slider, $"pointer event={e.RoutedEvent?.Name} phase={phase} id={e.Pointer.Id} type={e.Pointer.Type} x={point.X:F1} y={point.Y:F1} captured={e.Pointer.Captured?.GetType().Name ?? "none"} handled={e.Handled}");
+    }
+
+    private void DelayPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (sender is Slider slider)
+        {
+            LogDelaySlider(slider, $"capture-lost id={e.Pointer.Id} captured={e.Pointer.Captured?.GetType().Name ?? "none"}");
+            if (_delayGesturePointer == e.Pointer && e.Pointer.Captured != slider)
+                CancelDelayGesture();
+        }
+    }
+
+    private void DelayGesturePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Slider slider || !e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        if (_delayGesturePointer is not null || TopLevel.GetTopLevel(slider) is not { } root) return;
+        _delayGestureSlider = slider;
+        _delayGesturePointer = e.Pointer;
+        _delayGestureRoot = root;
+        _delayGestureOrigin = e.GetPosition(root);
+        _delayGestureStartValue = slider.Value;
+        root.AddHandler(PointerMovedEvent, DelayGestureMoved, RoutingStrategies.Tunnel, true);
+        root.AddHandler(PointerReleasedEvent, DelayGestureReleased, RoutingStrategies.Tunnel, true);
+        root.AddHandler(PointerPressedEvent, DelayGestureOtherPointerPressed, RoutingStrategies.Tunnel, true);
+        if (root is Window window) window.Deactivated += DelayGestureDeactivated;
+    }
+
+    private void DelayGestureMoved(object? sender, PointerEventArgs e)
+    {
+        if (e.Pointer != _delayGesturePointer || _delayGestureSlider is not { } slider ||
+            _delayGestureRoot is not { } root) return;
+        var delta = e.GetPosition(root) - _delayGestureOrigin;
+        if (!_delayGestureDragging)
+        {
+            const double threshold = 10;
+            if (Math.Max(Math.Abs(delta.X), Math.Abs(delta.Y)) < threshold) return;
+            if (Math.Abs(delta.Y) >= Math.Abs(delta.X))
+            {
+                LogDelaySlider(slider, "gesture=vertical");
+                CancelDelayGesture();
+                return;
+            }
+            if (slider.Bounds.Width <= 0) { CancelDelayGesture(); return; }
+            _delayGestureDragging = true;
+            e.PreventGestureRecognition();
+            e.Pointer.Capture(slider);
+            LogDelaySlider(slider, $"gesture=horizontal capture={e.Pointer.Captured?.GetType().Name ?? "none"}");
+        }
+        e.PreventGestureRecognition();
+        e.Handled = true;
+        var track = slider.GetVisualDescendants().OfType<Track>().FirstOrDefault();
+        if (track is null)
+        {
+            LogDelaySlider(slider, "gesture=missing-track");
+            CancelDelayGesture();
+            return;
+        }
+        var value = _delayGestureStartValue + track.ValueFromDistance(delta.X, 0);
+        var snapped = slider.Minimum + Math.Round((value - slider.Minimum) / slider.TickFrequency,
+            MidpointRounding.AwayFromZero) * slider.TickFrequency;
+        slider.SetCurrentValue(RangeBase.ValueProperty, Math.Clamp(snapped, slider.Minimum, slider.Maximum));
+    }
+
+    private void DelayGestureReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != _delayGesturePointer) return;
+        if (_delayGestureDragging)
+        {
+            e.PreventGestureRecognition();
+            e.Handled = true;
+        }
+        CancelDelayGesture();
+    }
+
+    private void DelayGestureOtherPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_delayGesturePointer is not null && e.Pointer != _delayGesturePointer)
+            CancelDelayGesture();
+    }
+
+    private void DelayGestureDeactivated(object? sender, EventArgs e) => CancelDelayGesture();
+
+    private void CancelDelayGesture()
+    {
+        var pointer = _delayGesturePointer;
+        var slider = _delayGestureSlider;
+        _delayGesturePointer = null;
+        _delayGestureSlider = null;
+        _delayGestureDragging = false;
+        if (_delayGestureRoot is { } root)
+        {
+            root.RemoveHandler(PointerMovedEvent, DelayGestureMoved);
+            root.RemoveHandler(PointerReleasedEvent, DelayGestureReleased);
+            root.RemoveHandler(PointerPressedEvent, DelayGestureOtherPointerPressed);
+            if (root is Window window) window.Deactivated -= DelayGestureDeactivated;
+        }
+        _delayGestureRoot = null;
+        if (slider is not null && pointer?.Captured == slider) pointer.Capture(null);
+    }
+
+    private static void DelaySliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (sender is Slider slider && ReferenceEquals(e.Source, slider))
+            LogDelaySlider(slider, $"slider-value old={e.OldValue} new={e.NewValue}");
+    }
+
+    private void DelaySliderLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (sender is not Slider slider || App.DelayDiagnosticLog is null) return;
+        var root = TopLevel.GetTopLevel(slider);
+        var position = root is null ? null : slider.TranslatePoint(new Point(), root);
+        if (position is not Point point) return;
+        var rect = new Rect(point, slider.Bounds.Size);
+        if (_delaySliderLayouts.TryGetValue(slider, out var previous) && previous == rect) return;
+        _delaySliderLayouts[slider] = rect;
+        LogDelaySlider(slider, $"layout x={rect.X:F1} y={rect.Y:F1} width={rect.Width:F1} height={rect.Height:F1} visible={slider.IsEffectivelyVisible}");
     }
 
     private void StepDragPressed(object? sender, PointerPressedEventArgs e)

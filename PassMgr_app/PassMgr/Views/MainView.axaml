@@ -882,7 +882,7 @@
                          FontSize="12" TextWrapping="Wrap" />
             </StackPanel>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBlock Text="{Binding DeviceManagerModeText}" Foreground="{DynamicResource SecondaryTextBrush}"
+              <TextBlock Text="{Binding DeviceManagerModeText}"
                          FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" />
               <ToggleSwitch Grid.Column="1" Classes="device-setting" HorizontalAlignment="Right"
                             IsChecked="{Binding AutomaticSelection}" IsEnabled="{Binding CanChangeSelectionMode}"
@@ -1399,7 +1399,8 @@
                         </Grid>
                         <Slider Value="{Binding DelaySliderValue, Mode=TwoWay}" Minimum="100" Maximum="5000"
                                 TickFrequency="100" SmallChange="100" IsSnapToTickEnabled="True"
-                                TickPlacement="BottomRight" HorizontalAlignment="Stretch" />
+                                TickPlacement="BottomRight" HorizontalAlignment="Stretch"
+                                Loaded="DelaySliderLoaded" Unloaded="DelaySliderUnloaded" />
                         <Grid ColumnDefinitions="8.16*,10.2*,30.6*,51*">
                           <TextBlock Text="100" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12"
                                      HorizontalAlignment="Left" />

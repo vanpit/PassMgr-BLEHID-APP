@@ -27,6 +27,35 @@ public sealed class ReceivePresentationTests : IDisposable
     public void Dispose() => _session.Dispose();
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task DeviceSelectionModeUsesSameTextColorAsAdjacentSettings(bool light) => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, null, null) { Unlocked = true, DeviceManagerOpen = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window
+        {
+            Width = 440, Height = 750, Content = view,
+            RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark
+        };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
+            var mode = texts.Single(text => text.Text == "Automatyczny wybór dongla");
+            var adjacent = texts.Single(text => text.Text == "Opóźnienie wpisywania");
+            Assert.Equal(((ISolidColorBrush)adjacent.Foreground!).Color, ((ISolidColorBrush)mode.Foreground!).Color);
+            vm.AutomaticSelection = false;
+            Assert.Equal("Ręczny wybór", mode.Text);
+            Assert.Equal(((ISolidColorBrush)adjacent.Foreground!).Color, ((ISolidColorBrush)mode.Foreground!).Color);
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Theory]
     [InlineData(320)]
     [InlineData(360)]
     public Task DiagnosticsButtonFitsNarrowScreenAndKeepsFooterStable(double width) => _session.Dispatch(async () =>

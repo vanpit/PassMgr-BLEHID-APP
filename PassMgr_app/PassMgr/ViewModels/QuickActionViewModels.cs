@@ -43,6 +43,10 @@ public partial class QuickActionViewModel : ObservableObject
 public partial class QuickActionStepViewModel : ObservableObject
 {
     private readonly MainViewModel _owner;
+    private static long _nextDiagnosticId;
+    private bool _settingDelayFromSlider;
+    public long DelayDiagnosticId { get; } = System.Threading.Interlocked.Increment(ref _nextDiagnosticId);
+    public int DelayDiagnosticIndex => _owner.QuickActionSteps.IndexOf(this);
     [ObservableProperty] public partial string StepType { get; set; } = "KEY";
     [ObservableProperty] public partial string Key { get; set; } = "A";
     [ObservableProperty] public partial bool Ctrl { get; set; }
@@ -59,7 +63,10 @@ public partial class QuickActionStepViewModel : ObservableObject
         set
         {
             var snapped = Math.Clamp(Math.Round(value / 100, MidpointRounding.AwayFromZero) * 100, 100, 5000);
-            DelayMs = (decimal)snapped;
+            App.DelayDiagnosticLog?.Invoke($"step={DelayDiagnosticId} index={DelayDiagnosticIndex} slider-binding input={value} snapped={snapped} current={DelayMs}");
+            _settingDelayFromSlider = true;
+            try { DelayMs = (decimal)snapped; }
+            finally { _settingDelayFromSlider = false; }
         }
     }
 
@@ -99,7 +106,11 @@ public partial class QuickActionStepViewModel : ObservableObject
     partial void OnShiftChanged(bool value) => OnPropertyChanged(nameof(ShortcutPreview));
     partial void OnWinChanged(bool value) => OnPropertyChanged(nameof(ShortcutPreview));
     partial void OnIndexChanged(int value) => OnPropertyChanged(nameof(Number));
-    partial void OnDelayMsChanged(decimal? value) => OnPropertyChanged(nameof(DelaySliderValue));
+    partial void OnDelayMsChanged(decimal? oldValue, decimal? newValue)
+    {
+        App.DelayDiagnosticLog?.Invoke($"step={DelayDiagnosticId} index={DelayDiagnosticIndex} DelayMs old={oldValue} new={newValue} source={(_settingDelayFromSlider ? "slider-binding" : "numeric-binding-or-model")}");
+        OnPropertyChanged(nameof(DelaySliderValue));
+    }
 
     public QuickActionStep ToStep()
     {
