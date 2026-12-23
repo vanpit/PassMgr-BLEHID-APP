@@ -48,9 +48,9 @@ danych do ustawień globalnych.
 
 Przycisk **Diagnostyka** otwiera raport ośmiu sekcji CDC. Odczyt następuje
 po otwarciu oraz po wybraniu **Odśwież**; raport można skopiować. Niedostępne
-sekcje i pola są oznaczane zamiast zastępowania ich zerami. Firmware nie
-udostępnia własnego numeru wersji, dlatego raport pokazuje dostępne wersje
-protokołu. Diagnostyka nie zeruje liczników ani nie zmienia ustawień dongla.
+sekcje i pola są oznaczane zamiast zastępowania ich zerami. Raport pokazuje
+wersję firmware i dostępne wersje protokołów, jeśli dongiel je udostępnia.
+Diagnostyka nie zeruje liczników ani nie zmienia ustawień dongla.
 
 VID i PID edytuje się jako cztery cyfry HEX (wartości `0001`–`FFFE`). Zmiany
 oraz blokady pozostają lokalne do czasu wybrania **Zapisz**; **Anuluj** je
@@ -383,7 +383,7 @@ hasłem i włącz ją ponownie. Przycisk **Wyłącz biometrię** usuwa lokalną 
 hasła i klucz, nie usuwa sejfu.
 Przycisk **Zablokuj** zamyka sejf; automatyczna blokada po przejściu w tło
 nie jest jeszcze zaimplementowana. Część danych podczas pracy znajduje się
-w pamięci procesu. Zrzuty ekranu na Androidzie są dozwolone.
+w pamięci procesu. Zrzuty i nagrywanie ekranu są domyślnie blokowane.
 To prototyp, nie audytowany menedżer haseł.
 
 Obsługę KDBX zapewnia `pt.KeePassLibStd`, nieoficjalny port KeePassLib na

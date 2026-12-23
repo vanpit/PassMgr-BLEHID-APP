@@ -17,32 +17,51 @@ oknie komputera.
 
 ![WAŻNE — nowe parowanie BLE uruchamia przycisk BOOT na donglu. Naciśnij go, aby otworzyć 60-sekundowe okno parowania; kod pojawi się na ekranie urządzenia. Tryb nie uruchamia się automatycznie.](./assets/pairing-warning-pl.svg)
 
-- Lokalny sejf KDBX 4 chroniony hasłem głównym; można eksportować zaszyfrowaną
-  kopię. Nie ma mechanizmu odzyskiwania zapomnianego hasła.
-- Dodawanie, wyszukiwanie i edycja wpisów, generator haseł oraz opcjonalne
-  odblokowywanie biometryczne na obsługiwanych urządzeniach z Androidem 9+.
-- Parowanie BLE z kodem wyświetlanym na donglu; po połączeniu porównaj jego
-  identyfikator w aplikacji i na ekranie urządzenia. Aplikacja wybiera pierwszy
-  znaleziony dongiel PassMgr — nie używaj jej w otoczeniu z wieloma
-  niezweryfikowanymi urządzeniami.
-- Wpisywanie loginu i hasła albo samego hasła. Protokół obsługuje wyłącznie
-  drukowalne znaki ASCII, a komputer docelowy musi używać układu klawiatury US.
-- Szuflada **Wyślij tekst** w aktualnej aplikacji pozwala wpisać dłuższy tekst i wykonać makra
-  klawiaturowe `{{@SRT:...}}`, zależnie od możliwości dongla. Zobacz
-  [instrukcję aplikacji](./PassMgr_app/README.md#wyślij-tekst) i
-  [pełną specyfikację formatu](./PassMgr_app/shortcuts.md#polski).
-- Automatyczna blokada sejfu po przejściu aplikacji w tło nie jest jeszcze
-  zaimplementowana. Odinstalowanie aplikacji usuwa lokalny sejf; wcześniej
-  wyeksportuj kopię i zachowaj hasło główne.
+- **Sejf i wpisy:** KDBX 4 z hasłem głównym, eksport i przywracanie kopii,
+  opcjonalna biometria od Androida 9 oraz domyślna ochrona przed zrzutami i
+  nagrywaniem ekranu. Generator może zapamiętać długość i pulę znaków osobno
+  dla każdego wpisu; po zapisaniu wygenerowanego hasła można użyć poprzedniego.
+  Sejf nadal wymaga ręcznej blokady; wyeksportuj kopię
+  przed odinstalowaniem aplikacji. Zapomnianego hasła głównego nie da się odzyskać.
+- **Wpisywanie i szybkie akcje:** do pięciu przypiętych schematów na wpis,
+  z kolejnością zmienianą przeciąganiem, oraz do pięciu konfigurowalnych szybkich
+  akcji (klawisze, skróty, opóźnienia i tekst). Karty wpisów i szybkie akcje
+  mają własne kolory. Login i hasło nadal wymagają drukowalnego ASCII i
+  układu klawiatury US.
+- **Szuflada Wyślij tekst:** import przez Androidowe **Udostępnij** lub
+  schowek, biblioteka tekstów zapisywana w szyfrowanym sejfie, opcjonalny
+  ENTER na końcu i zapamiętywany odstęp od 5 ms na zgodnym donglu. Polskie
+  znaki wymagają obsługi prawego Alt i układu Polski programisty (lub
+  zgodnego). Zobacz [instrukcję szuflady](./PassMgr_app/README.md#wyślij-tekst)
+  oraz [format makr `{{@SRT:...}}`](./PassMgr_app/shortcuts.md#polski).
+- **Wiele dongli:** jawne dodawanie i parowanie, własne nazwy, wybór ręczny
+  lub automatyczny na podstawie siły sygnału oraz ponowne łączenie. Aplikacja
+  używa jednego aktywnego dongla; gotowe połączenie może pozostać w tle do
+  120 sekund, ale bez nowych transmisji. Po połączeniu porównaj identyfikator
+  w aplikacji i na ekranie dongla.
+- **Ustawienia dongla i diagnostyka:** wersje firmware, BLE i USB CDC, zmiana
+  USB VID/PID, blokada nowych parowań lub zdalnego wejścia w bootloader,
+  przegląd i usuwanie parowań, raport i konfigurowalne logowanie CDC. Zmiana
+  VID/PID wymaga ponownego podłączenia USB.
+- **Odbiór z komputera:** USB CDC 1.4 przesyła tekst UTF-8 do bufora
+  odbiorczego w aplikacji przez BLE. ACK/NAK informuje o przyjęciu lub
+  odrzuceniu ramki przez dongiel, nie o odebraniu jej przez telefon.
+  Zobacz [opis kanału odbiorczego](./PassMgr_app/README.md#ręczny-kanał-odbiorczy-usb-cdc-14).
+- **AI Shell:** integracja z LM Studio dla lokalnych sesji PowerShell i Bash,
+  ze wskaźnikami pracy modelu i kontekstu, regulowanym czasem oczekiwania,
+  zatrzymaniem i ponowieniem zapytania do modelu bez ponawiania polecenia.
+  Sesja pozostaje przypisana do tego samego dongla, także po rozłączeniu.
+  Zobacz [opis AI Shell](./PassMgr_app/README.md#ai-shell-i-lm-studio).
+- **Nowy interfejs 0.8.8:** odświeżone karty, panele i komunikaty; w AI Shell
+  osobne style dla poleceń, wyników, odpowiedzi modelu i komunikatów technicznych.
 
 ### Pobieranie i instalacja
 
-W [wydaniu 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-znajduje się archiwum z firmware, APK oraz osobnymi instrukcjami wgrywania
-firmware i instalowania aplikacji po polsku i angielsku. APK wymaga Androida
-7.0+ oraz architektury **arm64-v8a**. Jest podpisany kluczem debugowym, nie
-produkcyjnym: aktualizacja wymaga tego samego klucza. Zmiana podpisu może
-wymagać odinstalowania aplikacji i wcześniejszego eksportu sejfu.
+[Wydanie 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8)
+zawiera APK 0.8.8 (kod 808), firmware 0.2.0 (BLE 1.0, EXT i USB CDC 1.4)
+oraz instrukcje TXT po polsku i angielsku. APK wymaga Androida 7.0+
+i architektury **arm64-v8a**. Do aktualizacji wymagany jest ten sam klucz
+podpisu debugowego; przed ewentualną reinstalacją wyeksportuj sejf.
 
 #### Instalacja firmware na T-Dongle-S3 (Windows)
 
@@ -52,7 +71,7 @@ dane i parowania. Jeśli PassMgr jest już zainstalowany, użyj aktualizacji
 opisanej poniżej zamiast ponownego wgrywania pełnego obrazu.
 
 1. Pobierz `PassMgr-0.1-alpha.zip` z [wydania 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-   i rozpakuj archiwum. Zawiera ono plik `firmware-full.bin`.
+   i rozpakuj archiwum. Zawiera ono plik `firmware-full.bin`. Po pierwszym wgraniu zaktualizuj firmware do wersji z paczki 0.8.8, jak opisano poniżej.
 2. Zainstaluj [Python 3 dla Windows](https://www.python.org/downloads/windows/).
    Otwórz PowerShell i zainstaluj narzędzie do wgrywania:
 
@@ -77,12 +96,12 @@ opisanej poniżej zamiast ponownego wgrywania pełnego obrazu.
    wciskania BOOT. Powinien uruchomić się ekran; numer portu może się zmienić.
 
 **Aktualizacja istniejącej instalacji:** pobierz i rozpakuj
-`PassMgr-0.1.2-alpha.zip` z [wydania 0.1.2-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1.2-alpha).
-Wykonaj kroki 2–5 powyżej, ale otwórz folder zawierający `firmware.bin`
+`PassMgr-0.8.8.zip` z [wydania 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8).
+Wykonaj kroki 2–5 powyżej, ale otwórz folder zawierający `PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin`
 i w kroku 4 użyj poniższego polecenia z właściwym numerem portu:
 
 ```powershell
-py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 firmware.bin
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin
 ```
 
 Aktualizacja nie nadpisuje NVS, gdzie zapisane są parowania BLE. Nie używaj
@@ -102,7 +121,7 @@ Aktualizacja nie nadpisuje NVS, gdzie zapisane są parowania BLE. Nie używaj
 
    ```powershell
    & "C:\platform-tools\adb.exe" devices
-   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.1-alpha-arm64.apk
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.8-arm64-signed.apk
    ```
 
    Telefon musi mieć status `device`, a nie `unauthorized` lub `offline`.
@@ -140,31 +159,52 @@ password into the computer's active window.
 
 ![IMPORTANT — BLE pairing is enabled with the BOOT button on the dongle. Press it to open a 60-second pairing window; the passkey appears on the device display. Pairing mode does not start automatically.](./assets/pairing-warning-en.svg)
 
-- A local KDBX 4 vault protected by a master password, with encrypted backup
-  export. A forgotten master password cannot be recovered.
-- Add, search and edit entries, generate passwords, and optionally unlock
-  using biometrics on supported devices running Android 9+.
-- BLE pairing uses a code displayed on the dongle. After connecting, compare
-  its identifier in the app and on the device display. The app selects the
-  first PassMgr dongle found; do not use it around multiple unverified devices.
-- Type a username and password or just a password. The protocol supports
-  printable ASCII only, and the target computer must use a US keyboard layout.
-- The **Send text** drawer in the current app types longer text and executes `{{@SRT:...}}`
-  keyboard macros, subject to dongle capabilities. See the
-  [app instructions](./PassMgr_app/README.md#wyślij-tekst) (Polish) and the
-  [full format specification](./PassMgr_app/shortcuts.md#english).
-- Automatic vault locking when the app goes into the background is not yet
-  implemented. Uninstalling the app deletes the local vault; export a backup
-  and keep the master password first.
+- **Vault and entries:** master-password-protected KDBX 4, backup export and
+  restore, optional biometrics on Android 9+, and screen capture and recording
+  protection enabled by default. The password generator can remember length
+  and character choices per entry. After saving a generated password, the
+  previous password remains available. Vault locking remains manual; export a
+  backup before uninstalling. A forgotten master password cannot be recovered.
+- **Typing and quick actions:** pin up to five typing schemes per entry,
+  reorder them by dragging, and configure up to five quick actions with keys,
+  shortcuts, delays, and text. Entry cards and quick actions have their own
+  colors. Usernames and passwords still require printable ASCII and a US
+  keyboard layout.
+- **Send text drawer:** import via Android **Share** or the clipboard, save
+  reusable text in the encrypted vault, optionally press ENTER at the end,
+  and remember a key interval as low as 5 ms on compatible dongles. Polish
+  characters require Right Alt support and the Polish (Programmers) layout
+  or an equivalent. See the [drawer guide](./PassMgr_app/README.md#wyślij-tekst)
+  (Polish) and the [`{{@SRT:...}}` macro format](./PassMgr_app/shortcuts.md#english).
+- **Multiple dongles:** explicitly add and pair devices, name them, and
+  select one manually or automatically by signal strength. The app uses one
+  active dongle and reconnects when possible. A ready connection can survive
+  in the background for up to 120 seconds without starting new transfers.
+  Compare the dongle ID in the app and on the device display after connecting.
+- **Dongle settings and diagnostics:** firmware, BLE and USB CDC versions,
+  USB VID/PID, pairing and remote bootloader locks, bond listing and removal,
+  a diagnostic report, and configurable CDC logging. Reconnect USB after
+  changing VID/PID.
+- **Receive text from the computer:** USB CDC 1.4 carries UTF-8 text via BLE
+  to the app's receive buffer. ACK/NAK indicates whether the dongle accepted
+  the frame, not whether the phone received it. See the
+  [receive channel guide](./PassMgr_app/README.md#ręczny-kanał-odbiorczy-usb-cdc-14) (Polish).
+- **AI Shell:** LM Studio integration for local PowerShell and Bash sessions,
+  with model activity and context indicators, a configurable timeout, stop,
+  and model-query retry without replaying the computer command. The session
+  stays pinned to the same dongle across reconnects. See the
+  [AI Shell guide](./PassMgr_app/README.md#ai-shell-i-lm-studio) (Polish).
+- **Redesigned 0.8.8 interface:** refreshed cards, panels, and status messages,
+  with separate AI Shell styles for commands, results, model replies, and
+  technical messages.
 
 ### Download and installation
 
-[Release 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-contains one archive with the firmware, APK, and separate firmware flashing
-and app installation instructions in Polish and English. The APK requires
-Android 7.0+ and **arm64-v8a**. It is signed with a debug key, not a production
-key: updates require the same key. Changing signatures may require
-uninstalling the app, so export the vault first.
+[Release 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8)
+includes APK 0.8.8 (code 808), firmware 0.2.0 (BLE 1.0, EXT and USB CDC 1.4),
+and instructions in Polish and English. The APK requires Android 7.0+ and
+**arm64-v8a**. Updates require the same debug signing key; export the vault
+before reinstalling if the signature differs.
 
 #### Install firmware on the T-Dongle-S3 (Windows)
 
@@ -174,7 +214,7 @@ and pairings. If PassMgr is already installed, use the update procedure below
 instead of flashing the full image again.
 
 1. Download `PassMgr-0.1-alpha.zip` from [release 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-   and extract it. It contains `firmware-full.bin`.
+   and extract it. It contains `firmware-full.bin`. After the initial flash, update to the firmware in the 0.8.8 archive as described below.
 2. Install [Python 3 for Windows](https://www.python.org/downloads/windows/).
    Open PowerShell and install the flashing tool:
 
@@ -198,12 +238,12 @@ instead of flashing the full image again.
    BOOT. Its display should start; the port number may change.
 
 **Updating an existing installation:** download and extract
-`PassMgr-0.1.2-alpha.zip` from [release 0.1.2-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1.2-alpha).
-Follow steps 2–5 above, but open the folder containing `firmware.bin` and
+`PassMgr-0.8.8.zip` from [release 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8).
+Follow steps 2–5 above, but open the folder containing `PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin` and
 use the following command in step 4 with the correct port number:
 
 ```powershell
-py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 firmware.bin
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin
 ```
 
 The update does not overwrite NVS, where BLE pairings are stored. Do not use
@@ -223,7 +263,7 @@ The update does not overwrite NVS, where BLE pairings are stored. Do not use
 
    ```powershell
    & "C:\platform-tools\adb.exe" devices
-   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.1-alpha-arm64.apk
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.8-arm64-signed.apk
    ```
 
    The phone must appear as `device`, not `unauthorized` or `offline`. If
