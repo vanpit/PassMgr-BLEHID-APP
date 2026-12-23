@@ -1816,7 +1816,7 @@
       </Border>
     </Grid>
   <Grid IsVisible="{Binding AiShellOpen}" Background="{DynamicResource AppBackgroundBrush}">
-    <views:MatrixRain IsVisible="{Binding AiShellOpen}"
+    <views:MatrixRain IsVisible="{Binding AiShellOpen}" IsAnimationPaused="True"
                       IsEnabled="{DynamicResource MatrixRainVisible}" IsHitTestVisible="False" />
     <InputPaneAwareDecorator Behavior="Resize">
       <Border Classes="luminous-panel" Margin="8" MaxWidth="720" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
