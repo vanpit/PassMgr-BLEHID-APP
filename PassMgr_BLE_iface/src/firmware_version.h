@@ -1,3 +1,4 @@
 #pragma once
 
-constexpr const char* kFirmwareVersion = "0.1.0";
+#define PASSMGR_FIRMWARE_VERSION "0.2.0"
+constexpr char kFirmwareVersion[] = PASSMGR_FIRMWARE_VERSION;

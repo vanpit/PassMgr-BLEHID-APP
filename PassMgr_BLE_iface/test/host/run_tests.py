@@ -38,7 +38,7 @@ def main():
             section("bool queueUsbCdcLine", "void logUsbRxDiagnostic"),
             '#include "nvs_guard.cpp"',
             section("std::atomic<uint16_t> keyIntervalMs", "std::atomic<uint16_t> connectionHandle"),
-            section("void displayStatus()", "// --- LCD power management"),
+            section("constexpr uint32_t kLcdTypingHoldMs", "// --- LCD power management"),
             section("void showLcdNotice(", "void serviceLcdWake("),
             section("void wipeMemory(", "void clearTypeTransferLocked("),
             section("void clearTypeTransferLocked(", "bool queueTypeJob("),

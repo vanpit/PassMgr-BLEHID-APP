@@ -22,6 +22,63 @@ public static class CdcDiagnostics
         new[] { "droppedLogs", "flushDeferred", "clearDeferred", "invalidLines", "partialExpired" }
     };
 
+    // Bit positions are defined in the firmware's CDC diagnostics documentation.
+    private static readonly string[] BootBusyReasons =
+    {
+        "mutex CPU zajęty", "trwa komenda BLE", "mutex transferu zajęty", "mutex RX zajęty",
+        "bootloader już zażądany", "trwa wpisywanie HID", "zadanie HID w kolejce",
+        "trwa składanie fragmentów", "odbiór USB włączony", "wiadomość RX oczekuje na odbiór",
+        "parser poza stanem nagłówka", "niepełny nagłówek RX", "zatrzaśnięta blokada usbRxBootUnsafe"
+    };
+
+    private static void AppendBootDiagnostics(StringBuilder report, JsonElement root)
+    {
+        report.AppendLine("Zdalny bootloader:");
+        if (!TryReadUInt(root, "bootBusyMask", out var mask))
+        {
+            report.AppendLine("  Szczegóły odmowy: niedostępne.");
+            return;
+        }
+
+        if (mask == 0)
+        {
+            report.AppendLine("  Brak zapisanej odmowy BUSY od uruchomienia.");
+        }
+        else
+        {
+            var session = TryReadUInt(root, "bootBusySession", out var number)
+                ? number.ToString(CultureInfo.InvariantCulture) : "niedostępna";
+            report.AppendLine($"  Ostatnia odmowa: sesja CDC {session}, bootBusyMask=0x{mask:X}.");
+            for (var bit = 0; bit < BootBusyReasons.Length; ++bit)
+                if ((mask & (1u << bit)) != 0)
+                    report.AppendLine("  - " + BootBusyReasons[bit]);
+            var unknown = mask & ~((1u << BootBusyReasons.Length) - 1);
+            if (unknown != 0)
+                report.AppendLine($"  - Nieznane bity: 0x{unknown:X}.");
+            if ((mask & 0xFu) != 0)
+                report.AppendLine("  Nie sprawdzono warunków za miejscem odmowy.");
+        }
+
+        var cause = TryReadUInt(root, "bootUnsafeCause", out var value) ? value switch
+        {
+            0 => "nie została ustawiona",
+            1 => "za długi nagłówek ramki RX",
+            2 => "niepoprawny nagłówek lub długość ramki RX",
+            3 => "timeout niepełnej ramki RX",
+            4 => "przepełnienie RX",
+            5 => "koniec sesji CDC w trakcie ramki",
+            _ => $"nieznana przyczyna ({value})"
+        } : "niedostępna";
+        report.AppendLine("  Pierwsza przyczyna usbRxBootUnsafe: " + cause + ".");
+    }
+
+    private static bool TryReadUInt(JsonElement root, string name, out uint value)
+    {
+        value = 0;
+        return root.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.Number &&
+               item.TryGetUInt32(out value);
+    }
+
     public static byte[] Request(uint id, int section)
     {
         if (id == 0) throw new ArgumentOutOfRangeException(nameof(id));
@@ -86,6 +143,7 @@ public static class CdcDiagnostics
                         ? item.GetRawText() : "nieprawidłowa wartość";
                 report.AppendLine(field + ": " + value);
             }
+            if (section == 5 && error is null) AppendBootDiagnostics(report, root);
         }
         return report.ToString().TrimEnd();
     }

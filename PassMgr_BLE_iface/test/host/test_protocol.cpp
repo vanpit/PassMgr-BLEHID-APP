@@ -78,6 +78,7 @@ void reset() {
   clearTypeTransferLocked();
   hasActiveJob = false;
   typing = false;
+  lcdTypingHold = false;
   abortTyping = false;
   cancelRequested = false;
   connected = true;
@@ -97,6 +98,8 @@ void reset() {
   bootReplySentMs = 0;
   bootReplySent = false;
   usbRxBootUnsafe = false;
+  bootDiagnostics = {};
+  mockBootBusyMutex = -1;
   mockCdcConnected = true;
   mockCdcWriteLimit = SIZE_MAX;
   mockCdcWriteAvailable = 64;
@@ -1389,6 +1392,42 @@ void testUsbRxAckNakAndSessionRetention() {
   assert(usbRxPending && Serial.output.empty());
 }
 
+void testBootBusyDiagnostics() {
+  const auto expectBusy = [](uint16_t reasons) {
+    const uint32_t rejectedSession = usbCdcSession.load();
+    Serial.output.clear();
+    feedAndService("PASSMGR-BOOTLOADER\n");
+    serviceBootReplyAndTx();
+    assert(Serial.output == "PASSMGR-ERROR BUSY\n" && !bootloaderRequested.load());
+    assert(bootDiagnostics.busyMask == reasons && bootDiagnostics.busySession == rejectedSession);
+  };
+  reset();
+  for (const auto& guard : {std::pair{cpuMutex, BootBusyCpuMutex},
+                           std::pair{typeTransferMutex, BootBusyTransferMutex},
+                           std::pair{usbRxMutex, BootBusyRxMutex}}) {
+    mockBootBusyMutex = guard.first;
+    expectBusy(guard.second);
+  }
+  mockBootBusyMutex = -1;
+  cpuCommandInProgress = true;
+  expectBusy(BootBusyCpuCommand);
+  cpuCommandInProgress = false;
+
+  // A malformed frame while RX is disabled latches the cause without a NAK.
+  feedAndService("PASSMGR-RX 1 invalid\n");
+  assert(bootDiagnostics.unsafeCause == BootUnsafeCause::InvalidLength);
+  usbRxOverflow = true;
+  serviceUsbSerialRx();
+  assert(bootDiagnostics.unsafeCause == BootUnsafeCause::InvalidLength);
+  observeUsbCdcSessionEnd();
+  serviceRxAndTx();
+  handleUsbRxDisable(1);
+  assert(!usbRxEnabled && !usbRxPending && usbRxParserState == UsbRxParserState::Header);
+  expectBusy(BootBusyRxUnsafe);
+  enableUsbRx();
+  expectBusy(BootBusyRxUnsafe | BootBusyRxEnabled);
+}
+
 void testUsbBootloaderCommand() {
   reset();
   connected.store(false);
@@ -1965,7 +2004,7 @@ void testCdcLoggingSetting() {
   assert(!deviceSettings.cdcDiagnosticsEnabled() && deviceSettings.current().usbVid == 4444);
   command(R"({"v":1,"id":4294967295,"op":"deviceSettingsGet","group":"pairing"})");
   auto reply = readJson(lastJson);
-  assert(reply["firmwareVersion"] == "0.1.0");
+  assert(reply["firmwareVersion"] == "0.2.0");
   assert(reply["settings"]["cdcDiagnosticsEnabled"] == false && lastJson.size() <= 480);
   assert(!logUsbCdc("disabled"));
   feedAndService("PASSMGR-PING\n");
@@ -2182,6 +2221,10 @@ void testUsbCdcDiagnostics() {
     if (section == 0) assert(reply["loopIterations"] == UINT32_MAX);
     if (section == 1) assert(reply["txFaulted"] == true && reply["dtr"] == false);
     if (section == 2) assert(reply["pending"] == true && reply["pendingBytes"] == 16);
+    if (section == 5) {
+      assert(reply["bootBusyMask"] == 0 && reply["bootBusySession"] == 0);
+      assert(reply["bootUnsafeCause"] == 0);
+    }
   }
   assert(mockCpuAcquires == 0 && snapshot() == before);
   assert(usbRxEnabled && usbRxPending && usbCdcTxFaulted && mockCdcPaused);
@@ -2199,6 +2242,10 @@ void testUsbCdcDiagnostics() {
   mockCriticalAvailable = true;
   reply = query(8);
   assert(reply["ok"] == false && reply["code"] == "invalid_section");
+  mockMtu = 150;
+  reply = query(5);
+  assert(reply["ok"] == true && reply["parserTimeouts"] == 0);
+  assert(reply["bootBusyMask"].isNull() && reply["bootUnsafeCause"].isNull());
   mockMtu = 100;
   reply = query(0);
   assert(reply["ok"] == false && reply["code"] == "mtu_too_small");
@@ -2206,6 +2253,49 @@ void testUsbCdcDiagnostics() {
   mockSecure = false;
   query(0);
   assert(events.back() == "authentication_required");
+}
+
+void testLcdTypingPresentation() {
+  reset();
+  lastDisplayedState = UINT16_MAX;
+  lastDisplayedInterval = UINT16_MAX;
+  displayStatus();
+  assert(lastDisplayedState == 2);
+  const std::string footer = std::string("FW ") + kFirmwareVersion;
+  assert(display.text.find(footer) == display.text.rfind(footer));
+  assert(display.text.find(footer) != std::string::npos);
+
+  typing = true;
+  displayStatus();
+  assert(lastDisplayedState == 3);
+  clockMs = UINT32_MAX - 100;
+  finishTyping(true, "completed");
+  assert(!typing.load());
+  clockMs += 499;
+  displayStatus();
+  assert(lastDisplayedState == 3);
+
+  typing = true;
+  ++clockMs;
+  displayStatus();
+  assert(lastDisplayedState == 3);
+  finishTyping(true, "completed");
+  clockMs += 500;
+  displayStatus();
+  assert(lastDisplayedState == 2);
+  assert(display.text.find(footer) == display.text.rfind(footer));
+
+  finishTyping(true, "completed");
+  cancelRequested = true;
+  processTyping();
+  assert(!lcdShowsTyping(clockMs));
+  finishTyping(true, "completed");
+  connected = false;
+  assert(!lcdShowsTyping(clockMs));
+  connected = true;
+  assert(!lcdShowsTyping(clockMs));
+  finishTyping(false, "keyboard_write_failed");
+  assert(!lcdShowsTyping(clockMs));
 }
 
 int main() {
@@ -2217,6 +2307,7 @@ int main() {
   testAllKeys();
   testFragmentationAndLimits();
   testCancellation();
+  testLcdTypingPresentation();
   testDeviceSettings();
   testNvsInitPreservesData();
   testBondManagement();
@@ -2233,6 +2324,7 @@ int main() {
   testUsbRxFiveSecondInactivity();
   testUsbRxRecovery();
   testUsbBootloaderCommand();
+  testBootBusyDiagnostics();
   testRemoteBootloaderSetting();
   testPairingLock();
   testUsbCdcUnavailableAndCallbacks();

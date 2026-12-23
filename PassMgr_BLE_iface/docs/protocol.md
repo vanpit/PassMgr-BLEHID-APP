@@ -229,7 +229,7 @@ The separate `pairing` group contains:
 | `cdcDiagnosticsEnabled` | boolean | `false` | not required |
 
 The pairing read response also includes the independent `firmwareVersion`
-field (`"0.1.0"`). Older firmware may omit both this field and
+field (`"0.2.0"`). Older firmware may omit both this field and
 `cdcDiagnosticsEnabled`. Missing persisted settings default to `false` after
 an upgrade. The CDC setting takes effect immediately after a successful NVS
 write. Disabling it drops unstarted diagnostic lines and completes any partially
@@ -336,7 +336,7 @@ It is stable for the lifetime of that bond, not necessarily after re-pairing.
 peer identity, not its temporary over-the-air RPA. Both address and ID are
 sensitive identifiers; treat them accordingly.
 
-NimBLE-Arduino 2.6.0 does not store peer names in its bond records. A name is
+NimBLE-Arduino 2.6.1 does not store peer names in its bond records. A name is
 optional client-supplied metadata, never used for authorization. Set or clear
 one independently:
 
@@ -889,6 +889,23 @@ error envelope fits. Invalid sections return `invalid_section`.
 | 5 | `overflowEvents`, `interrupted`, `parserTimeouts` |
 | 6 | `queueFull`, `unavailable`, `shortWrites`, `zeroWrites`, `expired`, `cancelled` |
 | 7 | `droppedLogs`, `flushDeferred`, `clearDeferred`, `invalidLines`, `partialExpired` |
+
+Section 5 may also include these optional fields as a group when they fit the
+negotiated MTU:
+
+- `bootBusyMask`: reason bits for the last `PASSMGR-ERROR BUSY` since startup
+  (`0` means no recorded refusal). Bits 0–12, in order: CPU mutex, BLE command
+  in progress, type-transfer mutex, RX mutex, bootloader already requested,
+  HID typing, queued HID job, fragmented type transfer, RX enabled, pending RX
+  message, parser not in Header, partial header, and the `usbRxBootUnsafe` latch.
+  Bits 0–3 identify the first failed guard; checks after it were not performed.
+- `bootBusySession`: CDC session in which the rejected command was parsed;
+  ignore when the mask is zero. It is not necessarily the current session.
+- `bootUnsafeCause`: first reason for setting the latch since startup: `0` not
+  set, `1` overlong frame header, `2` invalid frame header or length, `3` timeout,
+  `4` RX overflow, or `5` CDC session ended in a frame. If overflow and session
+  end coincide, overflow takes precedence. This field describes the lifetime
+  of the latch and may originate in a different session than the last refusal.
 
 Parser values are 0 Header, 1 Body, 2 DiscardBody, 3 DiscardHeader, 4
 Quarantine. `txPaused` is the driver session-clear barrier; `txFaulted` is

@@ -12,6 +12,7 @@
 #include "firmware_version.h"
 #include "bond_management.h"
 #include "cdc_tx_guard.h"
+#include "boot_trace.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -24,6 +25,7 @@ USBCDC& passMgrSerial() {
   static USBCDC serial(0);
   return serial;
 }
+#undef Serial
 #define Serial passMgrSerial()
 
 namespace {
@@ -968,31 +970,91 @@ bool parseUsbRxHeader(const char* header, size_t length, size_t& totalBytes,
   return true;
 }
 
-void requestUsbBootloader(uint32_t now) {
-  bool accepted = false;
-  bool disabled = !deviceSettings.remoteBootloaderEnabled();
-  if (!disabled && xSemaphoreTake(cpuMutex, 0) == pdTRUE) {
-    disabled = !deviceSettings.remoteBootloaderEnabled();
-    if (!disabled && !cpuCommandInProgress.load() &&
-        xSemaphoreTake(typeTransferMutex, 0) == pdTRUE) {
-      if (xSemaphoreTake(usbRxMutex, 0) == pdTRUE) {
-        portENTER_CRITICAL(&jobMux);
-        const bool busy = bootloaderRequested.load() || typing.load() ||
-                          hasPendingJob || typeTransferActive ||
-                          usbRxEnabled.load() || usbRxPending ||
-                          usbRxParserState != UsbRxParserState::Header ||
-                          usbRxHeaderLength != 0 || usbRxBootUnsafe;
-        if (!busy) {
-          bootloaderRequested.store(true);
-          accepted = true;
-        }
-        portEXIT_CRITICAL(&jobMux);
-        xSemaphoreGive(usbRxMutex);
-      }
-      xSemaphoreGive(typeTransferMutex);
-    }
-    xSemaphoreGive(cpuMutex);
+enum BootBusyReason : uint16_t {
+  BootBusyCpuMutex = 1u << 0,
+  BootBusyCpuCommand = 1u << 1,
+  BootBusyTransferMutex = 1u << 2,
+  BootBusyRxMutex = 1u << 3,
+  BootBusyAlreadyRequested = 1u << 4,
+  BootBusyTyping = 1u << 5,
+  BootBusyPendingJob = 1u << 6,
+  BootBusyTypeTransfer = 1u << 7,
+  BootBusyRxEnabled = 1u << 8,
+  BootBusyRxPending = 1u << 9,
+  BootBusyRxParser = 1u << 10,
+  BootBusyRxHeader = 1u << 11,
+  BootBusyRxUnsafe = 1u << 12,
+};
+
+enum class BootUnsafeCause : uint8_t {
+  None, HeaderTooLong, InvalidLength, Timeout, Overflow, SessionEnd,
+};
+
+struct BootDiagnostics {
+  uint16_t busyMask = 0;
+  uint32_t busySession = 0;
+  BootUnsafeCause unsafeCause = BootUnsafeCause::None;
+};
+
+portMUX_TYPE bootDiagnosticsMux = portMUX_INITIALIZER_UNLOCKED;
+BootDiagnostics bootDiagnostics;
+
+// Called with usbRxMutex held. Like the latch, the cause lasts until restart.
+void markUsbRxBootUnsafe(BootUnsafeCause cause) {
+  if (!usbRxBootUnsafe) {
+    usbRxBootUnsafe = true;
+    portENTER_CRITICAL(&bootDiagnosticsMux);
+    bootDiagnostics.unsafeCause = cause;
+    portEXIT_CRITICAL(&bootDiagnosticsMux);
   }
+}
+
+void requestUsbBootloader(uint32_t now, uint32_t session) {
+  uint16_t busyMask = 0;
+  bool disabled = !deviceSettings.remoteBootloaderEnabled();
+  if (!disabled) {
+    if (xSemaphoreTake(cpuMutex, 0) != pdTRUE) {
+      busyMask = BootBusyCpuMutex;
+    } else {
+      disabled = !deviceSettings.remoteBootloaderEnabled();
+      if (!disabled) {
+        if (cpuCommandInProgress.load()) {
+          busyMask = BootBusyCpuCommand;
+        } else if (xSemaphoreTake(typeTransferMutex, 0) != pdTRUE) {
+          busyMask = BootBusyTransferMutex;
+        } else {
+          if (xSemaphoreTake(usbRxMutex, 0) != pdTRUE) {
+            busyMask = BootBusyRxMutex;
+          } else {
+            portENTER_CRITICAL(&jobMux);
+            if (bootloaderRequested.load()) busyMask |= BootBusyAlreadyRequested;
+            if (typing.load()) busyMask |= BootBusyTyping;
+            if (hasPendingJob) busyMask |= BootBusyPendingJob;
+            if (typeTransferActive) busyMask |= BootBusyTypeTransfer;
+            if (usbRxEnabled.load()) busyMask |= BootBusyRxEnabled;
+            if (usbRxPending) busyMask |= BootBusyRxPending;
+            if (usbRxParserState != UsbRxParserState::Header) busyMask |= BootBusyRxParser;
+            if (usbRxHeaderLength != 0) busyMask |= BootBusyRxHeader;
+            if (usbRxBootUnsafe) busyMask |= BootBusyRxUnsafe;
+            if (busyMask == 0) {
+              bootloaderRequested.store(true);
+            }
+            portEXIT_CRITICAL(&jobMux);
+            xSemaphoreGive(usbRxMutex);
+          }
+          xSemaphoreGive(typeTransferMutex);
+        }
+      }
+      xSemaphoreGive(cpuMutex);
+    }
+  }
+  if (busyMask != 0) {
+    portENTER_CRITICAL(&bootDiagnosticsMux);
+    bootDiagnostics.busyMask = busyMask;
+    bootDiagnostics.busySession = session;
+    portEXIT_CRITICAL(&bootDiagnosticsMux);
+  }
+  const bool accepted = !disabled && busyMask == 0;
   if (accepted) {
     keyboard.releaseAll();
   }
@@ -1053,7 +1115,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       sendUsbRxCdcLine("PASSMGR-PONG 1.4\n", session);
       logUsbRxDiagnostic("ping", '+');
     } else {
-      requestUsbBootloader(now);
+      requestUsbBootloader(now, session);
     }
     return;
   }
@@ -1068,7 +1130,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
         const bool frame = usbRxHeaderLength >= sizeof(kFramePrefix) - 1 &&
                            memcmp(usbRxHeader, kFramePrefix, sizeof(kFramePrefix) - 1) == 0;
         if (frame) {
-          usbRxBootUnsafe = true;
+          markUsbRxBootUnsafe(BootUnsafeCause::HeaderTooLong);
         }
         usbRxParserState = UsbRxParserState::DiscardHeader;
         usbRxDiscardOnly = true;
@@ -1096,7 +1158,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
       usbRxHeaderLength = 0;
       if (!valid) {
         if (lengthOverflow || frame) {
-          usbRxBootUnsafe = true;
+          markUsbRxBootUnsafe(BootUnsafeCause::InvalidLength);
           usbRxParserState = UsbRxParserState::Quarantine;
           usbRxDiscardOnly = true;
           usbRxLastActivityMs = now;
@@ -1243,7 +1305,7 @@ void serviceUsbRxTimeout() {
         usbRxParserState == UsbRxParserState::DiscardBody ||
         usbRxParserState == UsbRxParserState::Quarantine ||
         (prefixBytes != 0 && memcmp(usbRxHeader, kFramePrefix, prefixBytes) == 0)) {
-      usbRxBootUnsafe = true;
+      markUsbRxBootUnsafe(BootUnsafeCause::Timeout);
     }
     if (usbRxParserState == UsbRxParserState::Body && !usbRxPending &&
         !usbRxDiscardOnly) {
@@ -1283,7 +1345,7 @@ void serviceUsbSerialRx() {
                              (usbRxHeaderLength != 0 ||
                               usbRxParserState == UsbRxParserState::Body);
     if (usbRxParserState != UsbRxParserState::Header || overflow) {
-      usbRxBootUnsafe = true;
+      markUsbRxBootUnsafe(overflow ? BootUnsafeCause::Overflow : BootUnsafeCause::SessionEnd);
     }
     if (!usbRxPending) {
       clearUsbRxLocked();
@@ -1438,6 +1500,17 @@ void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t
       response["overflowEvents"] = usbCdcOverflows.load();
       response["interrupted"] = usbCdcInterrupted.load();
       response["parserTimeouts"] = usbCdcTimeouts.load();
+      portENTER_CRITICAL(&bootDiagnosticsMux);
+      const BootDiagnostics snapshot = bootDiagnostics;
+      portEXIT_CRITICAL(&bootDiagnosticsMux);
+      response["bootBusyMask"] = snapshot.busyMask;
+      response["bootBusySession"] = snapshot.busySession;
+      response["bootUnsafeCause"] = static_cast<uint8_t>(snapshot.unsafeCause);
+      if (mtu <= 3 || measureJson(response) > mtu - 3) {
+        response.remove("bootBusyMask");
+        response.remove("bootBusySession");
+        response.remove("bootUnsafeCause");
+      }
     } else if (section == 6) {
       response["queueFull"] = usbCdcTxQueueFull.load();
       response["unavailable"] = usbCdcTxUnavailable.load();
@@ -1820,6 +1893,22 @@ void drawPairingScreen(uint32_t now) {
   }
 }
 
+constexpr uint32_t kLcdTypingHoldMs = 500;
+bool lcdTypingHold = false;
+uint32_t lcdTypingEndedMs = 0;
+
+bool lcdShowsTyping(uint32_t now) {
+  if (!connected.load() || !authenticated.load() || abortTyping.load() ||
+      cancelRequested.load()) {
+    lcdTypingHold = false;
+    return false;
+  }
+  if (lcdTypingHold && now - lcdTypingEndedMs >= kLcdTypingHoldMs) {
+    lcdTypingHold = false;
+  }
+  return typing.load() || lcdTypingHold;
+}
+
 void displayStatus() {
   if (lcdNotice != LcdNotice::None) {
     if (millis() - lcdNoticeStartedMs < 2500) {
@@ -1857,9 +1946,10 @@ void displayStatus() {
     lastDisplayedInterval = UINT16_MAX;
   }
 
+  const bool showTyping = lcdShowsTyping(millis());
   uint16_t state = 0;
   if (connected.load()) {
-    state = authenticated.load() ? (typing.load() ? 3 : 2) : 1;
+    state = authenticated.load() ? (showTyping ? 3 : 2) : 1;
   } else if (!bleAdvertising.load()) {
     state = 4;
   }
@@ -1867,16 +1957,40 @@ void displayStatus() {
   if (state == lastDisplayedState && interval == lastDisplayedInterval) {
     return;
   }
+  const bool fullRedraw = lastDisplayedState == UINT16_MAX;
+  const bool stateChanged = state != lastDisplayedState;
+  const bool intervalChanged = interval != lastDisplayedInterval;
   lastDisplayedState = state;
   lastDisplayedInterval = interval;
 
-  display.fillScreen(TFT_BLACK);
-  display.setTextColor(TFT_WHITE, TFT_BLACK);
+  constexpr int16_t kMargin = 4;
+  constexpr int16_t kFooterY = 64;
+  constexpr char kLcdFirmwareLabel[] = "FW " PASSMGR_FIRMWARE_VERSION;
   display.setTextSize(1);
-  display.setCursor(4, 5);
-  display.print("PASSMGR  ");
-  display.setTextColor(TFT_CYAN, TFT_BLACK);
-  display.println(deviceId);
+  const int16_t versionX = display.width() - kMargin - display.textWidth(kLcdFirmwareLabel);
+  if (fullRedraw) {
+    display.fillScreen(TFT_BLACK);
+    display.setTextColor(TFT_WHITE, TFT_BLACK);
+    display.setCursor(kMargin, 5);
+    display.print("PASSMGR  ");
+    display.setTextColor(TFT_CYAN, TFT_BLACK);
+    display.println(deviceId);
+    display.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    display.setCursor(versionX, kFooterY);
+    display.print(kLcdFirmwareLabel);
+  }
+  if (fullRedraw || intervalChanged) {
+    display.fillRect(kMargin, kFooterY, versionX - kMargin, 8, TFT_BLACK);
+    display.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    display.setCursor(kMargin, kFooterY);
+    display.printf("Interval %u ms", interval);
+  }
+  if (!stateChanged) {
+    return;
+  }
+  if (!fullRedraw) {
+    display.fillRect(0, 25, display.width(), 23, TFT_BLACK);
+  }
 
   display.setCursor(4, 25);
   display.setTextColor(state == 2 ? TFT_GREEN : (state == 3 ? TFT_YELLOW : TFT_WHITE), TFT_BLACK);
@@ -1903,10 +2017,6 @@ void displayStatus() {
       }
       break;
   }
-
-  display.setCursor(4, 64);
-  display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  display.printf("Interval %u ms", keyIntervalMs.load());
 }
 
 // --- LCD power management -------------------------------------------------
@@ -3158,6 +3268,8 @@ void finishTyping(bool success, const char* resultCode) {
   activeTextIndex = 0;
   hasTypedKey = false;
   delayActive = false;
+  lcdTypingHold = success;
+  lcdTypingEndedMs = millis();
   typing.store(false);
   cancelRequested.store(false);
 
@@ -3192,6 +3304,7 @@ void startNextJob() {
 
 void processTyping() {
   if (abortTyping.exchange(false)) {
+    lcdTypingHold = false;
     clearPendingJob();
     if (hasActiveJob) {
       finishTyping(false, "disconnected");
@@ -3202,6 +3315,7 @@ void processTyping() {
   }
 
   if (cancelRequested.load()) {
+    lcdTypingHold = false;
     const uint32_t pendingRequestId = cancelPendingJob();
     if (hasActiveJob) {
       finishTyping(false, "cancelled");
@@ -3496,6 +3610,7 @@ extern "C" void passmgr_cdc_session_ended(void) {
 }
 
 void setup() {
+  bootTrace("setup.enter");
   Serial.enableReboot(false);
   Serial.begin(115200);
   cpuMutex = xSemaphoreCreateMutexStatic(&cpuMutexStorage);
@@ -3513,11 +3628,14 @@ void setup() {
     logUsbCdc("PassMgr RX: mutex initialization failed");
     abort();
   }
+  bootTrace("setup.mutexes.ready");
   Serial.onEvent(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, usbCdcEvent);
   if (!ensureActiveCpu()) {
     logUsbCdc("PassMgr CPU: startup at full frequency failed");
   }
+  bootTrace("setup.lcd.before");
   initializeDisplay();
+  bootTrace("setup.lcd.after");
 
   const uint64_t chipId = ESP.getEfuseMac();
   snprintf(deviceId, sizeof(deviceId), "%012llX",
@@ -3525,7 +3643,9 @@ void setup() {
   snprintf(deviceName, sizeof(deviceName), "%s%.6s",
            kDevicePrefix, deviceId + 6);
 
+  bootTrace("setup.settings.before");
   deviceSettings.load();
+  bootTrace("setup.settings.after");
   if (!deviceSettings.writable() || deviceSettings.needsRepair()) {
     logUsbCdc("PassMgr settings: defaults used; stored configuration unavailable or invalid");
   }
@@ -3535,15 +3655,20 @@ void setup() {
       !USB.productName(usbSettings.usbProduct)) {
     logUsbCdc("PassMgr USB configuration failed");
   }
-  if (!USB.begin()) {
+  bootTrace("setup.usb.begin.before");
+  const bool usbStarted = USB.begin();
+  bootTrace("setup.usb.begin.after", usbStarted);
+  if (!usbStarted) {
     logUsbCdc("PassMgr USB initialization failed");
   }
   keyboard.begin();
   logUsbCdc("PassMgr USB HID initialized");
+  bootTrace("setup.ble.before");
   initializeBluetooth();
   displayStatus();
   startLcdTimer(LCD_STARTUP_TIMEOUT_MS);
   initializeBootButton();
+  bootTrace("setup.end");
 }
 
 void loop() {
@@ -3571,8 +3696,12 @@ void loop() {
   updateLcdPower();
 
   static uint32_t lastDisplayUpdate = 0;
-  if (lcdIsOn() && millis() - lastDisplayUpdate >= 100) {
-    lastDisplayUpdate = millis();
+  const uint32_t now = millis();
+  const bool showTyping = lcdShowsTyping(now);
+  const bool lcdTypingChanged = lcdNotice == LcdNotice::None && !pairingModeActive.load() &&
+                                showTyping != (lastDisplayedState == 3);
+  if (lcdIsOn() && (lcdTypingChanged || now - lastDisplayUpdate >= 100)) {
+    lastDisplayUpdate = now;
     displayStatus();
   }
   delay(1);

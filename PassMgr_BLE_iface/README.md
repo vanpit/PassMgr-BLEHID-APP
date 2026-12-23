@@ -4,7 +4,7 @@ PlatformIO firmware for the LilyGo T-Dongle-S3. The Android password manager
 connects over encrypted BLE; the dongle presents as a USB HID keyboard to the
 computer.
 
-Firmware version: **0.1.0**. BLE protocol: **1.0**; protocol extension and
+Firmware version: **0.2.0**. BLE protocol: **1.0**; protocol extension and
 USB CDC protocol: **1.4**. These versions are independent.
 
 ## Build and flash
@@ -64,32 +64,50 @@ run the following in PowerShell. Replace `COM5` with the current USB
 Serial/JTAG bootloader port of the intended dongle:
 
 ```powershell
-& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" `
-  "$env:USERPROFILE\.platformio\packages\tool-esptoolpy\esptool.py" `
-  --chip esp32s3 --port COM5 --before no_reset --after watchdog_reset run
+& "$env:USERPROFILE\.platformio\packages\tool-esptool\esptool.exe" `
+  --chip esp32s3 --port COM5 --before no-reset --after watchdog-reset run
 ```
 
-This watchdog restart was verified on the T-Dongle-S3 with esptool 4.11.0.
 Windows may report a serial exception because the bootloader port disappears
 during the reset; this alone does not confirm success. Check that the normal
 CDC interface (`VID_303A&PID_1001&MI_01`) appears, possibly under a different
 COM number, and verify `PASSMGR-PING` / `PASSMGR-PONG 1.4` with DTR enabled,
-RTS disabled, and a 500 ms wait after opening. In the verified case COM5
-became COM6. If the application does not start, disconnect and reconnect the
-dongle without holding BOOT.
+RTS disabled, and a 500 ms wait after opening. If the application does not
+start, disconnect and reconnect the dongle without holding BOOT.
 
-The project includes its own board definition in `boards/` because the
-PlatformIO release used here does not ship LilyGo's `dongles3` board profile.
-`USE_FSPI_PORT` is required with TFT_eSPI 2.5.43 and the ESP32-S3 Arduino
-core: without it, display initialization accesses an invalid SPI register and
-the board repeatedly resets before USB starts.
+### Toolchain and local patches
 
-The resolved `espressif32@6.12.0` environment uses **Arduino-ESP32 2.0.17**
-(`framework-arduinoespressif32` package `3.20017.241212+sha.dcc1105b`) and its
-bundled **TinyUSB 0.16.0**. These versions were verified with PlatformIO package
-resolution, compiler include paths, `esp_arduino_version.h` and
-`tusb_option.h`. A separately installed Arduino-ESP32 3.2.0 is not used by this
-project. No framework or dependency upgrade is required for the CDC correction.
+The checked-in LilyGo T-Dongle-S3 profile describes 16 MiB flash without PSRAM.
+The YOLO-9 Release environment (`t-dongle-s3`) uses PlatformIO
+**`espressif32@9.0.0`**, **Arduino-ESP32 4.0.0**, **ESP-IDF 6.1.1**, and the S3
+SDK's **TinyUSB 0.21.0**. This replaces the `espressif32@6.12.0` / Arduino 2.x /
+ESP-IDF 4.4 toolchain. Library requirements are TFT_eSPI **2.5.43**,
+NimBLE-Arduino **2.6.1**, and ArduinoJson **`^7.4.2`**.
+
+The local build scripts serve these compatibility requirements:
+
+- [`patch_tft_espi.py`](scripts/patch_tft_espi.py) keeps MISO disconnected
+  (`-1`) for the write-only LCD. Without it, TFT_eSPI aliases MISO to MOSI;
+  Arduino's Peripheral Manager then detaches the bus when MOSI reclaims
+  the pin. `USE_FSPI_PORT` separately selects the SPI2 register base.
+- [`patch_nimble.py`](scripts/patch_nimble.py) rejects repeat pairing without
+  deleting existing bond keys and retains the **8192-byte** NimBLE host task
+  stack without redefining Arduino's SDK configuration macro. The script
+  checks the expected upstream hunks before applying either change.
+- [`arduino_usb_fs.py`](scripts/arduino_usb_fs.py) supplies the framework's
+  FS headers to the separately built Arduino USB library.
+- [`usb_descriptor_compat.cpp`](src/usb_descriptor_compat.cpp) keeps the
+  report-only keyboard descriptor, HID at interface 0, and CDC starting at
+  interface 1. It also retains the legacy CDC ACM capability bits and
+  notification polling interval.
+- [`cdc_device.c`](src/tinyusb/cdc_device.c) is the local TinyUSB CDC class
+  replacement; its upstream basis, TX guard, and session handling are
+  described under CDC diagnostics below. The rest of the TinyUSB archive
+  remains supplied by the S3 SDK.
+
+The separate `t-dongle-s3-bootdiag` environment adds UART0 boot-stage tracing
+without depending on application CDC. Use `t-dongle-s3` for normal Release
+builds.
 
 The firmware suppresses Arduino-ESP32 and NimBLE's automatic NVS partition
 erase when initialization reports no free pages or an unsupported NVS version.
@@ -108,12 +126,10 @@ On a clock-change failure, idle scaling is disabled and the firmware attempts
 to restore 240 MHz; a command is rejected as busy if full speed is unavailable.
 No light sleep or deep sleep is used.
 
-The pinned Arduino-ESP32 2.0.17 core accepts both clock rates on ESP32-S3 and
-keeps APB at 80 MHz at either rate; its SPI callbacks run on a frequency
-change. The core uses the ESP32-S3 system timer for `millis()` and FreeRTOS
-ticks, rather than a CPU-cycle-based delay. USB has its own PLL, and the BLE
-controller's documented APB requirement remains 80 MHz. This analysis does not
-replace testing BLE and USB timing and stability on the actual device.
+The firmware still requests the same two CPU frequencies. Arduino-ESP32
+4.0.0 changes the HAL clock-switch implementation; verify both transitions
+and BLE, USB and SPI timing on the actual device before using this build in
+production.
 
 ### Hardware regression checks
 
@@ -216,17 +232,19 @@ five-second inactivity timeout is unchanged.
 
 TinyUSB's internal locks and endpoint completion are not bounded by this
 application service. Full FIFO enqueue and flush are not proof of host receipt.
-The project builds `src/tinyusb/cdc_device.c`, derived from the exact bundled
-TinyUSB commit `a0e5626bc50d484a23f33000c48082179f0cc2dd`, instead of the
-archive's CDC class object. No installed framework package is edited or upgraded.
-Its TX reader (including the internal TinyUSB completion path) and TX clear
-share `cdc_tx_guard.cpp`. Clearing first tries TinyUSB's existing writer mutex
+The project builds `src/tinyusb/cdc_device.c`, based on upstream TinyUSB commit
+`cf4e77aaa25c475498b795a6bf11b0dce59ca3a7`, whose CDC and stream headers match
+the bundled S3 SDK. The archive's other TinyUSB objects remain unchanged. The
+CDC 0 TX stream's automatic flush, explicit flush and completion callback all
+use a guarded dequeue into an endpoint packet buffer. The DWC2 ISR does not
+read the CDC 0 TX FIFO directly. TX clear shares `cdc_tx_guard.cpp` with that dequeue and
+first tries TinyUSB's existing writer mutex
 with zero wait, then the shared reader/clear critical section with zero wait;
 the reader also tries that section without waiting. The TX reader mutex is
 NULL in this exact class implementation, so the guarded read does not wait on
 another FIFO mutex. Failed clear is retried by the main-loop owner, never
-treated as success. The version/interface-count compile guard requires review
-if TinyUSB or the number of CDC interfaces changes. Verify the linker map after
+treated as success. The version/configuration compile guard requires review
+if TinyUSB or its FIFO configuration changes. Verify the linker map after
 such a change: the archive's `cdc_device.c.obj` must not be selected.
 
 DTR-low and class reset synchronously pause TX and advance the session before
@@ -251,7 +269,11 @@ uptime progress. It bypasses the command CPU guard, never waits for the RX mutex
 or TX queue critical section, and does not enqueue CDC diagnostics. `rxBusy` or
 `queuesBusy` means those fields could not be sampled, not that they are empty.
 Snapshots across sections are not atomic. A
-bonded, authenticated BLE client subscribed to Events is required.
+bonded, authenticated BLE client subscribed to Events is required. The optional
+bootloader fields in section 5 report the last `BUSY` reason and CDC session,
+plus the first cause of the RX safety latch. The YOLO-9 Android build
+(version 0.8.4) displays these fields when available; older firmware can omit
+them.
 
 ### Static CDC hardware test (no HID)
 

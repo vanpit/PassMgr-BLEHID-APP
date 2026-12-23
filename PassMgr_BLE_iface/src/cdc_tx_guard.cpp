@@ -20,7 +20,7 @@ extern "C" bool passmgr_cdc_tx_paused(void) {
 extern "C" uint16_t passmgr_cdc_fifo_read(tu_fifo_t* fifo, void* buffer,
                                          uint16_t count) {
   if (!portTRY_ENTER_CRITICAL(&txFifoMux, 0)) return 0;
-  // CDC 0.16.0 has no TX reader mutex; both flush callers enter here.
+  // The CDC TX stream has a writer mutex, but no reader mutex.
   const uint16_t read = passmgr_cdc_tx_paused()
                             ? 0 : tu_fifo_read_n(fifo, buffer, count);
   portEXIT_CRITICAL(&txFifoMux);
