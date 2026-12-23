@@ -11,6 +11,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
     private const string TextDelaySettingName = "text_delay_ms";
     private const string LmStudioServerAddressSettingName = "lmstudio_server_address";
     private const string HideAiShellTechnicalMessagesSettingName = "hide_ai_shell_technical_messages";
+    private const string AutoApproveAiShellCommandsSettingName = "auto_approve_ai_shell_commands";
     private const string ClearAiShellConsoleSettingName = "clear_ai_shell_console";
     private const string AiShellResultTimeoutSettingName = "ai_shell_result_timeout_seconds";
     private readonly ISharedPreferences _preferences;
@@ -36,6 +37,8 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         _preferences.GetString(LmStudioServerAddressSettingName, "") ?? "";
     public bool HideAiShellTechnicalMessages =>
         _preferences.GetBoolean(HideAiShellTechnicalMessagesSettingName, true);
+    public bool AutoApproveAiShellCommands =>
+        _preferences.GetBoolean(AutoApproveAiShellCommandsSettingName, true);
     public bool ClearAiShellConsole =>
         _preferences.GetBoolean(ClearAiShellConsoleSettingName, true);
     public int AiShellResultTimeoutSeconds
@@ -74,6 +77,15 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         editor.PutBoolean(HideAiShellTechnicalMessagesSettingName, enabled);
         if (!editor.Commit())
             throw new InvalidOperationException("Nie można zapisać ustawienia komunikatów TECHNICAL.");
+    }
+
+    public void SetAutoApproveAiShellCommands(bool enabled)
+    {
+        const string error = "Nie można zapisać ustawienia automatycznego zatwierdzania poleceń.";
+        using var editor = _preferences.Edit() ?? throw new InvalidOperationException(error);
+        editor.PutBoolean(AutoApproveAiShellCommandsSettingName, enabled);
+        if (!editor.Commit())
+            throw new InvalidOperationException(error);
     }
 
     public void SetClearAiShellConsole(bool enabled)

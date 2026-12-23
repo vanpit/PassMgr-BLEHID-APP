@@ -27,7 +27,8 @@ internal sealed class AiShellEndMarker;
 
 public sealed record AiShellMessage(string Kind, string Text)
 {
-    public string Label => Kind.ToUpperInvariant();
+    public bool DeniedByUser { get; init; }
+    public string Label => DeniedByUser ? "COMMAND — ODRZUCONE PRZEZ UŻYTKOWNIKA" : Kind.ToUpperInvariant();
     public bool CanCopy => Kind is "model" or "result" or "command";
 }
 
@@ -87,6 +88,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly IApiKeyStore? _apiKeyStore;
     private bool _hideAiShellTechnicalMessages = true;
     private bool _clearAiShellConsole = true;
+    private bool _autoApproveAiShellCommands = true;
+    private TaskCompletionSource<bool>? _aiCommandApproval;
     private readonly ReceiveBuffer _receiveBuffer;
     private readonly object _receiveSync = new();
     private readonly SemaphoreSlim _sendReceiveGate = new(1, 1);
@@ -298,7 +301,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AiShellModelSummary))]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial string? AiShellSelectedModel { get; set; }
     [ObservableProperty] public partial AiShellKind AiShellKind { get; set; } = AiShellKind.PowerShell;
     [ObservableProperty]
@@ -309,13 +312,13 @@ public partial class MainViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanEditAiShellConfiguration))]
     [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial bool AiShellBusy { get; private set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditAiShellConfiguration))]
     [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial bool AiShellAgentRunning { get; private set; }
     [ObservableProperty] public partial bool AiShellStopVisible { get; private set; }
     [ObservableProperty]
@@ -333,7 +336,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool AiShellRetryAvailable { get; private set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     [NotifyPropertyChangedFor(nameof(CanToggleReceive))]
     public partial bool AiShellAwaitingLateResult { get; private set; }
     [ObservableProperty] public partial string AiShellContextText { get; private set; } = "Kontekst: zajętość i pojemność nieznane";
@@ -344,12 +347,12 @@ public partial class MainViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
     [NotifyPropertyChangedFor(nameof(CanSelectAiShellModel))]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial bool AiShellConnected { get; private set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AiShellDongleConnectionText))]
     [NotifyPropertyChangedFor(nameof(CanInitializeAiShellEnvironment))]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial bool AiShellDongleConnected { get; private set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AiShellLlmConnectionText))]
@@ -361,7 +364,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool AiShellExecutionActive { get; private set; }
     [ObservableProperty] public partial string AiShellEnvironmentStatus { get; private set; } = "Środowisko niezainicjalizowane.";
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt))]
+    [NotifyPropertyChangedFor(nameof(CanSendAiShellPrompt), nameof(CanUseAiShellSendButton))]
     public partial bool AiShellEnvironmentReady { get; private set; }
     public bool AiShellContextVisible => !AiShellWaitingForLlm && !AiShellCommandStatusVisible;
     public bool CanEditAiShellConfiguration => !AiShellBusy && !AiShellAgentRunning;
@@ -370,9 +373,16 @@ public partial class MainViewModel : ViewModelBase
         !AiShellAwaitingLateResult && !string.IsNullOrWhiteSpace(AiShellSelectedModel) && CanEditAiShellConfiguration;
     // After an unconfirmed interruption the conversation can continue, but
     // RunAiShellLoopAsync still requires a ready environment before any HID command.
+    public bool CanUseAiShellSendButton => AiShellAwaitingCommandApproval || CanSendAiShellPrompt;
     public bool CanSendAiShellPrompt => CanInitializeAiShellEnvironment &&
         (AiShellEnvironmentReady ||
          _aiShellSession?.CurrentEnvironmentState == AiShellSession.EnvironmentState.InterruptUnconfirmed);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AiShellSendButtonText))]
+    [NotifyPropertyChangedFor(nameof(CanUseAiShellSendButton))]
+    public partial bool AiShellAwaitingCommandApproval { get; private set; }
+    public string AiShellSendButtonText => AiShellAwaitingCommandApproval ? "Akceptuj" : "Wyślij";
+
     public string AiShellModelSummary => string.IsNullOrWhiteSpace(AiShellSelectedModel) ? "Wybierz model" : AiShellSelectedModel;
     public string AiShellKindSummary => AiShellKindIndex == 1 ? "Bash" : "PowerShell";
     public string AiShellLlmConnectionText => "LLM: " + (AiShellLlmError ? "błąd" : AiShellConnected ? "połączony" : "rozłączony");
@@ -425,6 +435,26 @@ public partial class MainViewModel : ViewModelBase
             RefreshVisibleAiShellMessages();
         }
     }
+    public bool AutoApproveAiShellCommands
+    {
+        get => _autoApproveAiShellCommands;
+        set
+        {
+            if (_autoApproveAiShellCommands == value) return;
+            try
+            {
+                _autoPasteSettings?.SetAutoApproveAiShellCommands(value);
+                _autoApproveAiShellCommands = value;
+            }
+            catch (Exception ex)
+            {
+                AiShellMessages.Add(new AiShellMessage("error",
+                    "Nie udało się zapisać ustawienia automatycznego zatwierdzania poleceń: " + ex.Message));
+            }
+            OnPropertyChanged();
+        }
+    }
+
     public bool ClearAiShellConsole
     {
         get => _clearAiShellConsole;
@@ -624,6 +654,7 @@ public partial class MainViewModel : ViewModelBase
         _apiKeyStore = apiKeyStore;
         _hideAiShellTechnicalMessages = autoPasteSettings?.HideAiShellTechnicalMessages ?? true;
         _clearAiShellConsole = autoPasteSettings?.ClearAiShellConsole ?? true;
+        _autoApproveAiShellCommands = autoPasteSettings?.AutoApproveAiShellCommands ?? true;
         var resultTimeout = autoPasteSettings?.AiShellResultTimeoutSeconds ?? 120;
         _aiShellResultTimeout = TimeSpan.FromSeconds(resultTimeout is >= 30 and <= 600 && resultTimeout % 30 == 0 ? resultTimeout : 120);
         _autoPasteOnDrawerOpen = autoPasteSettings?.AutoPasteOnDrawerOpen ?? true;
@@ -1314,6 +1345,8 @@ public partial class MainViewModel : ViewModelBase
             _aiShellCts = null;
             AiShellOpen = false;
             lifetime?.Cancel();
+            _aiCommandApproval = null;
+            AiShellAwaitingCommandApproval = false;
             _aiCommandCancel = null;
             ResetAiShellCommandStatus();
             execution?.Cancel();
@@ -1395,6 +1428,10 @@ public partial class MainViewModel : ViewModelBase
         var execution = _aiShellCts;
         var state = _aiShellSession?.CurrentState;
         var command = _aiCommandCancel;
+        var approval = _aiCommandApproval;
+        if (approval is not null)
+            return () => approval.TrySetResult(false);
+
         var elapsed = _aiCommandClock?.ElapsedMilliseconds;
         return () =>
         {
@@ -1409,6 +1446,7 @@ public partial class MainViewModel : ViewModelBase
     private void StopAiShell(long? elapsedAtPress)
     {
         if (!AiShellOpen || !AiShellStopVisible || _aiStopRequested) return;
+        if (TryDenyAiShellCommand()) return;
         if (_aiCommandCancel is { } cancel && _aiCommandClock is { } clock)
         {
             // A committed prompt frame wins if it was processed before the click.
@@ -1424,7 +1462,17 @@ public partial class MainViewModel : ViewModelBase
         StopAiShellIteration(emergency: false);
     }
 
-    public void EmergencyStopAiShell() => StopAiShellIteration(emergency: true);
+    private bool TryDenyAiShellCommand()
+    {
+        if (_aiCommandApproval is not { } approval) return false;
+        approval.TrySetResult(false);
+        return true;
+    }
+
+    public void EmergencyStopAiShell()
+    {
+        if (!TryDenyAiShellCommand()) StopAiShellIteration(emergency: true);
+    }
 
     private void StopAiShellIteration(bool emergency)
     {
@@ -1560,7 +1608,12 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    public Task SendAiShellPromptAsync() => SendAiShellPromptAsync(false);
+    public Task SendAiShellPromptAsync()
+    {
+        if (_aiCommandApproval is not { } approval) return SendAiShellPromptAsync(false);
+        approval.TrySetResult(true);
+        return Task.CompletedTask;
+    }
     public Task RetryAiShellAsync() => SendAiShellPromptAsync(true);
 
     private async Task SendAiShellPromptAsync(bool retry)
@@ -1689,13 +1742,28 @@ public partial class MainViewModel : ViewModelBase
                 AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
                 return;
             }
+            var commandMessage = new AiShellMessage("command", response.Command);
+            var commandIndex = AiShellMessages.Count;
+            AiShellMessages.Add(commandMessage);
+            if (!AutoApproveAiShellCommands)
+            {
+                var approved = await WaitForAiShellCommandApprovalAsync(session, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!approved)
+                {
+                    AiShellMessages[commandIndex] = commandMessage with { DeniedByUser = true };
+                    response = await RequestAiShellResponseAsync(session,
+                        "Command execution denied by the user. The command was not executed.", cancellationToken);
+                    continue;
+                }
+            }
+
             var executionId = ShellCommandWrapper.CreateExecutionId();
             var functionName = session.FunctionName ?? throw new InvalidOperationException("Środowisko nie jest gotowe.");
             var wrapped = ShellCommandWrapper.CreateInvocation(functionName, response.Command, executionId, ClearAiShellConsole);
             AiShellExecutionResult execution;
             try
             {
-                AiShellMessages.Add(new AiShellMessage("command", response.Command));
                 _aiExecutedCommands.Add(response.Command.Trim());
                 execution = await ExecuteAiShellScriptAsync(session, wrapped, executionId, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1758,6 +1826,26 @@ public partial class MainViewModel : ViewModelBase
             response = await RequestAiShellResponseAsync(session,
                 "Terminal zwrócił wynik poprzedniego polecenia. Kontynuuj zadanie.",
                 cancellationToken);
+        }
+    }
+
+    private async Task<bool> WaitForAiShellCommandApprovalAsync(AiShellSession session, CancellationToken cancellationToken)
+    {
+        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _aiCommandApproval = approval;
+        session.SetState(AiShellSession.State.AwaitingCommandApproval, "Oczekiwanie na zatwierdzenie polecenia…");
+        AiShellAwaitingCommandApproval = true;
+        try
+        {
+            return await approval.Task.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            if (ReferenceEquals(_aiCommandApproval, approval))
+            {
+                _aiCommandApproval = null;
+                AiShellAwaitingCommandApproval = false;
+            }
         }
     }
 

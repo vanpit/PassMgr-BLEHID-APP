@@ -12,6 +12,8 @@ public interface IAutoPasteSettings
     void SetLmStudioServerAddress(string address);
     bool HideAiShellTechnicalMessages { get; }
     void SetHideAiShellTechnicalMessages(bool enabled);
+    bool AutoApproveAiShellCommands { get; }
+    void SetAutoApproveAiShellCommands(bool enabled);
     bool ClearAiShellConsole { get; }
     void SetClearAiShellConsole(bool enabled);
     int AiShellResultTimeoutSeconds { get; }

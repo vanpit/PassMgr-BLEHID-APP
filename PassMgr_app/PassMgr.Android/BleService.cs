@@ -52,6 +52,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         new(StringComparer.OrdinalIgnoreCase);
     private int? _activeRssi;
     private string? _requestedBluetoothAddress;
+    private bool _automaticHandoffPending;
     private string? _suppressedReconnectDeviceId;
     private (string DeviceId, string Address)? _pinnedDevice;
     private TaskCompletionSource<bool>? _pendingAdd;
@@ -835,12 +836,19 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (adapter is null || !adapter.IsEnabled)
                 throw new InvalidOperationException("Włącz Bluetooth w telefonie.");
             bool pendingAddBeforeScan;
-            lock (_sync) pendingAddBeforeScan = _pendingAdd is not null;
+            bool collectInitialScan;
+            lock (_sync)
+            {
+                pendingAddBeforeScan = _pendingAdd is not null;
+                collectInitialScan = _deviceSettings.AutomaticSelection && _pinnedDevice is null &&
+                    (_requestedBluetoothAddress is null || !CanAttemptConnection(_requestedBluetoothAddress));
+            }
             if (!pendingAddBeforeScan)
-                await ScanForDevicesInternalAsync(TimeSpan.FromSeconds(2), token);
+                await ScanForDevicesInternalAsync(collectInitialScan
+                    ? RssiDeviceSelector.InitialScanDuration : TimeSpan.FromSeconds(2), token, collectInitialScan);
             lock (_sync)
                 if (_addingDevice) return;
-            var address = ResolveTargetAddress(adapter);
+            var address = ResolveTargetAddress(adapter, collectInitialScan, out var initialAutomaticSelection);
             if (address is null)
             {
                 string? recoveryError;
@@ -921,7 +929,14 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 if (_pinnedDevice is { } pinned &&
                     !string.Equals(pinned.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Dongiel nie odpowiada urządzeniu przypisanemu do AI Shell.");
+                var stabilize = initialAutomaticSelection && !_automaticHandoffPending &&
+                    _deviceSettings.AutomaticSelection && !_switchRequested &&
+                    _requestedBluetoothAddress is null && _pinnedDevice is null;
                 var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter, protocolVersions);
+                // A failed handoff can fall back to scanning; its replacement is
+                // still part of the handoff, not a second startup correction.
+                _automaticHandoffPending = false;
+                if (stabilize) _selector.BeginStabilization(SelectionNow());
                 _knownProtocolVersions[deviceId] = protocolVersions;
                 anotherSelectionRequested = _switchRequested && !_sending;
                 if (!anotherSelectionRequested)
@@ -1027,7 +1042,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task ScanForDevicesInternalAsync(TimeSpan duration, CancellationToken token)
+    private async Task ScanForDevicesInternalAsync(TimeSpan duration, CancellationToken token, bool collectInitialScan = false)
     {
         var manager = (BluetoothManager?)_context.GetSystemService(Context.BluetoothService);
         var scanner = manager?.Adapter?.BluetoothLeScanner
@@ -1039,6 +1054,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
+                if (collectInitialScan) _selector.BeginInitialScan(SelectionNow());
                 if (_scanCallbacks is null)
                 {
                     callback = new ScanCallbacks(this);
@@ -1097,10 +1113,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             !string.Equals(candidate.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase)).ToArray();
     }
 
-    private string? ResolveTargetAddress(BluetoothAdapter adapter)
+    private string? ResolveTargetAddress(BluetoothAdapter adapter, bool collectedInitialScan, out bool initialAutomaticSelection)
     {
         lock (_sync)
         {
+            initialAutomaticSelection = false;
             if (_pinnedDevice is { } pinned)
                 return CanAttemptConnection(pinned.Address) ? pinned.Address : null;
             if (_requestedBluetoothAddress is not null)
@@ -1133,7 +1150,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 var legacyAddress = bonded.Length == 1 ? bonded[0] : null;
                 return legacyAddress is not null && CanAttemptConnection(legacyAddress) ? legacyAddress : null;
             }
-            var targetId = _selector.Choose(null, EligibleDeviceIdsLocked(), SelectionNow());
+            if (!collectedInitialScan) return null;
+            var targetId = _selector.ChooseInitial(EligibleDeviceIdsLocked(), SelectionNow());
+            initialAutomaticSelection = targetId is not null;
             var automaticAddress = _deviceSettings.Devices.FirstOrDefault(device =>
                 string.Equals(device.DeviceId, targetId, StringComparison.OrdinalIgnoreCase))
                 ?.BluetoothAddress;
@@ -1318,7 +1337,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 if (!_switchRequested && _deviceSettings.AutomaticSelection && _ready)
                 {
                     var now = SelectionNow();
-                    var nextId = _selector.Choose(_activeDeviceId, EligibleDeviceIdsLocked(), now);
+                    var nextId = _selector.ChooseConnected(_activeDeviceId, EligibleDeviceIdsLocked(), now);
                     if (!string.Equals(nextId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                     {
                         var nextAddress = _deviceSettings.Devices.FirstOrDefault(device =>
@@ -1328,6 +1347,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                         {
                             _requestedBluetoothAddress = nextAddress;
                             _switchRequested = true;
+                            _automaticHandoffPending = true;
                             _selector.MarkAutomaticSwitch(now);
                         }
                     }

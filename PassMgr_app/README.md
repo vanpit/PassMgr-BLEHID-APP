@@ -17,17 +17,24 @@ przyznaniu wymaganych uprawnień Bluetooth. Ręczne odblokowanie sejfu hasłem
 lub biometrią również ponawia połączenie. Przyczyny zatrzymania, wstrzymania
 i wznowienia BLE są zapisywane w logcat pod tagiem `PassMgr.BLE`.
 Pozostałe zapamiętane dongle monitoruje przez reklamy BLE z UUID usługi PassMgr;
-automatyczny wybór wygładza RSSI każdego dongla (EMA, α = 0,3) i dolicza
-aktywnemu połączeniu 8 dB tylko na potrzeby wyboru. Jeśli jest świeży skan
-tego samego dongla sprzed połączenia, pierwsze trzy odczyty GATT służą do
-wyrównania skali pomiarów na czas tego połączenia. Przełączenie wymaga
-3 s przewagi potwierdzonej świeżymi pomiarami oraz 10 s odstępu od ostatniego
-automatycznego przełączenia. Ręczny wybór i ponowne łączenie po utracie
-GATT omijają te limity. Przyczyny decyzji i pary skan/GATT tego samego dongla
-są w logcat: `adb logcat -s PassMgr.BLE.Selection:I`. Wpis `sources` pokazuje
-`delta` (GATT minus skan) i odstęp `gapMs`; aby sprawdzić stałą różnicę źródeł,
-porównaj kilka takich par dla każdego dongla bez przemieszczania telefonu.
-Wpis `normalization` pokazuje korektę zastosowaną tylko w selektorze.
+bez aktywnego połączenia automatyczny wybór czeka około 1500 ms i porównuje
+średnie RSSI z tego okna skanowania, bez bonusu i bez korekcji GATT.
+Przez pierwsze 5 s po takim połączeniu bonus aktywnego dongla wynosi 3 dB.
+Świeże, porównywalne pary pomiarów potwierdzające 2 s przewagi pozwalają
+na jedną korektę bez czekania na cooldown. Po korekcie obowiązują zwykłe
+zasady: bonus 8 dB, 3 s potwierdzonej przewagi i co najmniej 10 s między
+automatycznymi przełączeniami.
+
+Podczas połączenia sygnał każdego dongla jest wygładzany (EMA, α = 0,3).
+Jeśli jest świeży skan tego samego dongla, pierwsze trzy odczyty GATT służą
+do wyrównania skali pomiarów na czas połączenia. Ręczny wybór i ponowne
+łączenie po utracie GATT nie muszą czekać na cooldown.
+Logi wyboru są dostępne przez `adb logcat -s PassMgr.BLE.Selection:I`:
+`initial-scan` pokazuje średnie RSSI, liczbę próbek i wynik wyboru,
+`decision` podaje powód utrzymania lub przełączenia połączenia,
+`sources` pokazuje różnicę GATT minus skan (`delta`) i odstęp `gapMs`,
+a `normalization` pokazuje korektę stosowaną tylko w selektorze.
+
 Android 12+
 wymaga uprawnień do wyszukiwania i łączenia urządzeń w pobliżu, starsze wersje
 również uprawnienia lokalizacji (oraz włączonej lokalizacji). Bluetooth musi być

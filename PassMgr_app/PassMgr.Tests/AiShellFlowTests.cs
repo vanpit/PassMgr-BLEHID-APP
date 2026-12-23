@@ -1366,6 +1366,123 @@ public sealed class AiShellFlowTests : IDisposable
         return true;
     }, CancellationToken.None);
 
+    [Fact]
+    public Task DeniedCommandIsReportedAndNextCommandRequiresItsOwnApproval() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio
+        {
+            ExecuteSecondRequest = true, SecondCommand = "Write-Output 'alternative'", BlockSecondResponse = true
+        };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null)
+            { Unlocked = true, AiShellServerAddress = server.Address, AutoApproveAiShellCommands = false };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await WaitForApprovalAsync(vm, deadline.Token);
+        var session = (AiShellSession)typeof(MainViewModel)
+            .GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        Assert.Equal(AiShellSession.State.AwaitingCommandApproval, session.CurrentState);
+        Assert.Equal("Akceptuj", vm.AiShellSendButtonText);
+        Assert.True(vm.CanUseAiShellSendButton);
+        Assert.True(vm.AiShellStopVisible);
+        Assert.False(vm.AiShellCommandStatusVisible);
+        Assert.Equal("Write-Output 'test'", Assert.Single(vm.AiShellMessages, item => item.Kind == "command").Text);
+        Assert.Empty(ble.Transfers);
+
+        vm.StopAiShell();
+        await server.SecondChatReceived.Task.WaitAsync(deadline.Token);
+        Assert.Equal(AiShellSession.State.WaitingForLlm, session.CurrentState);
+        Assert.Equal("Wyślij", vm.AiShellSendButtonText);
+        Assert.False(vm.CanUseAiShellSendButton);
+        Assert.True(vm.AiShellOpen);
+        Assert.True(Assert.Single(vm.AiShellMessages, item => item.Kind == "command").DeniedByUser);
+        using var request = JsonDocument.Parse(server.ChatRequests[1]);
+        Assert.Contains(request.RootElement.GetProperty("messages").EnumerateArray(), message =>
+            message.GetProperty("role").GetString() == "user" &&
+            message.GetProperty("content").GetString() == "Command execution denied by the user. The command was not executed.");
+        Assert.Empty(ble.Transfers);
+        Assert.Equal(0, ble.InterruptCount);
+
+        ble.BlockCommit = true;
+        server.SecondResponseGate.TrySetResult();
+        await WaitForApprovalAsync(vm, deadline.Token);
+        Assert.Empty(ble.Transfers);
+        await vm.SendAiShellPromptAsync();
+        await vm.SendAiShellPromptAsync();
+        await ble.CommitStarted.Task.WaitAsync(deadline.Token);
+        Assert.Equal("Wyślij", vm.AiShellSendButtonText);
+        Assert.Equal(AiShellSession.State.WaitingForEot, session.CurrentState);
+        Assert.True(vm.AiShellCommandStatusVisible);
+        Assert.True(vm.AiShellStopVisible);
+        Assert.Equal(2, ble.Transfers.Count);
+
+        ble.CommitGate.TrySetResult();
+        await send.WaitAsync(deadline.Token);
+        Assert.Equal(AiShellSession.State.Ready, session.CurrentState);
+        Assert.True(vm.CanSendAiShellPrompt);
+        Assert.False(vm.AiShellStopVisible);
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.Equal(3, server.ChatRequests.Count);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task PendingApprovalCannotSurviveCloseOrDisconnect(bool close) => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio();
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null)
+            { Unlocked = true, AiShellServerAddress = server.Address, AutoApproveAiShellCommands = false };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await WaitForApprovalAsync(vm, deadline.Token);
+
+        if (close)
+            await vm.CloseAiShellAsync();
+        else
+            ble.Disconnect();
+
+        await send.WaitAsync(deadline.Token);
+        Assert.Empty(ble.Transfers);
+        Assert.Equal(!close, vm.AiShellOpen);
+        Assert.False(vm.AiShellAwaitingCommandApproval);
+        Assert.False(vm.AiShellStopVisible);
+        Assert.Equal("Wyślij", vm.AiShellSendButtonText);
+        if (close)
+            await vm.OpenAiShellAsync();
+        else
+            ble.Reconnect();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        await vm.SendAiShellPromptAsync();
+        Assert.True(vm.CanSendAiShellPrompt);
+        Assert.Empty(ble.Transfers);
+        Assert.Equal(0, ble.InterruptCount);
+        Assert.Single(server.ChatRequests);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    private static async Task WaitForApprovalAsync(MainViewModel vm, CancellationToken cancellationToken)
+    {
+        while (!vm.AiShellAwaitingCommandApproval)
+            await Task.Delay(10, cancellationToken);
+    }
+
+
     private sealed class FakeAiBle : IBleService
     {
         private byte[]? _body;

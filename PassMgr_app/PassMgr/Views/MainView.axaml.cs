@@ -58,6 +58,7 @@ public partial class MainView : UserControl
     private ScrollViewer? _aiShellScroll;
     private MainViewModel? _aiShellViewModel;
     private CancellationTokenSource? _aiCopyFeedback;
+    private bool _aiStopPressedDuringApproval;
     private static readonly TimeSpan AiShellEmergencyHold = TimeSpan.FromMilliseconds(700);
     private IPointer? _aiStopPointer;
     private CancellationTokenSource? _aiStopHold;
@@ -131,6 +132,16 @@ public partial class MainView : UserControl
             await vm.OpenAiShellAsync();
     }
 
+    private void AiShellSettingsAreaSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (!e.HeightChanged) return;
+        var height = e.NewSize.Height;
+        // Keep the 48 DIP connection row and its spacing outside both scroll areas.
+        const double connectionRowAndSpacing = 64;
+        var connectionHeight = Math.Max(height - 48, height * 0.7);
+        AiShellConnectionFields.MaxHeight = Math.Max(0, connectionHeight - connectionRowAndSpacing);
+    }
+
     private async void ConnectAiShellClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm)
@@ -174,7 +185,8 @@ public partial class MainView : UserControl
         e.Handled = true;
         if (_aiStopPointer is not null) return;
         _aiStopPointer = e.Pointer;
-        _aiShortStop = vm.CaptureAiShellShortStop();
+        var shortStop = _aiShortStop = vm.CaptureAiShellShortStop();
+        var awaitingApproval = _aiStopPressedDuringApproval = vm.AiShellAwaitingCommandApproval;
         _aiStopPressedAt = Stopwatch.GetTimestamp();
         e.Pointer.Capture(button);
         var hold = _aiStopHold = new CancellationTokenSource();
@@ -183,7 +195,8 @@ public partial class MainView : UserControl
             await Task.Delay(AiShellEmergencyHold, hold.Token);
             if (!ReferenceEquals(_aiStopHold, hold) || !button.IsEffectivelyVisible || DataContext != vm) return;
             EndAiShellStopGesture();
-            vm.EmergencyStopAiShell();
+            if (awaitingApproval) shortStop();
+            else vm.EmergencyStopAiShell();
         }
         catch (OperationCanceledException) { }
     }
@@ -202,7 +215,7 @@ public partial class MainView : UserControl
         var shortStop = _aiShortStop;
         EndAiShellStopGesture();
         if (!button.IsEffectivelyVisible || !new Rect(button.Bounds.Size).Contains(e.GetPosition(button))) return;
-        if (Stopwatch.GetElapsedTime(_aiStopPressedAt) >= AiShellEmergencyHold)
+        if (!_aiStopPressedDuringApproval && Stopwatch.GetElapsedTime(_aiStopPressedAt) >= AiShellEmergencyHold)
             (DataContext as MainViewModel)?.EmergencyStopAiShell();
         else
             shortStop?.Invoke();

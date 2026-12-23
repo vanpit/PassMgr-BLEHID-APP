@@ -280,6 +280,48 @@ public class AiShellTests
             finally { window.Close(); }
         }, CancellationToken.None);
 
+        [Theory]
+        [InlineData(560, true)]
+        [InlineData(700, false)]
+        public Task ConnectStaysVisibleWhenAdditionalSettingsScroll(int height, bool fieldsNeedScroll) => _session.Dispatch(() =>
+        {
+            using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null);
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = height, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var fields = view.FindControl<ScrollViewer>("AiShellConnectionFields")!;
+                var connect = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    button => Equals(button.Content, "Połącz"));
+                var conversation = view.FindControl<ItemsControl>("AiShellConversation")!;
+                var settings = Assert.Single(conversation.GetVisualDescendants().OfType<ScrollViewer>());
+                var connectOrigin = connect.TranslatePoint(default, window)!.Value;
+                Assert.Equal(fieldsNeedScroll, fields.ScrollBarMaximum.Y > 0);
+                Assert.InRange(connectOrigin.Y + connect.Bounds.Height, 1, height);
+                Assert.True(connectOrigin.Y + connect.Bounds.Height <= settings.TranslatePoint(default, window)!.Value.Y);
+                Assert.True(settings.ScrollBarMaximum.Y > 0);
+
+                settings.ScrollToEnd();
+                window.UpdateLayout();
+                Assert.True(settings.Offset.Y > 0);
+                Assert.Equal(connectOrigin, connect.TranslatePoint(default, window)!.Value);
+
+                vm.AiShellConfigurationExpanded = false;
+                window.UpdateLayout();
+                Assert.False(fields.IsEffectivelyVisible);
+                Assert.False(connect.IsEffectivelyVisible);
+                vm.AiShellConfigurationExpanded = true;
+                window.UpdateLayout();
+                Assert.True(fields.IsEffectivelyVisible);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
         [Fact]
         public Task TechnicalMessageVisibilityIsPresentationOnlyAndPersistent() => _session.Dispatch(() =>
         {
@@ -309,6 +351,13 @@ public class AiShellTests
                     .Single(control => Equals(control.Content, "Ukryj komunikaty TECHNICAL"));
                 var clearCheckbox = view.GetVisualDescendants().OfType<CheckBox>()
                     .Single(control => Equals(control.Content, "Czyszczenie okna konsoli"));
+                var approvalCheckbox = view.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(control => Equals(control.Content, "Automatyczne zatwierdzanie poleceń"));
+                Assert.True(approvalCheckbox.IsChecked);
+                Assert.True(approvalCheckbox.IsEffectivelyEnabled);
+                approvalCheckbox.IsChecked = false;
+                Assert.False(vm.AutoApproveAiShellCommands);
+                Assert.False(settings.AutoApproveAiShellCommands);
                 Assert.True(clearCheckbox.IsChecked);
                 Assert.True(clearCheckbox.IsEffectivelyEnabled);
                 clearCheckbox.IsChecked = false;
@@ -327,6 +376,7 @@ public class AiShellTests
                 var secondVm = new MainViewModel(secondVault, null, null, autoPasteSettings: settings);
                 Assert.False(secondVm.HideAiShellTechnicalMessages);
                 Assert.False(secondVm.ClearAiShellConsole);
+                Assert.False(secondVm.AutoApproveAiShellCommands);
 
                 checkbox.IsChecked = true;
                 Assert.True(vm.HideAiShellTechnicalMessages);
@@ -618,6 +668,8 @@ public class AiShellTests
         public void SetLmStudioServerAddress(string address) { }
         public bool HideAiShellTechnicalMessages { get; private set; } = true;
         public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public bool AutoApproveAiShellCommands { get; private set; } = true;
+        public void SetAutoApproveAiShellCommands(bool enabled) => AutoApproveAiShellCommands = enabled;
         public bool ClearAiShellConsole { get; private set; } = true;
         public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;

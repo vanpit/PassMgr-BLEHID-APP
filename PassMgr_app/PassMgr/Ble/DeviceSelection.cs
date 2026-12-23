@@ -223,9 +223,12 @@ public sealed class RssiDeviceSelector
     public const int AutomaticSwitchIntervalSeconds = 10;
     public const int GattCalibrationSamples = 3;
     public const int UnavailableAfterSeconds = 10;
+    public static readonly TimeSpan InitialScanDuration = TimeSpan.FromMilliseconds(1_500);
     public static readonly TimeSpan MaximumSampleAge = TimeSpan.FromMilliseconds(2_500);
     public static readonly TimeSpan SourceComparisonWindow = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan ReconnectSampleAge = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StabilizationDuration = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CorrectionAdvantageDuration = TimeSpan.FromSeconds(2);
+    private const int StabilizationBonusDb = 3;
 
     private sealed record Signal(double Ema, int Raw, TimeSpan At);
     private sealed record Advantage(string Candidate, TimeSpan Since, TimeSpan ActiveAt, TimeSpan CandidateAt)
@@ -234,6 +237,10 @@ public sealed class RssiDeviceSelector
     }
 
     private readonly Dictionary<string, Signal> _scan = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long Total, int Count, TimeSpan At)> _initialScan =
+        new(StringComparer.OrdinalIgnoreCase);
+    private TimeSpan? _initialScanStarted;
+    private TimeSpan? _stabilizingUntil;
     private Signal? _gatt;
     private double? _scanReference;
     private int _calibrationSamples;
@@ -247,8 +254,54 @@ public sealed class RssiDeviceSelector
 
     public RssiDeviceSelector(Action<string>? log = null) => _log = log;
 
-    public void ObserveScan(string id, int rssi, TimeSpan at) =>
+    public void ObserveScan(string id, int rssi, TimeSpan at)
+    {
         _scan[id] = Smooth(_scan.GetValueOrDefault(id), rssi, at);
+        if (_initialScanStarted is not { } started || at < started || at > started + InitialScanDuration)
+            return;
+
+        var sample = _initialScan.GetValueOrDefault(id);
+        if (sample.Count == 0 || at > sample.At)
+            _initialScan[id] = (sample.Total + rssi, sample.Count + 1, at);
+    }
+
+    public void BeginInitialScan(TimeSpan now)
+    {
+        _initialScan.Clear();
+        _initialScanStarted = now;
+        _log?.Invoke("initial-scan started windowMs=1500");
+    }
+
+    public string? ChooseInitial(IEnumerable<string> eligibleIds, TimeSpan now)
+    {
+        if (_initialScanStarted is not { } started || now - started < InitialScanDuration)
+            return null;
+
+        var candidates = eligibleIds.Select(id => (Id: id, Sample: _initialScan.GetValueOrDefault(id)))
+            .Select(item => (item.Id, item.Sample.Count,
+                Age: item.Sample.Count == 0 ? (TimeSpan?)null : now - item.Sample.At,
+                Mean: item.Sample.Count == 0 ? (double?)null : (double)item.Sample.Total / item.Sample.Count))
+            .ToArray();
+        var chosen = candidates.Where(item => item.Age is { } age && age >= TimeSpan.Zero && age <= MaximumSampleAge)
+            .OrderByDescending(item => item.Mean)
+            .ThenBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault().Id;
+
+        foreach (var candidate in candidates)
+            _log?.Invoke(FormattableString.Invariant(
+                $"initial-scan candidate={candidate.Id} meanRssi={candidate.Mean:F1} samples={candidate.Count} ageMs={candidate.Age?.TotalMilliseconds:F0}"));
+        _log?.Invoke($"initial-scan decision={(chosen is null ? "no-fresh-candidate" : "strongest-scan-mean")} selected={chosen}");
+        _initialScanStarted = null;
+        _initialScan.Clear();
+        return chosen;
+    }
+
+    public void BeginStabilization(TimeSpan now)
+    {
+        _stabilizingUntil = now + StabilizationDuration;
+        ResetAdvantage();
+        _log?.Invoke("initial-stabilization started windowMs=5000 bonusDb=3");
+    }
 
     public void ObserveGatt(string id, int rssi, TimeSpan at)
     {
@@ -292,6 +345,7 @@ public sealed class RssiDeviceSelector
     public void ForgetScan(string id)
     {
         _scan.Remove(id);
+        _initialScan.Remove(id);
         if (string.Equals(id, _preferredDeviceId, StringComparison.OrdinalIgnoreCase))
             _preferredDeviceId = null;
     }
@@ -304,6 +358,7 @@ public sealed class RssiDeviceSelector
 
     public void EndConnection()
     {
+        _stabilizingUntil = null;
         _gatt = null;
         _scanReference = null;
         _calibrationSamples = 0;
@@ -314,28 +369,37 @@ public sealed class RssiDeviceSelector
 
     public void PreferUntilUnavailable(string? deviceId)
     {
+        _stabilizingUntil = null;
         _preferredDeviceId = deviceId;
         ResetAdvantage();
     }
 
     public void MarkAutomaticSwitch(TimeSpan now)
     {
+        _stabilizingUntil = null;
         _lastAutomaticSwitch = now;
         ResetAdvantage();
     }
 
-    public string? Choose(string? activeId, IEnumerable<string> eligibleIds, TimeSpan now)
+    public string ChooseConnected(string activeId, IEnumerable<string> eligibleIds, TimeSpan now)
     {
         var active = _gatt; // Never blend scan and GATT in one EMA.
-        var maxAge = activeId is null ? ReconnectSampleAge : MaximumSampleAge;
+        if (_stabilizingUntil is { } deadline && now >= deadline)
+        {
+            _stabilizingUntil = null;
+            ResetAdvantage(); // A lead earned with +3 dB cannot count toward normal switching.
+            _log?.Invoke("initial-stabilization ended without correction");
+        }
+        var stabilizing = _stabilizingUntil is not null;
+        var bonus = stabilizing ? StabilizationBonusDb : ActiveConnectionBonusDb;
         var best = eligibleIds
             .Where(id => !string.Equals(id, activeId, StringComparison.OrdinalIgnoreCase))
             .Select(id => (Id: id, Signal: _scan.GetValueOrDefault(id)))
-            .Where(item => item.Signal is not null && item.Signal.At <= now && now - item.Signal.At <= maxAge)
+            .Where(item => item.Signal is not null && item.Signal.At <= now && now - item.Signal.At <= MaximumSampleAge)
             .OrderByDescending(item => item.Signal!.Ema)
             .FirstOrDefault();
 
-        string? Decide(string reason, string? selected, bool reset = true)
+        string Decide(string reason, string selected, bool reset = true)
         {
             if (reset) _advantage = null;
             var decision = (reason, activeId, best.Id);
@@ -343,23 +407,23 @@ public sealed class RssiDeviceSelector
             {
                 _lastDecision = decision;
                 _log?.Invoke(FormattableString.Invariant(
-                    $"decision={reason} active={activeId} candidate={best.Id} gattEma={active?.Ema:F1} offsetDb={_gattToScanOffset:F1} bonusDb={ActiveConnectionBonusDb} scanEma={best.Signal?.Ema:F1} heldMs={(_advantage?.Duration.TotalMilliseconds ?? 0):F0}"));
+                    $"phase={(stabilizing ? "initial-stabilization" : "normal")} decision={reason} active={activeId} candidate={best.Id} gattEma={active?.Ema:F1} offsetDb={_gattToScanOffset:F1} bonusDb={bonus} scanEma={best.Signal?.Ema:F1} heldMs={(_advantage?.Duration.TotalMilliseconds ?? 0):F0}"));
             }
             return selected;
         }
 
-        if (activeId is null)
-            return Decide(best.Id is null ? "no-reconnect-target" : "connect-without-active-link", best.Id);
         if (string.Equals(activeId, _preferredDeviceId, StringComparison.OrdinalIgnoreCase))
             return Decide("manual-preference", activeId);
         _preferredDeviceId = null;
         if (active is null || now - active.At > MaximumSampleAge)
             return Decide("no-fresh-gatt", activeId);
+        if (stabilizing && _scanReference is null)
+            return Decide("no-comparable-gatt-reference", activeId);
         if (_scanReference is not null && _calibrationSamples < GattCalibrationSamples)
             return Decide("calibrating-gatt-source", activeId);
-        if (best.Signal is not { } candidate)
+        if (best.Id is null || best.Signal is not { } candidate)
             return Decide("no-fresh-scan", activeId);
-        if (candidate.Ema <= active.Ema + _gattToScanOffset + ActiveConnectionBonusDb)
+        if (candidate.Ema <= active.Ema + _gattToScanOffset + bonus)
             return Decide("insufficient-advantage", activeId);
 
         var pairAt = active.At < candidate.At ? active.At : candidate.At;
@@ -376,8 +440,11 @@ public sealed class RssiDeviceSelector
             return Decide("awaiting-new-pair", activeId, reset: false);
 
         _advantage = lead with { ActiveAt = active.At, CandidateAt = candidate.At };
-        if (_advantage.Duration < TimeSpan.FromSeconds(MinimumAdvantageSeconds))
+        var requiredDuration = stabilizing ? CorrectionAdvantageDuration : TimeSpan.FromSeconds(MinimumAdvantageSeconds);
+        if (_advantage.Duration < requiredDuration)
             return Decide("confirming-advantage", activeId, reset: false);
+        if (stabilizing)
+            return Decide("initial-correction-confirmed", best.Id, reset: false);
         if (_lastAutomaticSwitch is { } last && now - last < TimeSpan.FromSeconds(AutomaticSwitchIntervalSeconds))
             return Decide("cooldown", activeId, reset: false);
 

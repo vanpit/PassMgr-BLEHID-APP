@@ -17,6 +17,7 @@ public sealed class AiShellSession : IDisposable
         Connecting,
         Ready,
         WaitingForLlm,
+        AwaitingCommandApproval,
         SendingCommand,
         WaitingForEot,
         CancellingCommand,

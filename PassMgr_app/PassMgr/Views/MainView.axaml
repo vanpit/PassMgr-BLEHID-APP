@@ -1877,98 +1877,114 @@
                       VerticalContentAlignment="Center" />
             </Grid>
           </Border>
-          <ItemsControl x:Name="AiShellConversation" Grid.Row="2" TemplateApplied="AiShellConversationTemplateApplied" ItemsSource="{Binding AiShellRows}">
-            <ItemsControl.Template>
-              <ControlTemplate>
-                <ScrollViewer Name="PART_ScrollViewer" ScrollChanged="AiShellScrollChanged"
-                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                  <ItemsPresenter Name="PART_ItemsPresenter" Margin="0,0,4,0"
-                                  ItemsPanel="{TemplateBinding ItemsPanel}" />
-                </ScrollViewer>
-              </ControlTemplate>
-            </ItemsControl.Template>
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.DataTemplates>
-              <DataTemplate DataType="vm:MainViewModel" x:DataType="vm:MainViewModel">
-              <StackPanel Spacing="8" Margin="0,0,0,8" IsVisible="{Binding AiShellConfigurationExpanded}">
-                <TextBox Classes="ai-config" Text="{Binding AiShellServerAddress, Mode=TwoWay}"
-                         PlaceholderText="http://192.168.1.100:1234"
-                         IsEnabled="{Binding CanEditAiShellConfiguration}" />
-                <TextBox Classes="ai-config" Text="{Binding AiShellApiKey, Mode=TwoWay}" PasswordChar="*"
-                         PlaceholderText="Klucz API (opcjonalnie)" IsEnabled="{Binding CanEditAiShellConfiguration}" />
-                <TextBlock Text="HTTP nie szyfruje danych ani klucza API — używaj tylko w zaufanej sieci lokalnej."
-                           Margin="4,0" FontSize="12" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SecondaryTextBrush}" />
-                <CheckBox Content="Ukryj komunikaty TECHNICAL"
-                          IsChecked="{Binding HideAiShellTechnicalMessages, Mode=TwoWay}"
-                          Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
-                <CheckBox Content="Czyszczenie okna konsoli"
-                          IsChecked="{Binding ClearAiShellConsole, Mode=TwoWay}"
-                          Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                  <TextBlock Text="Czas oczekiwania na wynik polecenia (s)"
-                             Margin="4,0,0,0" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
-                  <ComboBox Grid.Column="1" Classes="ai-config"
-                            ItemsSource="{Binding AiShellResultTimeoutOptions}"
-                            SelectedItem="{Binding AiShellResultTimeoutSeconds, Mode=TwoWay}"
-                            IsEnabled="{Binding CanEditAiShellConfiguration}"
-                            AutomationProperties.Name="Czas oczekiwania na wynik polecenia w sekundach" />
-                </Grid>
-                <ComboBox Classes="ai-config ai-model" ItemsSource="{Binding AiShellModels}"
-                          SelectedItem="{Binding AiShellSelectedModel, Mode=TwoWay}" PlaceholderText="Wybierz model"
-                          IsEnabled="{Binding CanSelectAiShellModel}" HorizontalAlignment="Stretch"
-                          AutomationProperties.Name="Model LM Studio">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="x:String">
-                      <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
+          <Grid Grid.Row="2" RowDefinitions="Auto,*" SizeChanged="AiShellSettingsAreaSizeChanged">
+            <Grid RowDefinitions="Auto,Auto" RowSpacing="8" Margin="0,0,0,8"
+                  IsVisible="{Binding AiShellConfigurationExpanded}">
+              <ScrollViewer x:Name="AiShellConnectionFields"
+                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="8">
+                  <TextBox Classes="ai-config" Text="{Binding AiShellServerAddress, Mode=TwoWay}"
+                           PlaceholderText="http://192.168.1.100:1234"
+                           IsEnabled="{Binding CanEditAiShellConfiguration}" />
+                  <TextBox Classes="ai-config" Text="{Binding AiShellApiKey, Mode=TwoWay}" PasswordChar="*"
+                           PlaceholderText="Klucz API (opcjonalnie)" IsEnabled="{Binding CanEditAiShellConfiguration}" />
+                  <TextBlock Text="HTTP nie szyfruje danych ani klucza API — używaj tylko w zaufanej sieci lokalnej."
+                             Margin="4,0" FontSize="12" TextWrapping="Wrap"
+                             Foreground="{DynamicResource SecondaryTextBrush}" />
+                </StackPanel>
+              </ScrollViewer>
+              <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="8">
+                <ComboBox Classes="ai-config" SelectedIndex="{Binding AiShellKindIndex, Mode=TwoWay}"
+                          IsEnabled="{Binding CanEditAiShellConfiguration}" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Powłoka">
+                  <ComboBoxItem Content="PowerShell" />
+                  <ComboBoxItem Content="Bash" />
                 </ComboBox>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                  <ComboBox Classes="ai-config" SelectedIndex="{Binding AiShellKindIndex, Mode=TwoWay}"
-                            IsEnabled="{Binding CanEditAiShellConfiguration}" HorizontalAlignment="Stretch"
-                            AutomationProperties.Name="Powłoka">
-                    <ComboBoxItem Content="PowerShell" />
-                    <ComboBoxItem Content="Bash" />
+                <Button Grid.Column="1" Classes="accent" Content="Połącz" Click="ConnectAiShellClicked"
+                        IsEnabled="{Binding CanEditAiShellConfiguration}" Height="48" Padding="4,0"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+              </Grid>
+            </Grid>
+            <ItemsControl x:Name="AiShellConversation" Grid.Row="1" TemplateApplied="AiShellConversationTemplateApplied" ItemsSource="{Binding AiShellRows}">
+              <ItemsControl.Template>
+                <ControlTemplate>
+                  <ScrollViewer Name="PART_ScrollViewer" ScrollChanged="AiShellScrollChanged"
+                                VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsPresenter Name="PART_ItemsPresenter" Margin="0,0,4,0"
+                                    ItemsPanel="{TemplateBinding ItemsPanel}" />
+                  </ScrollViewer>
+                </ControlTemplate>
+              </ItemsControl.Template>
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.DataTemplates>
+                <DataTemplate DataType="vm:MainViewModel" x:DataType="vm:MainViewModel">
+                  <StackPanel Spacing="8" Margin="0,0,0,8" IsVisible="{Binding AiShellConfigurationExpanded}">
+                    <ComboBox Classes="ai-config ai-model" ItemsSource="{Binding AiShellModels}"
+                              SelectedItem="{Binding AiShellSelectedModel, Mode=TwoWay}" PlaceholderText="Wybierz model"
+                              IsEnabled="{Binding CanSelectAiShellModel}" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="Model LM Studio">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="x:String">
+                          <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
                   </ComboBox>
-                  <Button Grid.Column="1" Classes="accent" Content="Połącz" Click="ConnectAiShellClicked"
-                          IsEnabled="{Binding CanEditAiShellConfiguration}" Height="48" Padding="4,0"
-                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-                </Grid>
-              </StackPanel>
-              </DataTemplate>
-                <DataTemplate DataType="vm:AiShellMessage" x:DataType="vm:AiShellMessage">
-                  <Border Classes="ai-message" CornerRadius="10" Padding="10" Margin="0,0,0,8"
-                          Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
-                          Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
-                          Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}">
-                    <StackPanel Spacing="3">
-                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                      <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
-                                 Classes.user="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=user}"
-                                 Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
-                                 Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
-                                 Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}"
-                                 Classes.error="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=error}" />
-                      <Button Grid.Column="1" Classes="icon-button" Width="40" Height="40" MinWidth="40" MinHeight="40"
-                              Padding="0" IsVisible="{Binding CanCopy}" Click="CopyAiShellMessageClicked"
-                              AutomationProperties.Name="Kopiuj wiadomość" ToolTip.Tip="Kopiuj"
-                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
-                        <Path Width="18" Height="18" Stretch="Uniform" Classes.button-ink="True"
-                              StrokeThickness="1.7" StrokeJoin="Round"
-                              Data="M 7,5 L 16,5 L 16,16 L 7,16 Z M 5,13 L 3,13 L 3,2 L 12,2 L 12,5" />
-                      </Button>
-                      </Grid>
-                      <TextBlock Classes="ai-command-body" Text="{Binding Text}" TextWrapping="Wrap"
-                                 Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}" />
-                    </StackPanel>
-                  </Border>
+                  <StackPanel Spacing="2">
+                    <CheckBox Content="Ukryj komunikaty TECHNICAL"
+                              IsChecked="{Binding HideAiShellTechnicalMessages, Mode=TwoWay}"
+                              Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
+                    <CheckBox Content="Czyszczenie okna konsoli"
+                              IsChecked="{Binding ClearAiShellConsole, Mode=TwoWay}"
+                              Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
+                    <CheckBox Content="Automatyczne zatwierdzanie poleceń"
+                              IsChecked="{Binding AutoApproveAiShellCommands, Mode=TwoWay}"
+                              IsEnabled="{Binding CanEditAiShellConfiguration}"
+                              Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
+                  </StackPanel>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="Czas oczekiwania na wynik (s)"
+                               Margin="4,0,0,0" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" Classes="ai-config"
+                              ItemsSource="{Binding AiShellResultTimeoutOptions}"
+                              SelectedItem="{Binding AiShellResultTimeoutSeconds, Mode=TwoWay}"
+                              IsEnabled="{Binding CanEditAiShellConfiguration}"
+                              AutomationProperties.Name="Czas oczekiwania na wynik w sekundach" />
+                  </Grid>
+                </StackPanel>
                 </DataTemplate>
-              <DataTemplate DataType="vm:AiShellEndMarker"><Border Height="1" /></DataTemplate>
-            </ItemsControl.DataTemplates>
-          </ItemsControl>
+                  <DataTemplate DataType="vm:AiShellMessage" x:DataType="vm:AiShellMessage">
+                    <Border Classes="ai-message" CornerRadius="10" Padding="10" Margin="0,0,0,8"
+                            Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
+                            Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
+                            Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}">
+                      <StackPanel Spacing="3">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
+                                   Classes.user="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=user}"
+                                   Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
+                                   Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
+                                   Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}"
+                                   Classes.error="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=error}" />
+                        <Button Grid.Column="1" Classes="icon-button" Width="40" Height="40" MinWidth="40" MinHeight="40"
+                                Padding="0" IsVisible="{Binding CanCopy}" Click="CopyAiShellMessageClicked"
+                                AutomationProperties.Name="Kopiuj wiadomość" ToolTip.Tip="Kopiuj"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                          <Path Width="18" Height="18" Stretch="Uniform" Classes.button-ink="True"
+                                StrokeThickness="1.7" StrokeJoin="Round"
+                                Data="M 7,5 L 16,5 L 16,16 L 7,16 Z M 5,13 L 3,13 L 3,2 L 12,2 L 12,5" />
+                        </Button>
+                        </Grid>
+                        <TextBlock Classes="ai-command-body" Text="{Binding Text}" TextWrapping="Wrap"
+                                   Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                <DataTemplate DataType="vm:AiShellEndMarker"><Border Height="1" /></DataTemplate>
+              </ItemsControl.DataTemplates>
+            </ItemsControl>
+          </Grid>
           <TextBlock x:Name="AiShellCopyFeedback" Grid.Row="2" IsVisible="False"
                      HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8"
                      Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
@@ -1999,8 +2015,8 @@
                      PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
           </Grid>
           <StackPanel Grid.Row="4" Spacing="8">
-            <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
-                    IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
+            <Button Classes="accent" Content="{Binding AiShellSendButtonText}" Click="SendAiShellPromptClicked"
+                    IsEnabled="{Binding CanUseAiShellSendButton}" Height="48" HorizontalAlignment="Stretch"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
             <Button x:Name="AiShellStopButton" Classes="text-stop" Background="{DynamicResource ErrorSurfaceBrush}"
                     Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked" AutomationProperties.Name="Zatrzymaj"

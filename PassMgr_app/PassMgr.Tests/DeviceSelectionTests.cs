@@ -59,7 +59,9 @@ public class DeviceSelectionTests
 
         selector.ForgetScan("ACTIVE");
         selector.EndConnection();
-        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, TimeSpan.FromSeconds(15)));
+        selector.BeginInitialScan(TimeSpan.FromSeconds(15));
+        selector.ObserveScan("CHALLENGER", -45, TimeSpan.FromSeconds(16));
+        Assert.Equal("CHALLENGER", selector.ChooseInitial(Devices, TimeSpan.FromSeconds(16.5)));
     }
 
     [Fact]
@@ -106,7 +108,7 @@ public class DeviceSelectionTests
         {
             var at = TimeSpan.FromSeconds(second);
             selector.ObserveGatt("ACTIVE", -60, at);
-            Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, at));
+            Assert.Equal("ACTIVE", selector.ChooseConnected("ACTIVE", Devices, at));
         }
 
         Assert.Equal("ACTIVE", Sample(selector, 4, -60, -45));
@@ -125,7 +127,7 @@ public class DeviceSelectionTests
         var at = TimeSpan.FromSeconds(2);
         selector.ObserveGatt("ACTIVE", -60, at);
         selector.ObserveScan("CHALLENGER", -45, at);
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, TimeSpan.FromSeconds(3)));
+        Assert.Equal("ACTIVE", selector.ChooseConnected("ACTIVE", Devices, TimeSpan.FromSeconds(3)));
         Assert.Equal("CHALLENGER", Sample(selector, 4, -60, -45));
     }
 
@@ -137,12 +139,13 @@ public class DeviceSelectionTests
 
         var at = TimeSpan.FromSeconds(3);
         selector.ObserveScan("CHALLENGER", -45, at);
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, at));
+        Assert.Equal("ACTIVE", selector.ChooseConnected("ACTIVE", Devices, at));
 
         selector.MarkAutomaticSwitch(at);
         selector.EndConnection();
-        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, at));
-        Assert.Null(selector.Choose(null, Devices, at.Add(TimeSpan.FromSeconds(6))));
+        selector.BeginInitialScan(at);
+        selector.ObserveScan("CHALLENGER", -45, at);
+        Assert.Null(selector.ChooseInitial(Devices, at.Add(TimeSpan.FromSeconds(6))));
     }
 
     [Fact]
@@ -171,16 +174,72 @@ public class DeviceSelectionTests
     }
 
     [Fact]
-    public void EmaIsIndependentPerDeviceAndGattDoesNotContaminateScanHistory()
+    public void InitialChoiceWaitsForNearerDongleAndUsesOnlyMeanOfCurrentScans()
+    {
+        var logs = new List<string>();
+        var selector = new RssiDeviceSelector(logs.Add);
+        selector.PreferUntilUnavailable("ACTIVE");
+        selector.ObserveScan("ACTIVE", -20, TimeSpan.Zero); // Last session, outside the collection window.
+        selector.ObserveGatt("ACTIVE", -25, TimeSpan.Zero);
+        selector.BeginInitialScan(TimeSpan.FromSeconds(1));
+        selector.ObserveScan("ACTIVE", -75, TimeSpan.FromSeconds(1.1));
+        Assert.Null(selector.ChooseInitial(Devices, TimeSpan.FromSeconds(2)));
+
+        selector.ObserveScan("CHALLENGER", -45, TimeSpan.FromSeconds(2.1));
+        selector.ObserveScan("CHALLENGER", -49, TimeSpan.FromSeconds(2.2));
+        selector.ObserveScan("ACTIVE", -39, TimeSpan.FromSeconds(2.3)); // One spike is not enough.
+        Assert.Equal("CHALLENGER", selector.ChooseInitial(Devices, TimeSpan.FromSeconds(2.5)));
+        Assert.Contains(logs, log => log.Contains("candidate=ACTIVE meanRssi=-57.0 samples=2"));
+        Assert.Contains(logs, log => log.Contains("candidate=CHALLENGER meanRssi=-47.0 samples=2"));
+    }
+
+    [Fact]
+    public void InitialCorrectionUsesCalibratedLeadDespiteCooldownThenReturnsToNormal()
+    {
+        var logs = new List<string>();
+        var selector = new RssiDeviceSelector(logs.Add);
+        selector.MarkAutomaticSwitch(TimeSpan.Zero);
+        selector.ObserveScan("ACTIVE", -65, TimeSpan.Zero);
+        selector.BeginStabilization(TimeSpan.Zero);
+
+        for (var second = 0; second < 4; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -80, -60));
+        Assert.Equal("CHALLENGER", Sample(selector, 4, -80, -60));
+        Assert.Contains(logs, log => log.Contains("decision=initial-correction-confirmed") &&
+            log.Contains("offsetDb=15.0 bonusDb=3") && log.Contains("heldMs=2000"));
+
+        selector.MarkAutomaticSwitch(TimeSpan.FromSeconds(4));
+        selector.EndConnection();
+        for (var second = 5; second < 14; second++)
+        {
+            var at = TimeSpan.FromSeconds(second);
+            selector.ObserveGatt("CHALLENGER", -60, at);
+            selector.ObserveScan("ACTIVE", -40, at);
+            Assert.Equal("CHALLENGER", selector.ChooseConnected("CHALLENGER", Devices, at));
+        }
+    }
+
+    [Fact]
+    public void InitialCorrectionRequiresComparableFreshPairs()
     {
         var selector = new RssiDeviceSelector();
-        selector.ObserveScan("ACTIVE", -70, TimeSpan.Zero);
-        selector.ObserveScan("CHALLENGER", -63, TimeSpan.Zero);
-        var at = TimeSpan.FromSeconds(1);
-        selector.ObserveScan("ACTIVE", -50, at); // EMA = -64, not -60 (arithmetic mean).
-        selector.ObserveGatt("ACTIVE", -35, at);
+        selector.BeginStabilization(TimeSpan.Zero);
+        for (var second = 0; second < 5; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -80, -50)); // No scan reference for ACTIVE.
 
-        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, at));
+        selector.EndConnection();
+        selector.ObserveScan("ACTIVE", -65, TimeSpan.FromSeconds(5));
+        selector.BeginStabilization(TimeSpan.FromSeconds(5));
+        for (var second = 5; second < 10; second++)
+        {
+            var at = TimeSpan.FromSeconds(second);
+            selector.ObserveGatt("ACTIVE", -80, at);
+            if (second <= 7) selector.ObserveScan("CHALLENGER", -60, at);
+            Assert.Equal("ACTIVE", selector.ChooseConnected("ACTIVE", Devices, at));
+        }
+        // The lead would have been sufficient with +3 dB, but not after the five-second window.
+        for (var second = 10; second < 16; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -80, -60));
     }
 
     [Theory]
@@ -266,6 +325,6 @@ public class DeviceSelectionTests
         var at = TimeSpan.FromSeconds(second);
         selector.ObserveGatt("ACTIVE", activeRssi, at);
         selector.ObserveScan("CHALLENGER", challengerRssi, at);
-        return selector.Choose("ACTIVE", Devices, at);
+        return selector.ChooseConnected("ACTIVE", Devices, at);
     }
 }

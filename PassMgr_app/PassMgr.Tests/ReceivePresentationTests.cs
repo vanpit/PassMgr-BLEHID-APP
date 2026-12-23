@@ -644,6 +644,8 @@ public sealed class ReceivePresentationTests : IDisposable
         public void SetLmStudioServerAddress(string address) => LmStudioServerAddress = address;
         public bool HideAiShellTechnicalMessages { get; private set; } = true;
         public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public bool AutoApproveAiShellCommands { get; private set; } = true;
+        public void SetAutoApproveAiShellCommands(bool enabled) => AutoApproveAiShellCommands = enabled;
         public bool ClearAiShellConsole { get; private set; } = true;
         public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;
