@@ -13,7 +13,7 @@ using PassMgr.Views;
 namespace PassMgr.Tests;
 
 [Collection("Pinned scheme gestures")]
-public sealed class QuickActionDelayGestureTests : IDisposable
+public sealed partial class QuickActionDelayGestureTests : IDisposable
 {
     private readonly HeadlessUnitTestSession _session = HeadlessUnitTestSession.StartNew(typeof(GestureTestApp));
     public void Dispose() => _session.Dispose();

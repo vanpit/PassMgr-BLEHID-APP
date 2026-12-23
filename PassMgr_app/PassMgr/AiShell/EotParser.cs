@@ -15,23 +15,16 @@ public sealed class EotParser
         _marker = MarkerPrefix + executionId + "__";
     }
 
-    internal bool IsExpectedFrame(string frame, bool requireMarker)
+    internal bool TryReadFrame(string frame, out string result)
     {
-        // The wrappers put the execution ID at the end of one CDC frame.
-        var end = frame.AsSpan().TrimEnd();
-        if (end.Length >= _marker.Length)
+        var trimmedEnd = frame.AsSpan().TrimEnd();
+        if (!trimmedEnd.EndsWith(_marker.AsSpan(), StringComparison.Ordinal))
         {
-            var suffix = end[^_marker.Length..];
-            if (suffix.SequenceEqual(_marker)) return true;
-            if (suffix.StartsWith(MarkerPrefix, StringComparison.Ordinal) && suffix.EndsWith("__", StringComparison.Ordinal))
-            {
-                var id = suffix[MarkerPrefix.Length..^2];
-                var validId = true;
-                foreach (var character in id) validId &= Uri.IsHexDigit(character);
-                if (validId) return false;
-            }
+            result = "";
+            return false;
         }
-        return !requireMarker;
+        result = frame[..(trimmedEnd.Length - _marker.Length)];
+        return true;
     }
 
     public bool TryAppend(string chunk, int maximumBytes, out string result)

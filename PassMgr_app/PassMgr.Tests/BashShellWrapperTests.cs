@@ -15,6 +15,8 @@ public sealed class BashShellWrapperTests
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.Bash, "pm1234abcd", "abc123");
         var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd",
             "printf 'out λ\\n'; printf 'err\\n' >&2; exit 7", "def456");
+        var noClearInvocation = ShellCommandWrapper.CreateInvocation("pm1234abcd",
+            "printf 'out λ\\n'; printf 'err\\n' >&2; exit 7", "def456", false);
         Assert.All(wrapper, character => Assert.InRange((int)character, 32, 126));
         Assert.DoesNotContain("mktemp", wrapper);
         var encoded = Regex.Match(wrapper, "base64\\.b64decode\\(\"([A-Za-z0-9+/=]+)\"\\)");
@@ -33,15 +35,17 @@ public sealed class BashShellWrapperTests
         Assert.Contains("PASSMGR-PONG 1.4", helper);
 
         var wslDistro = Environment.GetEnvironmentVariable("PASSMGR_TEST_WSL_DISTRO");
-        if (!OperatingSystem.IsLinux() && !(OperatingSystem.IsWindows() && !string.IsNullOrEmpty(wslDistro)))
+        var bashPath = Environment.GetEnvironmentVariable("PASSMGR_TEST_BASH");
+        var useWsl = OperatingSystem.IsWindows() && !string.IsNullOrEmpty(wslDistro);
+        if (!OperatingSystem.IsLinux() && !useWsl && string.IsNullOrEmpty(bashPath))
             return;
 
-        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "wsl.exe" : "bash")
+        var start = new ProcessStartInfo(useWsl ? "wsl.exe" : bashPath ?? "bash")
         {
-            UseShellExecute = false, RedirectStandardInput = true, StandardInputEncoding = Encoding.UTF8,
+            UseShellExecute = false, RedirectStandardInput = true, StandardInputEncoding = new UTF8Encoding(false),
             RedirectStandardOutput = true, RedirectStandardError = true
         };
-        if (OperatingSystem.IsWindows())
+        if (useWsl)
         {
             start.ArgumentList.Add("-d");
             start.ArgumentList.Add(wslDistro!);
@@ -51,27 +55,47 @@ public sealed class BashShellWrapperTests
         start.ArgumentList.Add("-s");
         var script = """
 set -eu
+linux_cdc=__LINUX_CDC__
 export LC_ALL=C.UTF-8
 testdir=$(mktemp -d)
 trap 'rm -rf -- "$testdir"' EXIT
 export testdir
 python3() {
-    /usr/bin/python3 -c 'import base64,re,sys,zlib; open(sys.argv[2],"wb").write(zlib.decompress(base64.b64decode(re.search(r"b64decode\(\"([^\"]+)\"",sys.argv[1]).group(1))))' "$3" "$testdir/helper.py"
+    if [ "$linux_cdc" = 1 ]; then
+        /usr/bin/python3 -c 'import base64,re,sys,zlib; open(sys.argv[2],"wb").write(zlib.decompress(base64.b64decode(re.search(r"b64decode\(\"([^\"]+)\"",sys.argv[1]).group(1))))' "$3" "$testdir/helper.py"
+    fi
+    rm -f "$testdir/ack"
     cat > "$testdir/body"
     printf '__PASSMGR_EOT_%s__\n' "$4" >> "$testdir/body"
+    if [ "${fail_transport:-0}" = 1 ]; then return 7; fi
+    touch "$testdir/ack"
+}
+clear() {
+    printf 'clear\n' >> "$testdir/clears"
+    test -f "$testdir/ack" || printf 'premature\n' >> "$testdir/clears"
+    return 1
 }
 wrapper=$(printf %s '__WRAPPER__' | base64 --decode)
 invocation=$(printf %s '__INVOCATION__' | base64 --decode)
 printf '%s' "$wrapper" | bash -n
 eval "$wrapper"
 grep -q 'PASSMGR_READY_abc123' "$testdir/body"
+test "$(wc -l < "$testdir/clears")" -eq 1
 test "$(eval "$wrapper" 2>&1)" = 'PASSMGR: name in use'
 eval "$invocation"
-eval "$invocation"
+test "$(wc -l < "$testdir/clears")" -eq 2
+eval "$(printf %s '__NO_CLEAR_INVOCATION__' | base64 --decode)"
+test "$(wc -l < "$testdir/clears")" -eq 2
+fail_transport=1
+if eval "$invocation"; then exit 1; else test "$?" -eq 7; fi
+test "$(wc -l < "$testdir/clears")" -eq 2
+fail_transport=0
 unset -f pm1234abcd
 if eval "$invocation" >/dev/null 2>&1; then exit 1; fi
 eval "$wrapper"
 eval "$invocation"
+test "$(wc -l < "$testdir/clears")" -eq 4
+printf 'out λ\nerr\n\n[exit code: 7]\n__PASSMGR_EOT_def456__\n' | cmp - "$testdir/body"
 /usr/bin/python3 - "$testdir" <<'PY'
 import contextlib
 import io
@@ -219,9 +243,13 @@ for response, expected in (("ack", "dongle accepted"), ("nak", "CDC NAK: RX_BUSY
     assert state["written"] == b"PASSMGR-PING\n" + header + body
 PY
 """.Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
+   .Replace("__LINUX_CDC__", OperatingSystem.IsLinux() || useWsl ? "1" : "0")
    .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("__NO_CLEAR_INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(noClearInvocation)))
    .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualHelper)))
    .Replace("\r\n", "\n");
+        if (!OperatingSystem.IsLinux() && !useWsl)
+            script = script.Split("/usr/bin/python3 - \"$testdir\" <<'PY'", 2)[0];
         using var process = Process.Start(start)!;
         await process.StandardInput.WriteAsync(script);
         process.StandardInput.Close();

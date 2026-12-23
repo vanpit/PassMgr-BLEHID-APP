@@ -17,6 +17,7 @@ public enum AiShellKind
 public static class ShellCommandWrapper
 {
     public const int MaximumPayloadBytes = 32768;
+    internal const string InterruptedAtPrompt = "__PASSMGR_INTERRUPTED_AT_PROMPT__";
     private static readonly string CompressedBashCdcHelper = CompressBashCdcHelper();
 
     public static bool TryParseOversizedResult(string result, string executionId, out long resultBytes, out long payloadBytes)
@@ -32,31 +33,50 @@ public static class ShellCommandWrapper
                payloadBytes - resultBytes == Encoding.UTF8.GetByteCount("__PASSMGR_EOT_" + executionId + "__\n");
     }
 
+    internal static string CreateConsoleClear(AiShellKind shell) =>
+        shell == AiShellKind.PowerShell ? "Clear-Host" : "clear 2>/dev/null||:";
+
     public static string CreateFunctionName() => "pm" + CreateExecutionId()[..8];
 
-    public static string CreateInvocation(string functionName, string command, string executionId)
+    public static string CreateInvocation(string functionName, string command, string executionId, bool clearConsole = true)
     {
         ValidateName(functionName);
         ValidateId(executionId);
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
-        return functionName + " '" + encoded + "' '" + executionId + "'";
+        return functionName + " '" + encoded + "' '" + executionId + "' '" + (clearConsole ? "1" : "0") + "'";
     }
 
-    public static string CreateInitialization(AiShellKind shell, string functionName, string executionId)
+    public static string CreateInitialization(AiShellKind shell, string functionName, string executionId, bool clearConsole = true, bool confirmAtPrompt = false)
     {
         ValidateName(functionName);
         ValidateId(executionId);
         var ready = "PASSMGR_READY_" + executionId;
         if (shell == AiShellKind.PowerShell)
         {
-            var invocation = CreateInvocation(functionName, "Write-Output '" + ready + "'", executionId);
+            var invocation = CreateInvocation(functionName, "Write-Output '" + ready + "'", executionId, clearConsole);
+            var capture = "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) *>&1|Out-String -Width 4096)}" +
+                          "catch{$o=$_|Out-String -Width 4096};";
+            // The execution ID survives a stopped wrapper. Defer the only CDC
+            // frame until the original prompt has finished preparing for input.
+            var state = "PassMgrPromptState";
+            var sender = functionName + "send";
+            var setup = confirmAtPrompt
+                ? "$previous=$function:prompt;if($global:" + state + "){$previous=$global:" + state + ".previous};" +
+                  "$global:" + state + "=@{previous=$previous;id=$null;output=$null;clear='0';send='" + sender + "'};" +
+                  "function global:" + functionName + "{param($c,$n,$clearConsole);" +
+                  "$s=$global:" + state + ";$s.output=$null;$s.clear=$clearConsole;$s.id=$n;" +
+                  "$u=[Text.Encoding]::UTF8;" + capture + "$s.output=[string]$o};" +
+                  "function global:prompt{$s=$global:" + state + ";$shown=& $s.previous;" +
+                  "if($s.id){$o=$s.output;if($null -eq $o){$o='" + InterruptedAtPrompt + "'};" +
+                  "if(& $s.send $o $s.id $s.clear){$s.id=$null;$s.output=$null}};$shown};" +
+                  "function global:" + sender + "{param($o,$n,$clearConsole);"
+                : "function global:" + functionName + "{param($c,$n,$clearConsole);";
             return "if(Get-Command " + functionName + " -ErrorAction SilentlyContinue){Write-Host 'PASSMGR: name in use'}else{" +
-                   "function global:" + functionName + "{param($c,$n);$u=[Text.Encoding]::UTF8;" +
-                   "$c=$u.GetString([Convert]::FromBase64String($c));try{$o=(&([ScriptBlock]::Create($c)) *>&1|Out-String -Width 4096)}" +
-                   "catch{$o=$_|Out-String -Width 4096};$ErrorActionPreference='Stop';" +
+                   setup + "$u=[Text.Encoding]::UTF8;" + (confirmAtPrompt ? "" : capture) +
+                   "$ErrorActionPreference='Stop';" +
                    "$e='__PASSMGR_EOT_'+$n+'__'+[char]10;$z=$u.GetByteCount($o);$k=$z+$u.GetByteCount($e);" +
                    "if($k -gt 32768){$o='__PASSMGR_SIZE_'+$n+'__:'+$z+':'+$k};" +
-                   "$b=$u.GetBytes($o+$e);$p=$null;$x=$false;try{" +
+                   "$b=$u.GetBytes($o+$e);$p=$null;$x=$false;$sent=$false;try{" +
                    "$r='(?i)VID_303A&PID_(?:1001|82C1)&MI_01(?:&|\\\\|$)';" +
                    "$d=@(Get-PnpDevice -PresentOnly|Where-Object{$_.Class -eq 'Ports' -and $_.InstanceId -match $r}|" +
                    "Where-Object{$i=(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction Stop).Data;" +
@@ -79,19 +99,48 @@ public static class ShellCommandWrapper
                    "if($l -ceq ('PASSMGR-RX-ACK 1 '+$b.Length)){$q=$true;$x=$false;break};" +
                    "if($l -match '^PASSMGR-RX-NAK 1 ([A-Z_]+)$'){$x=$false;throw ('CDC NAK: '+$Matches[1])};" +
                    "if($l -cmatch '^PASSMGR-RX-ACK '){throw 'CDC invalid ACK'}};" +
-                   "if(!$q){throw 'CDC ACK timeout'}" +
+                   "if(!$q){throw 'CDC ACK timeout'};$sent=$true" +
                    "}catch{$m=$_.Exception.Message;if($x){$m='CDC transmission outcome unknown; check receiver before retrying: '+$m};" +
-                   "Write-Host ('PASSMGR: '+$m)}finally{if($p){$p.Dispose()}}};" +
+                   "Write-Host ('PASSMGR: '+$m)}finally{if($p){$p.Dispose()}};" +
+                   "if($sent -and $clearConsole -eq '1' -and $o -cne '" + InterruptedAtPrompt +
+                   "'){try{" + CreateConsoleClear(shell) + " *> $null}catch{}};" +
+                   (confirmAtPrompt ? "$sent};" : "};") +
                    invocation + "}";
         }
-        var bashInvocation = CreateInvocation(functionName, "printf %s " + ready, executionId);
+        var bashInvocation = CreateInvocation(functionName, "printf %s " + ready, executionId, clearConsole);
+        var python = "python3 -B -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\"" +
+                     CompressedBashCdcHelper + "\")))'";
+        var captureBash = "_pm_c=$(printf %s \"$1\"|base64 -d)||return 1;" +
+                          "{ if (eval \"$_pm_c\");then _pm_e=0;else _pm_e=$?;fi;" +
+                          "printf '\\n[exit code: %s]\\n' \"$_pm_e\";} 2>&1|";
+        var checkPython = "command -v python3 >/dev/null||{ echo 'PASSMGR: python3 missing' >&2;return 1;};";
+        var bashSetup = functionName + "(){ local _pm_c _pm_e;" + checkPython +
+                        "if " + captureBash + python + " \"$2\";then " +
+                        "if [ \"${3-}\" = 1 ];then " + CreateConsoleClear(shell) + ";fi;else return $?;fi;};";
+        if (confirmAtPrompt)
+        {
+            // Pack output in the foreground pipeline without touching CDC.
+            // If SIGINT unwinds it, PROMPT_COMMAND still owns the pending ID.
+            var helper = functionName + "cdc";
+            const string prompt = "_passmgr_prompt";
+            bashSetup = helper + "(){ " + python + " \"$@\";};" +
+                        functionName + "(){ local _pm_c _pm_e;" + checkPython +
+                        "_passmgr_data=;_passmgr_clear=$3;_passmgr_id=$2;" +
+                        "_passmgr_data=$(" + captureBash + helper + " \"$2\" pack);};" +
+                        prompt + "(){ local _pm_prev=$?;if [[ -n \"${_passmgr_id-}\" ]];then " +
+                        "if " + helper + " \"$_passmgr_id\" prompt <<<\"$_passmgr_data\";then " +
+                        "_passmgr_id=;if [[ $_passmgr_clear = 1 && -n $_passmgr_data ]];then " +
+                        CreateConsoleClear(shell) + ";fi;_passmgr_data=;" +
+                        "fi;fi;return \"$_pm_prev\";};" +
+                        "if [[ ! ${_passmgr_hook_installed-} ]];then " +
+                        "if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* && " +
+                        "( $BASH_VERSINFO -gt 5 || ( $BASH_VERSINFO -eq 5 && ${BASH_VERSINFO[1]} -ge 1 ) ) ]];then " +
+                        "PROMPT_COMMAND+=(" + prompt + ");else " +
+                        "PROMPT_COMMAND=\"${PROMPT_COMMAND-}\"$'\\n'" + prompt + ";" +
+                        "fi;_passmgr_hook_installed=1;fi;";
+        }
         return "if builtin type " + functionName + " >/dev/null 2>&1;then echo 'PASSMGR: name in use' >&2;else " +
-               functionName + "(){ local _pm_c _pm_e;command -v python3 >/dev/null||{ echo 'PASSMGR: python3 missing' >&2;return 1;};" +
-               "_pm_c=$(printf %s \"$1\"|base64 -d)||return 1;" +
-               "{ if (eval \"$_pm_c\");then _pm_e=0;else _pm_e=$?;fi;" +
-               "printf '\\n[exit code: %s]\\n' \"$_pm_e\";}" +
-               " 2>&1|python3 -B -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\"" +
-               CompressedBashCdcHelper + "\")))' \"$2\";};" + bashInvocation + ";fi";
+               bashSetup + bashInvocation + ";fi";
     }
 
     private static void ValidateId(string id)
@@ -121,6 +170,8 @@ import fcntl
 import glob
 import os
 import select
+import signal
+import base64
 import sys
 import termios as tty
 import time
@@ -159,8 +210,7 @@ def write_all(fd, data):
             raise OSError("CDC write failed")
         data = data[written:]
 
-def run():
-    execution_id = sys.argv[1]
+def pack(execution_id):
     eot = ("__PASSMGR_EOT_" + execution_id + "__\n").encode("ascii")
     body = bytearray()
     result_bytes = 0
@@ -174,7 +224,26 @@ def run():
     payload_bytes = result_bytes + len(eot)
     if payload_bytes > 32768:
         body = ("__PASSMGR_SIZE_" + execution_id + "__:" + str(result_bytes) + ":" + str(payload_bytes)).encode("ascii")
-    body = bytes(body) + eot
+    return bytes(body) + eot
+
+def run():
+    execution_id = sys.argv[1]
+    mode = sys.argv[2] if len(sys.argv) > 2 else ""
+    if mode == "pack":
+        sys.stdout.buffer.write(base64.b64encode(pack(execution_id)))
+        return
+    if mode == "prompt":
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        encoded = sys.stdin.buffer.read().strip()
+        eot = ("__PASSMGR_EOT_" + execution_id + "__\n").encode("ascii")
+        try:
+            body = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            body = b""
+        if not body.endswith(eot):
+            body = b"__PASSMGR_INTERRUPTED_AT_PROMPT__" + eot
+    else:
+        body = pack(execution_id)
     devices = ["/dev/" + os.path.basename(p) for p in sorted(glob.glob("/sys/class/tty/*")) if identify(p)]
     if not devices:
         raise RuntimeError("CDC not found")

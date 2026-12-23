@@ -1407,11 +1407,10 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:QuickActionStepViewModel">
-                  <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="12" Padding="12"
-                          Loaded="QuickActionStepRowLoaded" Unloaded="QuickActionStepRowUnloaded">
+                  <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="12" Padding="12">
                     <StackPanel Spacing="12">
                       <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                        <Border Grid.Column="0" Background="{DynamicResource TealSurfaceBrush}" CornerRadius="10"
+                        <Border Name="QuickActionStepHandle" Grid.Column="0" Background="{DynamicResource TealSurfaceBrush}" CornerRadius="10"
                                 Width="48" Height="48" Cursor="SizeAll"
                                 AutomationProperties.Name="Przeciągnij, aby zmienić kolejność kroku"
                                 ToolTip.Tip="Przeciągnij, aby zmienić kolejność"
@@ -1905,6 +1904,9 @@
                 <CheckBox Content="Ukryj komunikaty TECHNICAL"
                           IsChecked="{Binding HideAiShellTechnicalMessages, Mode=TwoWay}"
                           Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
+                <CheckBox Content="Czyszczenie okna konsoli"
+                          IsChecked="{Binding ClearAiShellConsole, Mode=TwoWay}"
+                          Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <TextBlock Text="Czas oczekiwania na wynik polecenia (s)"
                              Margin="4,0,0,0" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
@@ -1972,7 +1974,7 @@
                      Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
                      Foreground="{DynamicResource PrimaryTextBrush}" />
           <Grid Grid.Row="3" RowDefinitions="28,Auto">
-            <Grid Margin="0,0,0,8" RowDefinitions="16,4" IsVisible="{Binding !AiShellWaitingForLlm}">
+            <Grid Margin="0,0,0,8" RowDefinitions="16,4" IsVisible="{Binding AiShellContextVisible}">
               <TextBlock Text="{Binding AiShellContextText}" FontSize="11" Height="16"
                          HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
               <ProgressBar Grid.Row="1" Minimum="0" Maximum="100" Value="{Binding AiShellContextPercent}"
@@ -1988,6 +1990,9 @@
               </Path>
               <TextBlock Text="Model pracuje…" FontSize="12" VerticalAlignment="Center" />
             </StackPanel>
+            <TextBlock Margin="0,0,0,8" TextAlignment="Center" VerticalAlignment="Center"
+                       FontSize="{Binding AiShellCommandStatusFontSize}" FontFeatures="tnum" Text="{Binding AiShellCommandStatus}"
+                       IsVisible="{Binding AiShellCommandStatusVisible}" />
             <TextBox Grid.Row="1" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
                      MinHeight="64" MaxHeight="132" Padding="10,8" TextWrapping="Wrap"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -1997,10 +2002,20 @@
             <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
                     IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-            <Button Classes="text-stop" Background="{DynamicResource ErrorSurfaceBrush}"
-                    Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked"
+            <Button x:Name="AiShellStopButton" Classes="text-stop" Background="{DynamicResource ErrorSurfaceBrush}"
+                    Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked" AutomationProperties.Name="Zatrzymaj"
                     IsVisible="{Binding AiShellStopVisible}" Height="64" HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+              <Button.ContentTemplate>
+                <DataTemplate>
+                  <Grid>
+                    <TextBlock Text="ZATRZYMAJ" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Text="Przytrzymaj, aby przerwać sesję" FontSize="10" TextTrimming="CharacterEllipsis"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransform="translateY(17px)" />
+                  </Grid>
+                </DataTemplate>
+              </Button.ContentTemplate>
+            </Button>
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding AiShellTimeoutDecisionVisible}">
               <Button Content="Czekaj dalej" Click="ContinueAiShellWaitingClicked"
                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />

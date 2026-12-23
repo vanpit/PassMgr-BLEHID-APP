@@ -564,6 +564,8 @@ public class TextDrawerTests
         public void SetLmStudioServerAddress(string address) => LmStudioServerAddress = address;
         public bool HideAiShellTechnicalMessages { get; private set; } = true;
         public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public bool ClearAiShellConsole { get; private set; } = true;
+        public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;
         public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
     }

@@ -12,6 +12,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -306,6 +307,13 @@ public class AiShellTests
                 window.UpdateLayout();
                 var checkbox = view.GetVisualDescendants().OfType<CheckBox>()
                     .Single(control => Equals(control.Content, "Ukryj komunikaty TECHNICAL"));
+                var clearCheckbox = view.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(control => Equals(control.Content, "Czyszczenie okna konsoli"));
+                Assert.True(clearCheckbox.IsChecked);
+                Assert.True(clearCheckbox.IsEffectivelyEnabled);
+                clearCheckbox.IsChecked = false;
+                Assert.False(vm.ClearAiShellConsole);
+                Assert.False(settings.ClearAiShellConsole);
                 Assert.True(checkbox.IsChecked);
                 checkbox.IsChecked = false;
                 window.UpdateLayout();
@@ -318,6 +326,7 @@ public class AiShellTests
                     System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
                 var secondVm = new MainViewModel(secondVault, null, null, autoPasteSettings: settings);
                 Assert.False(secondVm.HideAiShellTechnicalMessages);
+                Assert.False(secondVm.ClearAiShellConsole);
 
                 checkbox.IsChecked = true;
                 Assert.True(vm.HideAiShellTechnicalMessages);
@@ -520,10 +529,65 @@ public class AiShellTests
                 var stop = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "ZATRZYMAJ"));
                 var position = stop.TranslatePoint(new Point(), window)!.Value;
                 Assert.InRange(position.Y + stop.Bounds.Height, 0, window.Bounds.Height);
+                var promptPositionWithStop = prompt.TranslatePoint(new Point(), window);
+                var stopSize = stop.Bounds.Size;
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellCommandStatus))!.SetValue(vm, "01:03:54");
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellCommandStatusVisible))!.SetValue(vm, true);
+                window.UpdateLayout();
+                var counter = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "01:03:54");
+                Assert.True(counter.IsEffectivelyVisible);
+                Assert.Equal(14, counter.FontSize);
+                Assert.Equal(promptPositionWithStop, prompt.TranslatePoint(new Point(), window));
+                Assert.Equal(position, stop.TranslatePoint(new Point(), window));
+                Assert.Equal(stopSize, stop.Bounds.Size);
+                var counterCenter = counter.TranslatePoint(counter.Bounds.Center - counter.Bounds.Position, window)!.Value;
+                Assert.Equal(width / 2, counterCenter.X, 1);
+                Assert.InRange(counterCenter.Y, promptPositionWithStop!.Value.Y - 18.5, promptPositionWithStop.Value.Y - 17.5);
                 return true;
             }
             finally { window.Close(); }
         }, CancellationToken.None);
+        [Theory]
+        [InlineData("short")]
+        [InlineData("hold")]
+        [InlineData("move-away")]
+        public Task StopButtonArbitratesShortHoldAndCancelledGestures(string gesture) => _session.Dispatch(async () =>
+        {
+            using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { Unlocked = true };
+            var window = new Window { Width = 360, Height = 750, Content = new MainView { DataContext = vm } };
+            try
+            {
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+                typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellStopVisible))!.SetValue(vm, true);
+                window.Show();
+                window.UpdateLayout();
+                var stop = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "ZATRZYMAJ"));
+                var origin = stop.TranslatePoint(new Point(stop.Bounds.Width / 2, stop.Bounds.Height / 2), window)!.Value;
+                window.MouseDown(origin, MouseButton.Left);
+                Assert.True(vm.AiShellStopVisible);
+                if (gesture == "move-away")
+                    window.MouseMove(new Point(1, 1));
+                if (gesture != "short")
+                    await Task.Delay(850);
+                window.MouseUp(origin, MouseButton.Left);
+                var statuses = vm.AiShellMessages.Where(x => x.Kind == "status").ToArray();
+                if (gesture == "move-away")
+                {
+                    Assert.Empty(statuses);
+                    Assert.True(vm.AiShellStopVisible);
+                }
+                else
+                {
+                    Assert.Single(statuses);
+                    Assert.Equal(gesture == "hold" ? "Sesja wykonawcza została przerwana."
+                        : "Praca modelu zatrzymana przez użytkownika", statuses[0].Text);
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
     }
 
     [Fact]
@@ -554,6 +618,8 @@ public class AiShellTests
         public void SetLmStudioServerAddress(string address) { }
         public bool HideAiShellTechnicalMessages { get; private set; } = true;
         public void SetHideAiShellTechnicalMessages(bool enabled) => HideAiShellTechnicalMessages = enabled;
+        public bool ClearAiShellConsole { get; private set; } = true;
+        public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;
         public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
     }
@@ -629,6 +695,7 @@ public class AiShellTests
         if (!OperatingSystem.IsWindows()) return;
         var wrapper = ShellCommandWrapper.CreateInitialization(AiShellKind.PowerShell, "pm1234abcd", "abc123");
         var invocation = ShellCommandWrapper.CreateInvocation("pm1234abcd", "Write-Output 'Zażółć'", "def456");
+        var noClearInvocation = ShellCommandWrapper.CreateInvocation("pm1234abcd", "Write-Output 'Zażółć'", "def456", false);
         var streamsInvocation = ShellCommandWrapper.CreateInvocation("pm1234abcd",
             "& { $VerbosePreference='Continue'; $DebugPreference='Continue'; $InformationPreference='Continue'; " +
             "Write-Output 'OUTPUT'; Write-Error 'ERROR'; Write-Warning 'WARNING'; " +
@@ -679,15 +746,25 @@ public class FakePassMgrPort : IDisposable {
 }
 '@
 $global:deviceCount=1
+$global:clearCount=0
+function Clear-Host {
+    if (-not [FakePassMgrPort]::Last.Disposed) { $global:clearCount += 100 }
+    $global:clearCount++
+    throw 'Simulated Clear-Host failure'
+}
 function Get-PnpDevice { for($i=0;$i -lt $global:deviceCount;$i++) { [pscustomobject]@{ Class='Ports'; InstanceId='USB\VID_303A&PID_1001&MI_01\123'; FriendlyName='PassMgr (COM17)' } } }
 function Get-PnpDeviceProperty { param($InstanceId,$KeyName,$ErrorAction) [pscustomobject]@{ Data=@('USB\VID_303A&PID_1001&MI_01\123') } }
 $wrapper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__WRAPPER__'))
 $wrapper=$wrapper.Replace('[IO.Ports.SerialPort]::new','[FakePassMgrPort]::new').Replace('Start-Sleep -Milliseconds 500','Start-Sleep -Milliseconds 0').Replace('-lt 5000','-lt 20')
 & ([ScriptBlock]::Create($wrapper))
+if($global:clearCount -ne 1) { throw 'No clear after initialization' }
 & ([ScriptBlock]::Create($wrapper))
 $invoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__INVOCATION__'))
 & ([ScriptBlock]::Create($invoke))
-& ([ScriptBlock]::Create($invoke))
+if($global:clearCount -ne 2) { throw 'No clear after command' }
+$noClearInvoke=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NO_CLEAR_INVOCATION__'))
+& ([ScriptBlock]::Create($noClearInvoke))
+if($global:clearCount -ne 2) { throw 'Cleared with setting off' }
 if([FakePassMgrPort]::Ports.Count -ne 3) { throw 'Nieprawidlowa liczba wywolan' }
 foreach($p in [FakePassMgrPort]::Ports) {
     if(-not $p.Opened -or -not $p.Disposed -or -not $p.DisposedAfterFlush -or -not $p.DtrAtDispose -or -not $p.ReadAfterFrame -or $p.ReadCount -ne 3 -or $p.WriteCount -ne 2 -or $p.Baud -ne 115200 -or $p.Bits -ne 8 -or "$($p.Parity)" -ne 'None' -or "$($p.StopBits)" -ne 'One' -or "$($p.Handshake)" -ne 'None' -or $p.ReadTimeout -ne 150 -or $p.WriteTimeout -ne 1000 -or $p.DtrEnable -or $p.RtsEnable) { throw 'Nieprawidlowa konfiguracja portu lub kolejnosc zamkniecia' }
@@ -719,6 +796,7 @@ foreach($reply in @('nak','mismatch','timeout')) {
     if(-not [FakePassMgrPort]::Last.Disposed -or -not [FakePassMgrPort]::Last.ReadAfterFrame -or [FakePassMgrPort]::Last.WriteCount -ne 2) { throw 'Nieprawidlowa obsluga odpowiedzi CDC' }
     Remove-Item Function:pm1234abcd
 }
+if($global:clearCount -ne 3) { throw 'Cleared after transport error' }
 [FakePassMgrPort]::Reply='ack'
 & ([ScriptBlock]::Create($wrapper))
 foreach($spec in @(@('x',32743),@('x',32744),@('ż',20000))) {
@@ -740,6 +818,7 @@ foreach($spec in @(@('x',32743),@('x',32744),@('ż',20000))) {
 }
 $streams=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__STREAMS_INVOCATION__'))
 & ([ScriptBlock]::Create($streams))
+if($global:clearCount -ne 5) { throw 'No clear after delivered command error' }
 $streamBytes=[FakePassMgrPort]::Last.Sent.ToArray()
 $streamPingEnd=[Array]::IndexOf($streamBytes,[byte]10)
 $streamHeaderEnd=[Array]::IndexOf($streamBytes,[byte]10,$streamPingEnd+1)
@@ -768,6 +847,7 @@ foreach($reply in @('ack','nak','mismatch','timeout')) {
 }
 """.Replace("__WRAPPER__", Convert.ToBase64String(Encoding.UTF8.GetBytes(wrapper)))
    .Replace("__INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(invocation)))
+   .Replace("__NO_CLEAR_INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(noClearInvocation)))
    .Replace("__STREAMS_INVOCATION__", Convert.ToBase64String(Encoding.UTF8.GetBytes(streamsInvocation)))
    .Replace("__MANUAL__", Convert.ToBase64String(Encoding.UTF8.GetBytes(manualScript)));
         var start = new ProcessStartInfo("powershell.exe")
@@ -788,6 +868,7 @@ foreach($reply in @('ack','nak','mismatch','timeout')) {
         var output = await outputTask;
         var errors = await errorsTask;
         Assert.True(process.ExitCode == 0, errors);
+        Assert.DoesNotContain("Simulated Clear-Host failure", output + errors);
         Assert.Contains("PASSMGR: name in use", output + errors);
         Assert.Contains("CDC device count: 0", output + errors);
         Assert.Contains("CDC device count: 2", output + errors);

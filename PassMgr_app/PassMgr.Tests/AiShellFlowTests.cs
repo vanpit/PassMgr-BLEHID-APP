@@ -367,13 +367,9 @@ public sealed class AiShellFlowTests : IDisposable
             Assert.Contains(vm.AiShellMessages, item => item.Kind == "technical" &&
                 item.Text.Contains("[cancellation]", StringComparison.Ordinal) &&
                 Regex.IsMatch(item.Text, @"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]"));
-            Assert.True(vm.AiShellEnvironmentReady);
-            Assert.True(vm.CanSendAiShellPrompt);
-            ble.OnFirstSend = null;
-            vm.AiShellPrompt = "Kontynuuj";
-            await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(2, server.ChatRequests.Count);
-            Assert.Single(ble.Transfers);
+            Assert.False(vm.AiShellEnvironmentReady);
+            Assert.False(vm.CanSendAiShellPrompt);
+            Assert.True(vm.CanInitializeAiShellEnvironment);
         }
         await vm.CloseAiShellAsync();
         return true;
@@ -527,7 +523,7 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Equal(2, ble.Transfers.Count);
         Assert.DoesNotContain(vm.AiShellMessages, item =>
             item.Text.EndsWith("Odebrano prawidłowy EOT.", StringComparison.Ordinal));
-        vm.StopAiShell();
+        vm.EmergencyStopAiShell();
         await send.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(server.ChatRequests);
         await vm.CloseAiShellAsync();
@@ -706,18 +702,25 @@ public sealed class AiShellFlowTests : IDisposable
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
         var ble = new FakeAiBle();
         var vm = new MainViewModel(vault, ble, null)
-            { Unlocked = true, AiShellServerAddress = server.Address, AiShellKindIndex = shell };
+            { Unlocked = true, AiShellServerAddress = server.Address, AiShellKindIndex = shell, ClearAiShellConsole = false };
         await vm.OpenAiShellAsync();
         await vm.ConnectAiShellAsync();
-        await InitializeAsync(vm, ble);
+        await vm.InitializeAiShellEnvironmentAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(vm.AiShellEnvironmentReady, vm.AiShellStatus);
+        var initialization = string.Concat(ble.Transfers[0].Items.Select(item => item.Step.Text));
+        Assert.EndsWith(shell == 0 ? "'0'}" : "'0';fi", initialization);
+        ble.ResetTransfers();
         vm.AiShellPrompt = "pierwsze";
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        vm.ClearAiShellConsole = true;
         vm.AiShellPrompt = "drugie";
         await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(4, ble.Transfers.Count);
         var first = string.Concat(ble.Transfers[0].Items.Select(item => item.Step.Text));
         var second = string.Concat(ble.Transfers[2].Items.Select(item => item.Step.Text));
         Assert.Equal(first[..10], second[..10]);
+        Assert.EndsWith("'0'", first);
+        Assert.EndsWith("'1'", second);
         Assert.StartsWith("pm", first);
         Assert.DoesNotContain("Get-PnpDevice", first);
         Assert.DoesNotContain("python3", second);
@@ -904,39 +907,249 @@ public sealed class AiShellFlowTests : IDisposable
         Assert.Single(session.History);
     }
 
-    [Fact]
-    public Task StopKeepsLateResultOwned() => _session.Dispatch(async () =>
+    [Theory]
+    [InlineData(0, "ready")]
+    [InlineData(1, "ready")]
+    [InlineData(0, "no-response")]
+    [InlineData(1, "disconnect")]
+    [InlineData(0, "emergency")]
+    [InlineData(1, "natural")]
+    public Task StopIsContextualAndRequiresCurrentPromptFrame(int shell, string scenario) => _session.Dispatch(async () =>
     {
-        await using var server = new FakeLmStudio();
+        await using var server = new FakeLmStudio
+            { ExecuteSecondRequest = true, BlockSecondResponse = scenario == "ready" };
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
         var ble = new FakeAiBle();
-        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        var vm = new MainViewModel(vault, ble, null)
+            { Unlocked = true, AiShellServerAddress = server.Address, AiShellKindIndex = shell };
         await vm.OpenAiShellAsync();
         await vm.ConnectAiShellAsync();
         await InitializeAsync(vm, ble);
         ble.SuppressResponse = true;
         vm.AiShellPrompt = "test";
         var send = vm.SendAiShellPromptAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (ble.Transfers.Count < 2) await Task.Delay(10, deadline.Token);
-        vm.StopAiShell();
-        await send.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(vm.AiShellAwaitingLateResult);
-        Assert.False(vm.CanToggleReceive);
-        ble.DeliverResponse();
-        while (vm.AiShellAwaitingLateResult) await Task.Delay(10, deadline.Token);
-        Assert.False(ble.Pending);
-        Assert.Single(server.ChatRequests);
-        Assert.Contains("spóźniony wynik", vm.Result);
-        Assert.True(vm.AiShellEnvironmentReady);
-        Assert.True(vm.CanSendAiShellPrompt);
-        vm.AiShellPrompt = "Kontynuuj";
-        await vm.SendAiShellPromptAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(2, server.ChatRequests.Count);
-        Assert.Equal(2, ble.Transfers.Count);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (!vm.AiShellCommandStatusVisible) await Task.Delay(10, deadline.Token);
+        Assert.Equal("00:00", vm.AiShellCommandStatus);
+        var frame = ble.CreateResponse("__PASSMGR_INTERRUPTED_AT_PROMPT__");
+        var rows = vm.AiShellRows.Count;
+        if (scenario == "ready")
+        {
+            while (vm.AiShellCommandStatus == "00:00") await Task.Delay(20, deadline.Token);
+            Assert.Equal(rows, vm.AiShellRows.Count);
+        }
+        var stop = (Action)typeof(MainViewModel).GetMethod("CaptureAiShellShortStop",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, null)!;
+        if (scenario == "natural")
+        {
+            ble.SuppressResponse = false;
+            ble.DeliverResponse();
+            await send.WaitAsync(deadline.Token);
+            stop();
+            Assert.Equal(0, ble.InterruptCount);
+            Assert.DoesNotContain(vm.AiShellMessages, item => item.Text.Contains("user_cancelled"));
+        }
+        else
+        {
+            if (scenario == "ready")
+                ble.OnInterrupt = () =>
+                {
+                    if (ble.InterruptCount == 1)
+                        ble.DeliverFrame("__PASSMGR_INTERRUPTED_AT_PROMPT____PASSMGR_EOT_abcdef__\n");
+                    if (ble.InterruptCount == 2)
+                    {
+                        ble.SuppressResponse = false;
+                        ble.DeliverFrame(frame);
+                    }
+                };
+            if (scenario == "disconnect") ble.OnInterrupt = ble.Disconnect;
+            stop();
+            Assert.Equal("Przerywanie polecenia…", vm.AiShellCommandStatus);
+            while (ble.InterruptCount == 0) await Task.Delay(10, deadline.Token);
+            if (scenario == "emergency") vm.EmergencyStopAiShell();
+            if (scenario == "ready")
+            {
+                await server.SecondChatReceived.Task.WaitAsync(deadline.Token);
+                ble.DeliverFrame(frame);
+                server.SecondResponseGate.TrySetResult();
+            }
+            await send.WaitAsync(deadline.Token);
+            if (scenario == "emergency")
+            {
+                ble.DeliverFrame(frame);
+                await Task.Delay(1250, deadline.Token);
+                Assert.Single(server.ChatRequests);
+                Assert.Equal(2, ble.InterruptCount); // One short-stop attempt, one emergency attempt.
+                Assert.False(vm.CanSendAiShellPrompt);
+            }
+            else
+            {
+                var ready = scenario == "ready";
+                var cancellation = Assert.Single(vm.AiShellMessages, x => x.Kind == "result" &&
+                    x.Text.Contains("user_cancelled"));
+                using var result = JsonDocument.Parse(cancellation.Text);
+                Assert.Equal(ready, result.RootElement.GetProperty("shell_ready").GetBoolean());
+                if (ready) Assert.True(result.RootElement.GetProperty("elapsed_ms").GetInt64() >= 900);
+                Assert.Equal(ready ? 3 : 2, server.ChatRequests.Count);
+                Assert.Equal(ready ? 4 : 2, ble.Transfers.Count);
+                Assert.Equal(scenario == "no-response" ? 5 : ready ? 2 : 1, ble.InterruptCount);
+                Assert.Equal(ready, vm.AiShellEnvironmentReady);
+                Assert.Equal(scenario != "disconnect", vm.CanSendAiShellPrompt);
+                if (scenario == "no-response")
+                {
+                    Assert.Empty(ble.ConsoleClears);
+                    vm.AiShellPrompt = "Kontynuuj rozmowę bez wykonywania poleceń";
+                    await vm.SendAiShellPromptAsync().WaitAsync(deadline.Token);
+                    Assert.Equal(3, server.ChatRequests.Count);
+                    Assert.Equal(2, ble.Transfers.Count);
+                }
+            }
+        }
+        Assert.True(vm.AiShellOpen);
+        Assert.False(vm.AiShellCommandStatusVisible);
+        Assert.Equal(ble.ActiveDeviceId, ble.PinnedDevice);
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(0, true, "Clear-Host")]
+    [InlineData(1, true, "clear 2>/dev/null||:")]
+    [InlineData(1, false, "clear 2>/dev/null||:")]
+    public Task CanSendAgainAfterRepeatedInterruptsAndModelWait(int shell, bool clearConsole, string expectedClear) =>
+        _session.Dispatch(async () =>
+        {
+            await using var server = new FakeLmStudio
+            {
+                ActionForRequest = count => count switch
+                {
+                    1 or 3 or 4 => "execute",
+                    2 or 5 => "wait",
+                    _ => "finish"
+                }
+            };
+            using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var ble = new FakeAiBle();
+            var vm = new MainViewModel(vault, ble, null)
+            {
+                Unlocked = true, AiShellServerAddress = server.Address, AiShellKindIndex = shell,
+                ClearAiShellConsole = clearConsole
+            };
+            await vm.OpenAiShellAsync();
+            await vm.ConnectAiShellAsync();
+            await InitializeAsync(vm, ble);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            ble.SuppressResponse = true;
+            for (var turn = 0; turn < 2; turn++)
+            {
+                vm.AiShellPrompt = "Wiadomość " + turn;
+                var send = vm.SendAiShellPromptAsync();
+                var expectedTransfers = turn == 0 ? 2 : 4;
+                while (ble.Transfers.Count < expectedTransfers || !vm.AiShellCommandStatusVisible)
+                    await Task.Delay(10, deadline.Token);
+                var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                ble.InterruptAck = ack.Task;
+                ble.OnInterrupt = () =>
+                {
+                    if (turn == 1) ble.SuppressResponse = false;
+                    ble.DeliverFrame(ble.CreateResponse("__PASSMGR_INTERRUPTED_AT_PROMPT__"));
+                };
+                vm.StopAiShell();
+                while (ble.Pending || ble.InterruptCount <= turn)
+                    await Task.Delay(10, deadline.Token);
+                Assert.Equal(clearConsole ? turn : 0, ble.ConsoleClears.Count);
+                Assert.False(vm.CanSendAiShellPrompt);
+                ack.SetResult();
+                await send.WaitAsync(deadline.Token);
+                Assert.True(vm.AiShellEnvironmentReady);
+                Assert.True(vm.CanSendAiShellPrompt);
+                Assert.False(vm.AiShellAgentRunning);
+                Assert.Equal("Oczekiwanie na decyzję użytkownika.", vm.AiShellStatus);
+            }
+            Assert.Equal(5, server.ChatRequests.Count);
+            Assert.Equal(6, ble.Transfers.Count); // The model's second post-stop response executes a command.
+            Assert.Equal(clearConsole ? 2 : 0, ble.ConsoleClears.Count);
+            Assert.All(ble.ConsoleClears, clear => Assert.Equal(expectedClear, clear));
+            vm.AiShellPrompt = "Jeszcze jedna wiadomość";
+            await vm.SendAiShellPromptAsync().WaitAsync(deadline.Token);
+            Assert.Equal(6, server.ChatRequests.Count);
+            Assert.Equal(2, vm.AiShellMessages.Count(item => item.Kind == "result" && item.Text.Contains("user_cancelled")));
+            await vm.CloseAiShellAsync();
+            return true;
+        }, CancellationToken.None);
+
+    [Theory]
+    [InlineData("connecting")]
+    [InlineData("llm")]
+    [InlineData("hid")]
+    [InlineData("waiting")]
+    [InlineData("initialization")]
+    public Task EmergencyStopCancelsActiveStageWithoutResuming(string stage) => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { BlockModelList = stage == "connecting" };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var active = vm.ConnectAiShellAsync();
+        string? lateFrame = null;
+        switch (stage)
+        {
+            case "connecting":
+                await server.ModelListRequested.Task.WaitAsync(deadline.Token);
+                break;
+            case "initialization":
+                await active;
+                ble.SuppressResponse = true;
+                active = vm.InitializeAiShellEnvironmentAsync();
+                while (ble.Transfers.Count != 2) await Task.Delay(10, deadline.Token);
+                lateFrame = ble.CreateResponse();
+                break;
+            default:
+                await active;
+                await InitializeAsync(vm, ble);
+                ble.SuppressResponse = stage == "waiting";
+                server.BlockSecondResponse = stage == "llm";
+                if (stage == "hid") ble.OnFirstSend = vm.EmergencyStopAiShell;
+                vm.AiShellPrompt = "test";
+                active = vm.SendAiShellPromptAsync();
+                if (stage == "llm") await server.SecondChatReceived.Task.WaitAsync(deadline.Token);
+                if (stage == "waiting")
+                {
+                    while (!vm.AiShellCommandStatusVisible) await Task.Delay(10, deadline.Token);
+                    lateFrame = ble.CreateResponse();
+                }
+                break;
+        }
+        if (stage != "hid") vm.EmergencyStopAiShell();
+        await active.WaitAsync(deadline.Token);
+        var transfers = ble.Transfers.Count;
+        var requests = server.ChatRequests.Count;
+        if (lateFrame is not null) ble.DeliverFrame(lateFrame);
+        server.ModelListGate.TrySetResult();
+        server.SecondResponseGate.TrySetResult();
+        await Task.Delay(150, deadline.Token);
+        Assert.Equal(transfers, ble.Transfers.Count);
+        Assert.Equal(requests, server.ChatRequests.Count);
+        Assert.Equal(stage is "waiting" or "initialization" ? 1 : 0, ble.InterruptCount);
+        Assert.Equal(stage == "llm", vm.CanSendAiShellPrompt);
+        Assert.True(vm.AiShellOpen);
+        Assert.False(vm.AiShellStopVisible);
+        Assert.False(vm.AiShellAgentRunning);
+        Assert.False(vm.AiShellBusy);
+        await vm.CloseAiShellAsync();
+        return true;
+    }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(167, "02:47")]
+    [InlineData(3599, "59:59")]
+    [InlineData(3600, "01:00:00")]
+    [InlineData(90061, "25:01:01")]
+    public void FormatsElapsedTimeWithoutWrappingAtOneDay(int seconds, string expected) =>
+        Assert.Equal(expected, typeof(MainViewModel).GetMethod("FormatAiShellElapsed",
+            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [TimeSpan.FromSeconds(seconds)]));
 
     [Theory]
     [InlineData("result")]
@@ -1078,9 +1291,9 @@ public sealed class AiShellFlowTests : IDisposable
         while (ble.Transfers.Count < 2) await Task.Delay(10, deadline.Token);
         ble.Disconnect();
         await send.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(vm.AiShellAwaitingLateResult);
+        Assert.False(vm.AiShellEnvironmentReady);
         Assert.False(vm.CanInitializeAiShellEnvironment);
-        Assert.False(vm.CanToggleReceive);
+        Assert.False(vm.CanSendAiShellPrompt);
         await vm.CloseAiShellAsync();
         return true;
     }, CancellationToken.None);
@@ -1198,6 +1411,10 @@ public sealed class AiShellFlowTests : IDisposable
         public string? RxErrorOnReply { get; set; }
         public bool Pending { get; private set; }
         public Action? OnFirstSend { get; set; }
+        public Action? OnInterrupt { get; set; }
+        public Task InterruptAck { get; set; } = Task.CompletedTask;
+        public List<string> ConsoleClears { get; } = new();
+        public int InterruptCount { get; private set; }
         public List<ParsedTextTransfer> Transfers { get; } = new();
         public List<int> Intervals { get; } = new();
         public TaskCompletionSource CommitStarted { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1253,6 +1470,20 @@ public sealed class AiShellFlowTests : IDisposable
             IProgress<int> progress, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (text.Items is [{ Step: { Type: QuickActionStepType.Shortcut, Key: "C" } step }])
+            {
+                Assert.Equal(new[] { "CTRL" }, step.Modifiers);
+                InterruptCount++;
+                OnInterrupt?.Invoke();
+                return InterruptAck.WaitAsync(cancellationToken);
+            }
+            var line = string.Concat(text.Items.Select(item => item.Step.Text));
+            if (line is "Clear-Host" or "clear 2>/dev/null||:")
+            {
+                Assert.Equal("ENTER", text.Items[^1].Step.Key);
+                ConsoleClears.Add(line);
+                return Task.CompletedTask;
+            }
             Transfers.Add(text);
             Intervals.Add(intervalMs);
             if (Transfers.Count % 2 == 1)
@@ -1339,6 +1570,7 @@ public sealed class AiShellFlowTests : IDisposable
         public int TruncateFromSecondCount { get; set; }
         public bool IncompleteFirstResponse { get; set; }
         public bool InvalidSecondResponse { get; set; }
+        public Func<int, string>? ActionForRequest { get; set; }
         public bool ExecuteSecondRequest { get; set; }
         public string SecondCommand { get; set; } = "Write-Output 'test'";
         public bool ExecuteThirdRequest { get; set; }
@@ -1417,6 +1649,9 @@ public sealed class AiShellFlowTests : IDisposable
                             ? JsonSerializer.Serialize(new { message = "Wykonuję", action = "execute",
                                 command = ChatRequests.Count == 2 ? SecondCommand : "Write-Output 'test'" })
                             : """{"message":"Gotowe","action":"finish","command":null}""";
+                        if (ActionForRequest?.Invoke(ChatRequests.Count) is { } action)
+                            result = JsonSerializer.Serialize(new { message = "Decyzja", action,
+                                command = action == "execute" ? "echo test" : null });
                         if (InvalidSecondResponse && ChatRequests.Count == 2)
                             result = "invalid";
                         var total = ChatRequests.Count == 1 ? 700 : 900;

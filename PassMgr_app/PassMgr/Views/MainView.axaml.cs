@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +27,6 @@ public partial class MainView : UserControl
 {
     private enum DrawerSource { Clipboard, SharedText }
     private bool _viewLoaded;
-    private readonly Dictionary<QuickActionStepViewModel, Border> _stepRows = new();
     private readonly Dictionary<Slider, Rect> _delaySliderLayouts = new();
     private Slider? _delayGestureSlider;
     private IPointer? _delayGesturePointer;
@@ -34,7 +34,6 @@ public partial class MainView : UserControl
     private Point _delayGestureOrigin;
     private double _delayGestureStartValue;
     private bool _delayGestureDragging;
-    private QuickActionStepViewModel? _draggedStep;
     private CancellationTokenSource? _quickActionHold;
     private QuickActionViewModel? _pressedQuickAction;
     private Control? _focusedQuickActionEditorInput;
@@ -59,6 +58,11 @@ public partial class MainView : UserControl
     private ScrollViewer? _aiShellScroll;
     private MainViewModel? _aiShellViewModel;
     private CancellationTokenSource? _aiCopyFeedback;
+    private static readonly TimeSpan AiShellEmergencyHold = TimeSpan.FromMilliseconds(700);
+    private IPointer? _aiStopPointer;
+    private CancellationTokenSource? _aiStopHold;
+    private Action? _aiShortStop;
+    private long _aiStopPressedAt;
 
     public MainView()
     {
@@ -81,6 +85,11 @@ public partial class MainView : UserControl
         clipboardPasteButton.AddHandler(PointerReleasedEvent, ClipboardPasteReleased, RoutingStrategies.Tunnel, true);
         clipboardPasteButton.AddHandler(PointerCaptureLostEvent, ClipboardPasteCaptureLost,
             RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
+        var aiStop = this.FindControl<Button>("AiShellStopButton")!;
+        aiStop.AddHandler(PointerPressedEvent, AiShellStopPressed, RoutingStrategies.Tunnel, true);
+        aiStop.AddHandler(PointerMovedEvent, AiShellStopMoved, RoutingStrategies.Tunnel, true);
+        aiStop.AddHandler(PointerReleasedEvent, AiShellStopReleased, RoutingStrategies.Tunnel, true);
+        aiStop.AddHandler(PointerCaptureLostEvent, AiShellStopCaptureLost, RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
         Loaded += MainViewLoaded;
         Unloaded += MainViewUnloaded;
         App.CloseTextDrawer = () =>
@@ -158,6 +167,63 @@ public partial class MainView : UserControl
             vm.StopAiShell();
     }
 
+    private async void AiShellStopPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not MainViewModel vm ||
+            !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        if (_aiStopPointer is not null) return;
+        _aiStopPointer = e.Pointer;
+        _aiShortStop = vm.CaptureAiShellShortStop();
+        _aiStopPressedAt = Stopwatch.GetTimestamp();
+        e.Pointer.Capture(button);
+        var hold = _aiStopHold = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(AiShellEmergencyHold, hold.Token);
+            if (!ReferenceEquals(_aiStopHold, hold) || !button.IsEffectivelyVisible || DataContext != vm) return;
+            EndAiShellStopGesture();
+            vm.EmergencyStopAiShell();
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void AiShellStopMoved(object? sender, PointerEventArgs e)
+    {
+        if (e.Pointer == _aiStopPointer && sender is Button button &&
+            !new Rect(button.Bounds.Size).Contains(e.GetPosition(button)))
+            EndAiShellStopGesture();
+    }
+
+    private void AiShellStopReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != _aiStopPointer || sender is not Button button) return;
+        e.Handled = true;
+        var shortStop = _aiShortStop;
+        EndAiShellStopGesture();
+        if (!button.IsEffectivelyVisible || !new Rect(button.Bounds.Size).Contains(e.GetPosition(button))) return;
+        if (Stopwatch.GetElapsedTime(_aiStopPressedAt) >= AiShellEmergencyHold)
+            (DataContext as MainViewModel)?.EmergencyStopAiShell();
+        else
+            shortStop?.Invoke();
+    }
+
+    private void AiShellStopCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (e.Pointer == _aiStopPointer) EndAiShellStopGesture(releaseCapture: false);
+    }
+
+    private void EndAiShellStopGesture(bool releaseCapture = true)
+    {
+        var pointer = _aiStopPointer;
+        _aiStopPointer = null;
+        _aiShortStop = null;
+        _aiStopHold?.Cancel();
+        _aiStopHold?.Dispose();
+        _aiStopHold = null;
+        if (releaseCapture) pointer?.Capture(null);
+    }
+
     private void ContinueAiShellWaitingClicked(object? sender, RoutedEventArgs e) =>
         (DataContext as MainViewModel)?.ContinueAiShellWaiting();
 
@@ -208,7 +274,9 @@ public partial class MainView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        EndStepDrag();
         if (DataContext is MainViewModel vm) _ = vm.CloseAiShellAsync();
+        EndAiShellStopGesture();
         UpdateAiShellSubscription(null);
         SetAiShellScroll(null);
         base.OnDetachedFromVisualTree(e);
@@ -216,6 +284,8 @@ public partial class MainView : UserControl
 
     protected override void OnDataContextChanged(EventArgs e)
     {
+        EndAiShellStopGesture();
+        EndStepDrag();
         base.OnDataContextChanged(e);
         if (this.IsAttachedToVisualTree())
             UpdateAiShellSubscription(DataContext as MainViewModel);
@@ -976,18 +1046,6 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm) await vm.ConfirmQuickActionDeleteAsync();
     }
 
-    private void QuickActionStepRowLoaded(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Border row && row.DataContext is QuickActionStepViewModel step)
-            _stepRows[step] = row;
-    }
-
-    private void QuickActionStepRowUnloaded(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Border row && row.DataContext is QuickActionStepViewModel step)
-            _stepRows.Remove(step);
-    }
-
     private void DelaySliderLoaded(object? sender, RoutedEventArgs e)
     {
         if (sender is not Slider slider) return;
@@ -1154,43 +1212,6 @@ public partial class MainView : UserControl
         _delaySliderLayouts[slider] = rect;
         LogDelaySlider(slider, $"layout x={rect.X:F1} y={rect.Y:F1} width={rect.Width:F1} height={rect.Height:F1} visible={slider.IsEffectivelyVisible}");
     }
-
-    private void StepDragPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (sender is not Border handle || handle.DataContext is not QuickActionStepViewModel step) return;
-        _draggedStep = step;
-        e.Pointer.Capture(handle);
-        e.Handled = true;
-    }
-
-    private void StepDragMoved(object? sender, PointerEventArgs e)
-    {
-        if (_draggedStep is null || sender is not Border handle ||
-            DataContext is not MainViewModel vm ||
-            this.FindControl<ItemsControl>("QuickActionSteps") is not { } items) return;
-        e.Handled = true;
-        var pointer = e.GetPosition(items);
-        QuickActionStepViewModel? target = null;
-        var distance = double.MaxValue;
-        foreach (var pair in _stepRows.ToArray())
-        {
-            var center = pair.Value.TranslatePoint(
-                new Point(pair.Value.Bounds.Width / 2, pair.Value.Bounds.Height / 2), items);
-            if (center is not Point point) continue;
-            var current = Math.Abs(point.Y - pointer.Y);
-            if (current < distance) { distance = current; target = pair.Key; }
-        }
-        if (target is not null) vm.MoveQuickActionStep(_draggedStep, target);
-    }
-
-    private void StepDragReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        e.Handled = true;
-        _draggedStep = null;
-        e.Pointer.Capture(null);
-    }
-
-    private void StepDragCaptureLost(object? sender, PointerCaptureLostEventArgs e) => _draggedStep = null;
 
     private async void ExportClicked(object? sender, RoutedEventArgs e)
     {
