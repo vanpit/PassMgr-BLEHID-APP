@@ -57,8 +57,8 @@ oknie komputera.
 
 ### Pobieranie i instalacja
 
-[Wydanie 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8)
-zawiera APK 0.8.8 (kod 808), firmware 0.2.0 (BLE 1.0, EXT i USB CDC 1.4)
+[Wydanie 0.8.9](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.9)
+zawiera APK 0.8.9 (kod 809), firmware 0.2.1 (BLE 1.0, EXT i USB CDC 1.4)
 oraz instrukcje TXT po polsku i angielsku. APK wymaga Androida 7.0+
 i architektury **arm64-v8a**. Do aktualizacji wymagany jest ten sam klucz
 podpisu debugowego; przed ewentualną reinstalacją wyeksportuj sejf.
@@ -71,7 +71,7 @@ dane i parowania. Jeśli PassMgr jest już zainstalowany, użyj aktualizacji
 opisanej poniżej zamiast ponownego wgrywania pełnego obrazu.
 
 1. Pobierz `PassMgr-0.1-alpha.zip` z [wydania 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-   i rozpakuj archiwum. Zawiera ono plik `firmware-full.bin`. Po pierwszym wgraniu zaktualizuj firmware do wersji z paczki 0.8.8, jak opisano poniżej.
+   i rozpakuj archiwum. Zawiera ono plik `firmware-full.bin`. Po pierwszym wgraniu zaktualizuj firmware do wersji z paczki 0.8.9, jak opisano poniżej.
 2. Zainstaluj [Python 3 dla Windows](https://www.python.org/downloads/windows/).
    Otwórz PowerShell i zainstaluj narzędzie do wgrywania:
 
@@ -96,12 +96,12 @@ opisanej poniżej zamiast ponownego wgrywania pełnego obrazu.
    wciskania BOOT. Powinien uruchomić się ekran; numer portu może się zmienić.
 
 **Aktualizacja istniejącej instalacji:** pobierz i rozpakuj
-`PassMgr-0.8.8.zip` z [wydania 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8).
-Wykonaj kroki 2–5 powyżej, ale otwórz folder zawierający `PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin`
+`PassMgr-0.8.9.zip` z [wydania 0.8.9](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.9).
+Wykonaj kroki 2–5 powyżej, ale otwórz folder zawierający `PassMgr-fw.0.2.1-proto.1.0-ext.1.4-cdc.1.4.bin`
 i w kroku 4 użyj poniższego polecenia z właściwym numerem portu:
 
 ```powershell
-py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.1-proto.1.0-ext.1.4-cdc.1.4.bin
 ```
 
 Aktualizacja nie nadpisuje NVS, gdzie zapisane są parowania BLE. Nie używaj
@@ -121,7 +121,7 @@ Aktualizacja nie nadpisuje NVS, gdzie zapisane są parowania BLE. Nie używaj
 
    ```powershell
    & "C:\platform-tools\adb.exe" devices
-   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.8-arm64-signed.apk
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.9-arm64-signed.apk
    ```
 
    Telefon musi mieć status `device`, a nie `unauthorized` lub `offline`.
@@ -200,8 +200,8 @@ password into the computer's active window.
 
 ### Download and installation
 
-[Release 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8)
-includes APK 0.8.8 (code 808), firmware 0.2.0 (BLE 1.0, EXT and USB CDC 1.4),
+[Release 0.8.9](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.9)
+includes APK 0.8.9 (code 809), firmware 0.2.1 (BLE 1.0, EXT and USB CDC 1.4),
 and instructions in Polish and English. The APK requires Android 7.0+ and
 **arm64-v8a**. Updates require the same debug signing key; export the vault
 before reinstalling if the signature differs.
@@ -214,7 +214,7 @@ and pairings. If PassMgr is already installed, use the update procedure below
 instead of flashing the full image again.
 
 1. Download `PassMgr-0.1-alpha.zip` from [release 0.1-alpha](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.1-alpha)
-   and extract it. It contains `firmware-full.bin`. After the initial flash, update to the firmware in the 0.8.8 archive as described below.
+   and extract it. It contains `firmware-full.bin`. After the initial flash, update to the firmware in the 0.8.9 archive as described below.
 2. Install [Python 3 for Windows](https://www.python.org/downloads/windows/).
    Open PowerShell and install the flashing tool:
 
@@ -238,12 +238,12 @@ instead of flashing the full image again.
    BOOT. Its display should start; the port number may change.
 
 **Updating an existing installation:** download and extract
-`PassMgr-0.8.8.zip` from [release 0.8.8](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.8).
-Follow steps 2–5 above, but open the folder containing `PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin` and
+`PassMgr-0.8.9.zip` from [release 0.8.9](https://github.com/vanpit/PassMgr-BLEHID-APP/releases/tag/0.8.9).
+Follow steps 2–5 above, but open the folder containing `PassMgr-fw.0.2.1-proto.1.0-ext.1.4-cdc.1.4.bin` and
 use the following command in step 4 with the correct port number:
 
 ```powershell
-py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.0-proto.1.0-ext.1.4-cdc.1.4.bin
+py -m esptool --chip esp32s3 --port COM3 --baud 460800 write_flash 0x10000 PassMgr-fw.0.2.1-proto.1.0-ext.1.4-cdc.1.4.bin
 ```
 
 The update does not overwrite NVS, where BLE pairings are stored. Do not use
@@ -263,7 +263,7 @@ The update does not overwrite NVS, where BLE pairings are stored. Do not use
 
    ```powershell
    & "C:\platform-tools\adb.exe" devices
-   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.8-arm64-signed.apk
+   & "C:\platform-tools\adb.exe" install -r .\PassMgr-0.8.9-arm64-signed.apk
    ```
 
    The phone must appear as `device`, not `unauthorized` or `offline`. If

@@ -207,12 +207,14 @@ odblokowania.
    kolejnego, jeśli ostatnim naciśniętym klawiszem jest już ENTER. Ustawienie
    jest domyślnie wyłączone i zapamiętywane; nie zmienia tekstu ani schowka.
 4. Suwak ustawia odstęp między naciśnięciami, także wewnątrz tekstu:
-   5–50 ms co 5 ms dla zgodnego dongla, a dla starszego 10–50 ms. Domyślna
-   wartość to 10 ms; ostatni wybór jest zapamiętywany niezależnie od globalnej
+   5–50 ms co 5 ms dla zgodnego dongla, a dla starszego 10–50 ms. Firmware
+   z obsługą MAX udostępnia dodatkowo 0 ms, bez sztucznej przerwy między
+   raportami HID. Domyślna wartość to 10 ms; ostatni wybór jest zapamiętywany
+   niezależnie od globalnej
    szybkości wpisywania oraz zmiany treści, zamknięcia szuflady i restartu.
-   Jeśli zapamiętane 5 ms nie jest obsługiwane, tymczasowo stosowane jest
-   10 ms bez nadpisywania preferencji; po powrocie do zgodnego dongla wraca
-   5 ms. Możliwości są pobierane przy połączeniu; brak obsługi polecenia lub
+   Jeśli zapamiętany odstęp nie jest obsługiwany, aplikacja dostosowuje go
+   do możliwości dongla bez nadpisywania preferencji. Możliwości są
+   pobierane przy połączeniu; brak obsługi polecenia lub
    brak odpowiedzi powoduje jednorazowe przyjęcie minimum 10 ms. Tylko zmiana
    suwaka zapisuje nową preferencję. Poprzedni interwał
    dongla jest przywracany po operacji; po rozłączeniu aplikacja próbuje go
