@@ -336,7 +336,7 @@ It is stable for the lifetime of that bond, not necessarily after re-pairing.
 peer identity, not its temporary over-the-air RPA. Both address and ID are
 sensitive identifiers; treat them accordingly.
 
-NimBLE-Arduino 2.6.0 does not store peer names in its bond records. A name is
+NimBLE-Arduino 2.6.1 does not store peer names in its bond records. A name is
 optional client-supplied metadata, never used for authorization. Set or clear
 one independently:
 
