@@ -47,6 +47,9 @@ public interface IBleService
     Task AddDeviceAsync(string bluetoothAddress) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     void RenameDevice(string deviceId, string name) => throw new NotSupportedException("Menedżer urządzeń HID jest niedostępny.");
     void RemoveDevice(string deviceId) => throw new NotSupportedException("Menedżer urządzeń HID jest niedostępny.");
+    bool TryPinActiveDevice(string deviceId) => IsReady &&
+        !string.IsNullOrEmpty(deviceId) && string.Equals(ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+    void UnpinActiveDevice() { }
     Task SelectDeviceAsync(string deviceId) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(string deviceId, CancellationToken cancellationToken = default) =>
         Task.FromException<DeviceSettingsSnapshot>(new NotSupportedException("Device Management nie jest obsługiwany."));

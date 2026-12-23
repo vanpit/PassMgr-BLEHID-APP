@@ -93,6 +93,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly HashSet<uint> _readingTransferIds = new();
     private readonly LmStudioClient _lmStudioClient = new();
     private AiShellSession? _aiShellSession;
+    private string? _aiShellDeviceId;
     private CancellationTokenSource? _aiShellSessionCts;
     private CancellationTokenSource? _aiShellCts;
     private CancellationTokenSource? _aiContextMetadataCts;
@@ -613,6 +614,7 @@ public partial class MainViewModel : ViewModelBase
                 if (AiShellOpen)
                 {
                     StopAiShell();
+                    AiShellRetryAvailable = false;
                     SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
                     AiShellDongleConnected = false;
                     AiShellDongleError = true;
@@ -624,6 +626,9 @@ public partial class MainViewModel : ViewModelBase
                     }
                 }
             }
+            if (connected && AiShellOpen && AiShellDongleError &&
+                string.Equals(_aiShellDeviceId, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+                AiShellStatus = "Dongiel ponownie połączony. Użyj przycisku Połącz, aby wznowić kanał zwrotny.";
             if (!connected && Confirming)
                 InvalidateTypingConfirmation();
             UpdateTextDelayRange();
@@ -705,6 +710,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanToggleReceive));
         if (!value)
         {
+            _ = CloseAiShellAsync();
             if (DeviceSettingsOpen && !DeviceSettingsSaving && !BondDeleteRunning)
                 CloseDeviceSettings();
             _clipboardReadVersion++;
@@ -1073,71 +1079,91 @@ public partial class MainViewModel : ViewModelBase
         var manualReceiveWasActive = ReceiveActive;
         if (!await _sendReceiveGate.WaitAsync(0))
             return;
-        if (ReceiveActive)
+        var deviceId = _ble.ActiveDeviceId;
+        if (!_ble.TryPinActiveDevice(deviceId))
         {
-            await _aiShellGate.WaitAsync();
-            try
-            {
-                await _ble.DisableUsbRxAsync(CancellationToken.None);
-                EndReceiveSession(true);
-                ReceiveStatusText = "Odbiór wyłączony";
-            }
-            catch
-            {
-                _sendReceiveGate.Release();
-                return;
-            }
-            finally { _aiShellGate.Release(); }
+            _sendReceiveGate.Release();
+            return;
         }
-        AiShellOpen = true;
-        AiShellDongleConnected = true;
-        AiShellConnected = false;
-        AiShellLlmError = false;
-        AiShellDongleError = false;
-        AiShellConfigurationExpanded = true;
-        AiShellStatus = "Nowa sesja AI Shell. Połącz z LM Studio.";
-        AiShellMessages.Clear();
-        AiShellRetryAvailable = false;
-        _aiExecutedCommands.Clear();
-        ReportAiShellDiagnostic("rx-owner",
-            $"AI Shell opened; manual receiver was active={manualReceiveWasActive}; " +
-            $"owner={GetAiShellReceiveOwner()}.");
-        AiShellModels.Clear();
-        AiShellSelectedModel = null;
-        _aiContextLength = null;
-        UpdateAiShellContext();
-        AiShellApiKey = "";
+
+        _aiShellDeviceId = deviceId;
         try
         {
-            if (_apiKeyStore is not null) AiShellApiKey = _apiKeyStore.Load();
+            if (ReceiveActive)
+            {
+                await _aiShellGate.WaitAsync();
+                try
+                {
+                    await _ble.DisableUsbRxAsync(CancellationToken.None);
+                    EndReceiveSession(true);
+                    ReceiveStatusText = "Odbiór wyłączony";
+                }
+                finally { _aiShellGate.Release(); }
+            }
+            if (!Unlocked || !_ble.IsReady) return;
+            AiShellOpen = true;
+            AiShellDongleConnected = _ble.IsReady;
+            AiShellConnected = false;
+            AiShellLlmError = false;
+            AiShellDongleError = false;
+            AiShellConfigurationExpanded = true;
+            AiShellStatus = "Nowa sesja AI Shell. Połącz z LM Studio.";
+            AiShellMessages.Clear();
+            AiShellRetryAvailable = false;
+            _aiExecutedCommands.Clear();
+            ReportAiShellDiagnostic("rx-owner",
+                $"AI Shell opened; manual receiver was active={manualReceiveWasActive}; " +
+                $"owner={GetAiShellReceiveOwner()}.");
+            AiShellModels.Clear();
+            AiShellSelectedModel = null;
+            _aiContextLength = null;
+            UpdateAiShellContext();
+            AiShellApiKey = "";
+            try
+            {
+                if (_apiKeyStore is not null) AiShellApiKey = _apiKeyStore.Load();
+            }
+            catch (Exception)
+            {
+                AiShellStatus = "Nie udało się odczytać zapisanego klucza API.";
+                AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
+            }
+            _aiShellSession?.Dispose();
+            _aiShellSessionCts?.Dispose();
+            _aiShellSessionCts = new CancellationTokenSource();
+            var session = _aiShellSession = new AiShellSession(_lmStudioClient);
+            session.HttpRetrying += (attempt, seconds) =>
+            {
+                if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
+                    ReportAiShellDiagnostic("http-retry",
+                        $"Ponawianie zapytania do modelu: próba {attempt}/3 za {seconds} s.");
+            };
+            session.ContextChanged += () =>
+            {
+                if (ReferenceEquals(_aiShellSession, session)) UpdateAiShellContext();
+            };
+            UpdateAiShellContext();
+            SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+            session.StateChanged += (state, description) => Dispatcher.UIThread.Post(() =>
+            {
+                if (state != AiShellSession.State.WaitingForEot &&
+                    ReferenceEquals(_aiShellSession, session) && session.CurrentState == state)
+                    AiShellStatus = description;
+            });
         }
-        catch (Exception)
+        catch
         {
-            AiShellStatus = "Nie udało się odczytać zapisanego klucza API.";
-            AiShellMessages.Add(new AiShellMessage("error", AiShellStatus));
+            if (AiShellOpen) await CloseAiShellAsync();
         }
-        _aiShellSession?.Dispose();
-        _aiShellSessionCts?.Dispose();
-        _aiShellSessionCts = new CancellationTokenSource();
-        var session = _aiShellSession = new AiShellSession(_lmStudioClient);
-        session.HttpRetrying += (attempt, seconds) =>
+        finally
         {
-            if (ReferenceEquals(_aiShellSession, session) && AiShellOpen)
-                ReportAiShellDiagnostic("http-retry",
-                    $"Ponawianie zapytania do modelu: próba {attempt}/3 za {seconds} s.");
-        };
-        session.ContextChanged += () =>
-        {
-            if (ReferenceEquals(_aiShellSession, session)) UpdateAiShellContext();
-        };
-        UpdateAiShellContext();
-        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
-        session.StateChanged += (state, description) => Dispatcher.UIThread.Post(() =>
-        {
-            if (state != AiShellSession.State.WaitingForEot &&
-                ReferenceEquals(_aiShellSession, session) && session.CurrentState == state)
-                AiShellStatus = description;
-        });
+            if (!AiShellOpen && !_aiShellClosing && _aiShellDeviceId is not null)
+            {
+                _aiShellDeviceId = null;
+                _ble.UnpinActiveDevice();
+                _sendReceiveGate.Release();
+            }
+        }
     }
 
     public async Task ConnectAiShellAsync()
@@ -1175,6 +1201,8 @@ public partial class MainViewModel : ViewModelBase
             await _aiShellGate.WaitAsync(token);
             try
             {
+                if (!_ble.IsReady || !string.Equals(_aiShellDeviceId, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Dongiel przypisany do AI Shell nie jest połączony.");
                 await _ble.EnableUsbRxAsync(token);
                 token.ThrowIfCancellationRequested();
             }
@@ -1217,56 +1245,63 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!AiShellOpen || _aiShellClosing) return Task.CompletedTask;
         _aiShellClosing = true;
-        var deviceId = _ble?.ActiveDeviceId;
-        if (_aiEnterMayHaveBeenSent && _aiEotCompletion is { Task.IsCompletedSuccessfully: false } &&
-            _aiReceiveDeviceId is { } abandonedDevice)
-            _aiDevicesWithAbandonedResult.Add(abandonedDevice);
+        var deviceId = _aiShellDeviceId;
+        _aiShellDeviceId = null;
+        try
+        {
+            if (_aiEnterMayHaveBeenSent && _aiEotCompletion is { Task.IsCompletedSuccessfully: false } &&
+                _aiReceiveDeviceId is { } abandonedDevice)
+                _aiDevicesWithAbandonedResult.Add(abandonedDevice);
 
-        // Detach ownership before cancellation: outstanding continuations must see a closed session.
-        var session = _aiShellSession;
-        var lifetime = _aiShellSessionCts;
-        var execution = _aiShellCts;
-        _aiShellSession = null;
-        _aiShellSessionCts = null;
-        _aiShellCts = null;
-        AiShellOpen = false;
-        lifetime?.Cancel();
-        execution?.Cancel();
-        _aiContextMetadataCts?.Cancel();
-        _aiContextMetadataCts = null;
-        _aiTimeoutDecision?.TrySetCanceled();
-        _aiTimeoutDecision = null;
-        _aiEotCompletion?.TrySetCanceled();
-        _aiEotCompletion = null;
-        _aiEotParser = null;
-        _aiReceiveDeviceId = null;
-        _aiEnterMayHaveBeenSent = false;
-        _aiLateMonitorRunning = false;
-        _aiLateReadFailed = false;
-        _aiSendingScript = false;
-        _aiCommittedTransferIds.Clear();
-        AiShellAwaitingLateResult = false;
-        AiShellTimeoutDecisionVisible = false;
-        AiShellExecutionActive = false;
-        AiShellStopVisible = false;
-        AiShellWaitingForLlm = false;
-        AiShellRetryAvailable = false;
-        AiShellBusy = false;
-        AiShellAgentRunning = false;
-        AiShellConnected = false;
-        AiShellDongleConnected = false;
-        AiShellStatus = "AI Shell jest wyłączony";
-        AiShellPrompt = "";
-        AiShellMessages.Clear();
-        AiShellModels.Clear();
-        AiShellApiKey = "";
-        AiShellSelectedModel = null;
-        SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
-        session?.Dispose();
-        execution?.Dispose();
-        lifetime?.Dispose();
-        EndReceiveSession(false);
-        _aiReceiverCleanup = ReleaseAiShellReceiverAsync(deviceId);
+            // Detach ownership before cancellation: outstanding continuations must see a closed session.
+            var session = _aiShellSession;
+            var lifetime = _aiShellSessionCts;
+            var execution = _aiShellCts;
+            _aiShellSession = null;
+            _aiShellSessionCts = null;
+            _aiShellCts = null;
+            AiShellOpen = false;
+            lifetime?.Cancel();
+            execution?.Cancel();
+            _aiContextMetadataCts?.Cancel();
+            _aiContextMetadataCts = null;
+            _aiTimeoutDecision?.TrySetCanceled();
+            _aiTimeoutDecision = null;
+            _aiEotCompletion?.TrySetCanceled();
+            _aiEotCompletion = null;
+            _aiEotParser = null;
+            _aiReceiveDeviceId = null;
+            _aiEnterMayHaveBeenSent = false;
+            _aiLateMonitorRunning = false;
+            _aiLateReadFailed = false;
+            _aiSendingScript = false;
+            _aiCommittedTransferIds.Clear();
+            AiShellAwaitingLateResult = false;
+            AiShellTimeoutDecisionVisible = false;
+            AiShellExecutionActive = false;
+            AiShellStopVisible = false;
+            AiShellWaitingForLlm = false;
+            AiShellRetryAvailable = false;
+            AiShellBusy = false;
+            AiShellAgentRunning = false;
+            AiShellConnected = false;
+            AiShellDongleConnected = false;
+            AiShellStatus = "AI Shell jest wyłączony";
+            AiShellPrompt = "";
+            AiShellMessages.Clear();
+            AiShellModels.Clear();
+            AiShellApiKey = "";
+            AiShellSelectedModel = null;
+            SetAiShellEnvironmentState(AiShellSession.EnvironmentState.Uninitialized);
+            session?.Dispose();
+            execution?.Dispose();
+            lifetime?.Dispose();
+            EndReceiveSession(false);
+        }
+        finally
+        {
+            _aiReceiverCleanup = ReleaseAiShellReceiverAsync(deviceId);
+        }
         return Task.CompletedTask;
     }
 
@@ -1296,6 +1331,7 @@ public partial class MainViewModel : ViewModelBase
         }
         finally
         {
+            _ble?.UnpinActiveDevice();
             _aiShellClosing = false;
             _sendReceiveGate.Release();
         }
@@ -1339,7 +1375,7 @@ public partial class MainViewModel : ViewModelBase
         if (!AiShellOpen || !CanInitializeAiShellEnvironment || _ble is null || _aiShellSession is null)
             return;
         var session = _aiShellSession;
-        var target = _ble.ActiveDeviceId;
+        var target = _aiShellDeviceId;
         var functionName = ShellCommandWrapper.CreateFunctionName();
         var executionId = ShellCommandWrapper.CreateExecutionId();
         var script = ShellCommandWrapper.CreateInitialization(AiShellKind, functionName, executionId);
@@ -1611,9 +1647,11 @@ public partial class MainViewModel : ViewModelBase
     {
         if (ContainsForbiddenShortcut(script))
             throw new InvalidOperationException("Polecenie zostało odrzucone przez zabezpieczenie.");
-        var target = _ble!.ActiveDeviceId;
-        if (string.IsNullOrEmpty(target))
-            throw new InvalidOperationException("Brak aktywnego dongla.");
+        var target = _aiShellDeviceId;
+        if (_ble is null || target is null || !_ble.IsReady)
+            throw new InvalidOperationException("Dongiel przypisany do AI Shell nie jest połączony.");
+        if (!string.Equals(target, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Zmieniono dongiel. Zainicjalizuj środowisko ponownie.");
         if (session.CurrentEnvironmentState == AiShellSession.EnvironmentState.Ready &&
             !string.Equals(target, session.EnvironmentDeviceId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Zmieniono dongiel. Zainicjalizuj środowisko ponownie.");
@@ -3415,7 +3453,7 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task SelectHidDeviceAsync(HidDeviceStatus device)
     {
-        if (_ble is null || !device.CanSelect) return;
+        if (_ble is null || !device.CanSelect || _aiShellDeviceId is not null || _aiShellClosing) return;
         try
         {
             await _ble.SelectDeviceAsync(device.DeviceId);

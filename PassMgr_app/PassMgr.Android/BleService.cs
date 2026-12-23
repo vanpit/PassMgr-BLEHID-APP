@@ -50,6 +50,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private int? _activeRssi;
     private string? _requestedBluetoothAddress;
     private string? _suppressedReconnectDeviceId;
+    private (string DeviceId, string Address)? _pinnedDevice;
     private TaskCompletionSource<bool>? _pendingAdd;
     private bool _addingDevice;
     private bool _switchRequested;
@@ -276,6 +277,48 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         DevicesChanged?.Invoke();
     }
 
+    public bool HasPinnedDevice
+    {
+        get { lock (_sync) return _pinnedDevice is not null; }
+    }
+
+    public bool TryPinActiveDevice(string deviceId)
+    {
+        lock (_sync)
+        {
+            if (_pinnedDevice is not null || _switchRequested || _addingDevice || _pendingAdd is not null ||
+                !_ready || _callbacks?.Disconnected.Task.IsCompleted != false ||
+                _gatt?.Device?.Address is not { } address ||
+                !string.Equals(deviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(deviceId, _suppressedReconnectDeviceId, StringComparison.OrdinalIgnoreCase))
+                return false;
+            _pinnedDevice = (deviceId, address);
+            return true;
+        }
+    }
+
+    public void UnpinActiveDevice()
+    {
+        lock (_sync)
+        {
+            if (_pinnedDevice is null) return;
+            _pinnedDevice = null;
+            if (!_ready || _deviceSettings.AutomaticSelection ||
+                string.Equals(_activeDeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                return;
+            _requestedBluetoothAddress = _deviceSettings.Devices.FirstOrDefault(device =>
+                string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                ?.BluetoothAddress;
+            RequestConnectionChangeLocked();
+        }
+    }
+
+    private void EnsureDeviceSelectionUnlocked()
+    {
+        if (_pinnedDevice is not null)
+            throw new InvalidOperationException("Zamknij AI Shell przed zmianą aktywnego dongla.");
+    }
+
     private void RequestConnectionChangeLocked()
     {
         _switchRequested = true;
@@ -297,6 +340,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         CancellationToken token;
         lock (_sync)
         {
+            EnsureDeviceSelectionUnlocked();
             token = _run?.Token ?? throw new InvalidOperationException("Otwórz aplikację na pierwszym planie, aby dodać urządzenie.");
             if (_addingDevice || _pendingAdd is not null)
                 throw new InvalidOperationException("Trwa już dodawanie urządzenia.");
@@ -487,6 +531,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         lock (_sync)
         {
+            EnsureDeviceSelectionUnlocked();
             var removed = _deviceSettings.Devices.FirstOrDefault(item =>
                 string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
@@ -515,6 +560,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         lock (_sync)
         {
+            EnsureDeviceSelectionUnlocked();
             if (_addingDevice || _pendingAdd is not null)
                 throw new InvalidOperationException("Poczekaj na zakończenie dodawania dongla.");
             var device = _deviceSettings.Devices.FirstOrDefault(item =>
@@ -566,28 +612,31 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         {
             if (_deviceSettings.AutomaticSelection == enabled) return;
             _deviceSettings = _deviceSettings.SetAutomatic(enabled,
-                string.IsNullOrEmpty(_activeDeviceId) ? null : _activeDeviceId);
+                _pinnedDevice?.DeviceId ?? (string.IsNullOrEmpty(_activeDeviceId) ? null : _activeDeviceId));
             _selector.PreferUntilUnavailable(null);
             SaveSettingsLocked();
-            if (enabled)
+            if (_pinnedDevice is null)
             {
-                _requestedBluetoothAddress = null;
-                if (_ready && _deviceSettings.Devices.Any(device =>
-                        string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase)))
+                if (enabled)
+                {
+                    _requestedBluetoothAddress = null;
+                    if (_ready && _deviceSettings.Devices.Any(device =>
+                            string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase)))
+                        _switchRequested = false;
+                }
+                else if (!string.IsNullOrEmpty(_deviceSettings.ManualDeviceId) &&
+                    !string.Equals(_deviceSettings.ManualDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _requestedBluetoothAddress = _deviceSettings.Devices.First(device =>
+                        string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
+                        .BluetoothAddress;
+                    RequestConnectionChangeLocked();
+                }
+                else if (_ready)
+                {
+                    _requestedBluetoothAddress = null;
                     _switchRequested = false;
-            }
-            else if (!string.IsNullOrEmpty(_deviceSettings.ManualDeviceId) &&
-                !string.Equals(_deviceSettings.ManualDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
-            {
-                _requestedBluetoothAddress = _deviceSettings.Devices.First(device =>
-                    string.Equals(device.DeviceId, _deviceSettings.ManualDeviceId, StringComparison.OrdinalIgnoreCase))
-                    .BluetoothAddress;
-                RequestConnectionChangeLocked();
-            }
-            else if (_ready)
-            {
-                _requestedBluetoothAddress = null;
-                _switchRequested = false;
+                }
             }
         }
         StateChanged?.Invoke(Status, IsConnected);
@@ -806,6 +855,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 if (_switchRequested && _requestedBluetoothAddress is not null &&
                     !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
                     return;
+                if (_pinnedDevice is { } pinned &&
+                    !string.Equals(pinned.Address, address, StringComparison.OrdinalIgnoreCase))
+                    return;
                 _switchRequested = false;
                 _callbacks = callbacks;
                 gatt = device.ConnectGatt(_context, false, callbacks, BluetoothTransports.Le)
@@ -853,6 +905,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     throw new InvalidOperationException("Wybór urządzenia zmienił się podczas uwierzytelniania.");
                 if (!ReferenceEquals(_callbacks, callbacks) || callbacks.Disconnected.Task.IsCompleted)
                     throw callbacks.DisconnectionError ?? new InvalidOperationException("Połączenie z donglem zakończone.");
+                if (_pinnedDevice is { } pinned &&
+                    !string.Equals(pinned.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Dongiel nie odpowiada urządzeniu przypisanemu do AI Shell.");
                 var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter, protocolVersions);
                 _knownProtocolVersions[deviceId] = protocolVersions;
                 anotherSelectionRequested = _switchRequested && !_sending;
@@ -1030,6 +1085,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         lock (_sync)
         {
+            if (_pinnedDevice is { } pinned)
+                return CanAttemptConnection(pinned.Address) ? pinned.Address : null;
             if (_requestedBluetoothAddress is not null)
             {
                 if (_pendingAdd is not null) return _requestedBluetoothAddress;
@@ -1241,6 +1298,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
+                if (_pinnedDevice is not null) continue;
                 if (!_switchRequested && _deviceSettings.AutomaticSelection && _ready)
                 {
                     var nextId = _selector.Choose(_activeDeviceId, _signals, DateTimeOffset.UtcNow);
@@ -1652,7 +1710,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             throw new ArgumentException("Brak identyfikatora bondId.", nameof(bondId));
         if (current)
         {
-            lock (_sync) _suppressedReconnectDeviceId = deviceId;
+            lock (_sync)
+            {
+                EnsureDeviceSelectionUnlocked();
+                _suppressedReconnectDeviceId = deviceId;
+            }
         }
 
         try

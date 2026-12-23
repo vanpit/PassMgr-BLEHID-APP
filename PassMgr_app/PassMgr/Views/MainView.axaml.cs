@@ -109,6 +109,10 @@ public partial class MainView : UserControl
             }
             return vm.CloseTextDrawer();
         };
+        App.CloseAiShell = () =>
+        {
+            if (DataContext is MainViewModel vm) _ = vm.CloseAiShellAsync();
+        };
         App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
     }
 
@@ -204,6 +208,7 @@ public partial class MainView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        if (DataContext is MainViewModel vm) _ = vm.CloseAiShellAsync();
         UpdateAiShellSubscription(null);
         SetAiShellScroll(null);
         base.OnDetachedFromVisualTree(e);

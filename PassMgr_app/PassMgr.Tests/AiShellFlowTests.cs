@@ -1083,6 +1083,74 @@ public sealed class AiShellFlowTests : IDisposable
         return true;
     }, CancellationToken.None);
 
+    [Fact]
+    public Task ManualDongleSelectionIsBlockedDuringSessionAndAllowedAfterClose() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true };
+        var other = new HidDeviceStatus("other", "Other dongle", -50, Available: true, Active: false);
+
+        await vm.OpenAiShellAsync();
+        await vm.SelectHidDeviceAsync(other);
+        Assert.Equal("legacy", ble.ActiveDevice);
+        Assert.Equal("legacy", ble.PinnedDevice);
+
+        await vm.CloseAiShellAsync();
+        await vm.SelectHidDeviceAsync(other);
+        Assert.Null(ble.PinnedDevice);
+        Assert.Equal("other", ble.ActiveDevice);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task IdleSessionPinsTheDongleUntilVaultLocksEvenWhenCleanupFails() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle { FailDisable = true };
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true };
+
+        await vm.OpenAiShellAsync();
+        Assert.Equal("legacy", ble.PinnedDevice);
+        Assert.True(vm.AiShellOpen);
+
+        vm.Unlocked = false;
+        Assert.False(vm.AiShellOpen);
+        Assert.Null(ble.PinnedDevice);
+        Assert.Equal(1, ble.UnpinCount);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
+    public Task DisconnectWhileWaitingForModelKeepsPinAndDoesNotResumeExecution() => _session.Dispatch(async () =>
+    {
+        await using var server = new FakeLmStudio { BlockSecondResponse = true, ExecuteSecondRequest = true };
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle();
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true, AiShellServerAddress = server.Address };
+        await vm.OpenAiShellAsync();
+        await vm.ConnectAiShellAsync();
+        await InitializeAsync(vm, ble);
+        vm.AiShellPrompt = "test";
+        var send = vm.SendAiShellPromptAsync();
+        await server.SecondChatReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("legacy", ble.PinnedDevice);
+
+        ble.Disconnect();
+        await send.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(vm.AiShellOpen);
+        Assert.Equal("legacy", ble.PinnedDevice);
+        ble.Reconnect();
+        server.SecondResponseGate.TrySetResult();
+        Assert.Equal(2, ble.Transfers.Count);
+        Assert.False(vm.AiShellRetryAvailable);
+
+        await vm.CloseAiShellAsync();
+        Assert.Null(ble.PinnedDevice);
+        Assert.Equal(1, ble.UnpinCount);
+        return true;
+    }, CancellationToken.None);
+
     private sealed class FakeAiBle : IBleService
     {
         private byte[]? _body;
@@ -1102,6 +1170,20 @@ public sealed class AiShellFlowTests : IDisposable
         public bool BlockCommit { get; set; }
         public bool BlockRead { get; set; }
         public bool BlockDisable { get; set; }
+        public bool FailDisable { get; set; }
+        public string? PinnedDevice { get; private set; }
+        public int UnpinCount { get; private set; }
+        public bool TryPinActiveDevice(string deviceId)
+        {
+            if (!Connected || PinnedDevice is not null || deviceId != ActiveDevice) return false;
+            PinnedDevice = deviceId;
+            return true;
+        }
+        public void UnpinActiveDevice()
+        {
+            PinnedDevice = null;
+            UnpinCount++;
+        }
         public TaskCompletionSource DisableGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReadGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1130,6 +1212,16 @@ public sealed class AiShellFlowTests : IDisposable
             Connected = false;
             StateChanged?.Invoke("BLE disconnected", false);
         }
+        public Task SelectDeviceAsync(string deviceId)
+        {
+            ActiveDevice = deviceId;
+            return Task.CompletedTask;
+        }
+        public void Reconnect()
+        {
+            Connected = true;
+            StateChanged?.Invoke("BLE connected", true);
+        }
         public Task<string> TypeAsync(string username, string password, bool passwordOnly = false) => Task.FromResult("");
         public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
         public Task<string> TypeQuickActionAsync(IReadOnlyList<QuickActionStep> steps) => Task.FromResult("");
@@ -1138,6 +1230,7 @@ public sealed class AiShellFlowTests : IDisposable
         public async Task<string> DisableUsbRxAsync(CancellationToken token)
         {
             if (BlockDisable) await DisableGate.Task.WaitAsync(token);
+            if (FailDisable) throw new InvalidOperationException("Receiver teardown failed.");
             Enabled = false;
             Pending = false;
             return "rx_disabled";

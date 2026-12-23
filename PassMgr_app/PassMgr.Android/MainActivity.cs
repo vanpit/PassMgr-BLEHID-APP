@@ -169,9 +169,12 @@ public class MainActivity : AvaloniaMainActivity
         _resumed = false;
         _biometric?.SetReady(false);
         App.StopTextTransfer?.Invoke();
-        _ble?.Suspend("activity paused");
         if (IsDeviceLocked()) DisconnectImmediately("pause: device locked");
-        else StartDisconnectTimer();
+        else if (_ble?.HasPinnedDevice != true)
+        {
+            _ble?.Suspend("activity paused");
+            StartDisconnectTimer();
+        }
         base.OnPause();
     }
 
@@ -217,6 +220,7 @@ public class MainActivity : AvaloniaMainActivity
     private void DisconnectImmediately(string reason)
     {
         CancelDisconnectTimer();
+        if (_ble?.HasPinnedDevice == true) App.CloseAiShell?.Invoke();
         _ble?.Stop(reason);
     }
 
