@@ -393,7 +393,8 @@ public class AiShellTests
                 window.UpdateLayout();
                 var initialize = view.GetVisualDescendants().OfType<Button>()
                     .Single(b => Equals(b.Content, "Inicjalizuj środowisko"));
-                Assert.InRange(initialize.Bounds.Width, width - 40, width);
+                // Window margins, shell padding and connection-card padding all apply.
+                Assert.Equal(width - 2 * (8 + 12 + 8), initialize.Bounds.Width, 1);
                 Assert.Equal(48, initialize.Bounds.Height);
                 Assert.Contains("accent", initialize.Classes);
                 typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellEnvironmentReady))!.SetValue(vm, true);
@@ -418,7 +419,7 @@ public class AiShellTests
                 Assert.False(vm.AiShellConfigurationExpanded);
                 vm.AiShellConfigurationExpanded = true;
                 window.UpdateLayout();
-                Assert.InRange(model.Bounds.Width, width - 40, width);
+                Assert.InRange(model.Bounds.Width, width - 64, width - 40);
                 model.IsDropDownOpen = true;
                 window.UpdateLayout();
                 var popup = model.GetVisualDescendants().OfType<Popup>().Single();
@@ -431,6 +432,26 @@ public class AiShellTests
 
                 var prompt = view.GetVisualDescendants().OfType<TextBox>()
                     .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                var send = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Wyślij"));
+                var close = view.GetVisualDescendants().OfType<Button>()
+                    .Single(b => AutomationProperties.GetName(b) == "Zamknij AI Shell");
+                foreach (var expanded in new[] { true, false })
+                {
+                    vm.AiShellConfigurationExpanded = expanded;
+                    window.UpdateLayout();
+                    Assert.Equal(expanded, model.IsEffectivelyVisible);
+                    var closePosition = close.TranslatePoint(new Point(), window)!.Value;
+                    var promptPosition = prompt.TranslatePoint(new Point(), window)!.Value;
+                    var sendPosition = send.TranslatePoint(new Point(), window)!.Value;
+                    Assert.InRange(closePosition.Y, 20, 32);
+                    Assert.Equal(20, width - closePosition.X - close.Bounds.Width, 1);
+                    Assert.Equal(20, promptPosition.X, 1);
+                    Assert.Equal(promptPosition.X, sendPosition.X, 1);
+                    Assert.Equal(prompt.Bounds.Width, send.Bounds.Width, 1);
+                    Assert.Equal(8, sendPosition.Y - promptPosition.Y - prompt.Bounds.Height, 1);
+                    Assert.Equal(20, window.Bounds.Height - sendPosition.Y - send.Bounds.Height, 1);
+                }
+
                 var initialHeight = prompt.Bounds.Height;
                 vm.AiShellPrompt = string.Join('\n', Enumerable.Repeat("linia", 12));
                 window.UpdateLayout();
