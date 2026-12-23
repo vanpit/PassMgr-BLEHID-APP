@@ -272,7 +272,7 @@ Snapshots across sections are not atomic. A
 bonded, authenticated BLE client subscribed to Events is required. The optional
 bootloader fields in section 5 report the last `BUSY` reason and CDC session,
 plus the first cause of the RX safety latch. The YOLO-9 Android build
-(version 0.8.4) displays these fields when available; older firmware can omit
+(version 0.8.6) displays these fields when available; older firmware can omit
 them.
 
 ### Static CDC hardware test (no HID)
