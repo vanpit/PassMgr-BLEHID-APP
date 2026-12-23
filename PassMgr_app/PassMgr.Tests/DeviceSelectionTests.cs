@@ -52,67 +52,169 @@ public class DeviceSelectionTests
         Assert.Null(settings.ManualDeviceId);
 
         var selector = new RssiDeviceSelector();
-        var now = DateTimeOffset.UtcNow;
+        selector.MarkAutomaticSwitch(TimeSpan.Zero);
         selector.PreferUntilUnavailable("ACTIVE");
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-80, -45, now), now));
-        now = now.AddSeconds(15);
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-80, -45, now), now));
-        Assert.Equal("CHALLENGER", selector.Choose("ACTIVE",
-            new[] { new HidDeviceSignal("CHALLENGER", -45, now) }, now));
+        for (var second = 1; second <= 15; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -80, -45));
+
+        selector.ForgetScan("ACTIVE");
+        selector.EndConnection();
+        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, TimeSpan.FromSeconds(15)));
     }
 
     [Fact]
-    public void StrongerDeviceMustHoldTenDbmAdvantageForThreeSeconds()
+    public void NineDbLeadSwitchesAfterThreeSecondsWithoutAnExtraMargin()
     {
         var selector = new RssiDeviceSelector();
-        var start = DateTimeOffset.UtcNow;
 
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-60, -49, start), start));
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-60, -49, start.AddSeconds(1)), start.AddSeconds(1)));
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-60, -49, start.AddSeconds(2)), start.AddSeconds(2)));
-        Assert.Equal("CHALLENGER", selector.Choose("ACTIVE", Signals(-60, -49, start.AddSeconds(3)), start.AddSeconds(3)));
+        for (var second = 0; second < 3; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -60, -51));
+        Assert.Equal("CHALLENGER", Sample(selector, 3, -60, -51));
+    }
+
+    [Theory]
+    [InlineData(-52)]
+    [InlineData(-53)]
+    public void ALeadNoGreaterThanTheBonusDoesNotSwitch(int challengerRssi)
+    {
+        var selector = new RssiDeviceSelector();
+
+        for (var second = 0; second <= 12; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -60, challengerRssi));
     }
 
     [Fact]
-    public void SignalAverageAndTenSecondAvailabilityBoundaryAreApplied()
+    public void AlternatingSpikesDoNotCausePingPong()
     {
         var selector = new RssiDeviceSelector();
-        var now = DateTimeOffset.UtcNow;
-        var signals = new[]
+        Assert.Equal("ACTIVE", Sample(selector, 0, -60, -60));
+
+        for (var second = 1; second <= 20; second++)
         {
-            new HidDeviceSignal("A", -70, now.AddSeconds(-2)),
-            new HidDeviceSignal("A", -50, now),
-            new HidDeviceSignal("B", -55, now.AddSeconds(-11))
-        };
-
-        Assert.Equal(-60, selector.AverageRssi("A", signals, now));
-        Assert.Equal("A", selector.Choose(null, signals, now));
-        Assert.Null(selector.AverageRssi("B", signals, now));
+            var even = second % 2 == 0;
+            Assert.Equal("ACTIVE", Sample(selector, second, even ? -66 : -54, even ? -54 : -66));
+        }
     }
 
     [Fact]
-    public void AdvantageBelowTenDbmDoesNotSwitch()
+    public void BothSourcesMustKeepProvidingFreshSamples()
     {
         var selector = new RssiDeviceSelector();
-        var now = DateTimeOffset.UtcNow;
+        Assert.Equal("ACTIVE", Sample(selector, 0, -60, -45));
 
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-60, -51, now), now));
-        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-60, -51, now.AddSeconds(4)), now.AddSeconds(4)));
-    }
-
-    [Fact]
-    public void LosingActiveConnectionSelectsStrongestFreshSavedDeviceWithoutHysteresis()
-    {
-        var selector = new RssiDeviceSelector();
-        var now = DateTimeOffset.UtcNow;
-        var signals = new[]
+        for (var second = 1; second <= 3; second++)
         {
-            new HidDeviceSignal("A", -72, now),
-            new HidDeviceSignal("B", -48, now)
-        };
+            var at = TimeSpan.FromSeconds(second);
+            selector.ObserveGatt("ACTIVE", -60, at);
+            Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, at));
+        }
 
-        Assert.Equal("B", selector.Choose(null, signals, now));
-        Assert.Null(selector.Choose(null, Array.Empty<HidDeviceSignal>(), now));
+        Assert.Equal("ACTIVE", Sample(selector, 4, -60, -45));
+        Assert.Equal("ACTIVE", Sample(selector, 5, -60, -45));
+        Assert.Equal("ACTIVE", Sample(selector, 6, -60, -45));
+        Assert.Equal("CHALLENGER", Sample(selector, 7, -60, -45));
+    }
+
+    [Fact]
+    public void EvaluatingLateDoesNotExtendTheMeasuredLead()
+    {
+        var selector = new RssiDeviceSelector();
+        Assert.Equal("ACTIVE", Sample(selector, 0, -60, -45));
+        Assert.Equal("ACTIVE", Sample(selector, 1, -60, -45));
+
+        var at = TimeSpan.FromSeconds(2);
+        selector.ObserveGatt("ACTIVE", -60, at);
+        selector.ObserveScan("CHALLENGER", -45, at);
+        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, TimeSpan.FromSeconds(3)));
+        Assert.Equal("CHALLENGER", Sample(selector, 4, -60, -45));
+    }
+
+    [Fact]
+    public void MissingGattRssiIsNotConnectionLoss()
+    {
+        var selector = new RssiDeviceSelector();
+        Assert.Equal("ACTIVE", Sample(selector, 0, -60, -45));
+
+        var at = TimeSpan.FromSeconds(3);
+        selector.ObserveScan("CHALLENGER", -45, at);
+        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Devices, at));
+
+        selector.MarkAutomaticSwitch(at);
+        selector.EndConnection();
+        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, at));
+        Assert.Null(selector.Choose(null, Devices, at.Add(TimeSpan.FromSeconds(6))));
+    }
+
+    [Fact]
+    public void CooldownDoesNotAllowAnotherAutomaticSwitchBeforeTenSeconds()
+    {
+        var selector = new RssiDeviceSelector();
+        selector.MarkAutomaticSwitch(TimeSpan.Zero);
+
+        for (var second = 1; second < 10; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -60, -45));
+        Assert.Equal("CHALLENGER", Sample(selector, 10, -60, -45));
+    }
+
+    [Fact]
+    public void BlockingSelectionClearsAnyAdvantageAlreadyEarned()
+    {
+        var selector = new RssiDeviceSelector();
+        for (var second = 0; second < 3; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -60, -45));
+
+        selector.ResetAdvantage();
+
+        for (var second = 3; second < 6; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -60, -45));
+        Assert.Equal("CHALLENGER", Sample(selector, 6, -60, -45));
+    }
+
+    [Fact]
+    public void EmaIsIndependentPerDeviceAndGattDoesNotContaminateScanHistory()
+    {
+        var selector = new RssiDeviceSelector();
+        selector.ObserveScan("ACTIVE", -70, TimeSpan.Zero);
+        selector.ObserveScan("CHALLENGER", -63, TimeSpan.Zero);
+        var at = TimeSpan.FromSeconds(1);
+        selector.ObserveScan("ACTIVE", -50, at); // EMA = -64, not -60 (arithmetic mean).
+        selector.ObserveGatt("ACTIVE", -35, at);
+
+        Assert.Equal("CHALLENGER", selector.Choose(null, Devices, at));
+    }
+
+    [Theory]
+    [InlineData(-19)]
+    [InlineData(12)]
+    public void SameDongleCalibrationRemovesSourceBiasWithoutMaskingMovement(int gattMinusScan)
+    {
+        var selector = new RssiDeviceSelector();
+        selector.ObserveScan("ACTIVE", -55, TimeSpan.Zero);
+
+        for (var second = 1; second <= 12; second++)
+            Assert.Equal("ACTIVE", Sample(selector, second, -55 + gattMinusScan, -50));
+
+        // A genuine change after calibration must still let the other dongle win.
+        var choice = "ACTIVE";
+        for (var second = 13; second <= 20 && choice == "ACTIVE"; second++)
+            choice = Sample(selector, second, -75 + gattMinusScan, -50);
+        Assert.Equal("CHALLENGER", choice);
+    }
+
+    [Fact]
+    public void SourceDiagnosticPairsOnlyRecentSamplesOfTheSameDongle()
+    {
+        var logs = new List<string>();
+        var selector = new RssiDeviceSelector(logs.Add);
+        selector.ObserveScan("ACTIVE", -70, TimeSpan.Zero);
+        selector.ObserveScan("CHALLENGER", -45, TimeSpan.FromSeconds(6));
+        selector.ObserveGatt("ACTIVE", -55, TimeSpan.FromSeconds(6));
+        Assert.Empty(logs);
+
+        selector.ObserveScan("ACTIVE", -65, TimeSpan.FromSeconds(7));
+        selector.ObserveGatt("ACTIVE", -55, TimeSpan.FromSeconds(8));
+        selector.ObserveGatt("ACTIVE", -56, TimeSpan.FromSeconds(9));
+        Assert.Contains("gatt=-55 scan=-65 delta=10 dB gapMs=1000", Assert.Single(logs));
     }
 
     [Fact]
@@ -157,10 +259,13 @@ public class DeviceSelectionTests
         Assert.False(unavailable.CanSelect);
     }
 
-    private static HidDeviceSignal[] Signals(int activeRssi, int challengerRssi, DateTimeOffset time) =>
-        new[]
-        {
-            new HidDeviceSignal("ACTIVE", activeRssi, time),
-            new HidDeviceSignal("CHALLENGER", challengerRssi, time)
-        };
+    private static readonly string[] Devices = ["ACTIVE", "CHALLENGER"];
+
+    private static string? Sample(RssiDeviceSelector selector, int second, int activeRssi, int challengerRssi)
+    {
+        var at = TimeSpan.FromSeconds(second);
+        selector.ObserveGatt("ACTIVE", activeRssi, at);
+        selector.ObserveScan("CHALLENGER", challengerRssi, at);
+        return selector.Choose("ACTIVE", Devices, at);
+    }
 }

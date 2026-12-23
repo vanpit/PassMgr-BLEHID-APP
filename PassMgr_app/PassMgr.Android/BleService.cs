@@ -17,6 +17,7 @@ namespace PassMgr.Android;
 
 internal sealed class BleService : Java.Lang.Object, IBleService
 {
+    private const string SelectionLogTag = "PassMgr.BLE.Selection";
     private static readonly UUID ServiceId = UUID.FromString("31d584b1-6409-42fb-8a37-c08bbc5dc9f4")!;
     private static readonly UUID CommandId = UUID.FromString("31d584b2-6409-42fb-8a37-c08bbc5dc9f4")!;
     private static readonly UUID EventsId = UUID.FromString("31d584b3-6409-42fb-8a37-c08bbc5dc9f4")!;
@@ -27,7 +28,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     private readonly SemaphoreSlim _connectionCycle = new(1, 1);
     private readonly BleWorkerQueue _workerQueue = new();
     private readonly List<HidDeviceSignal> _signals = new();
-    private readonly RssiDeviceSelector _selector = new();
+    private readonly RssiDeviceSelector _selector = new(message =>
+        global::Android.Util.Log.Info(SelectionLogTag, message));
+
     private readonly BleReconnectTracker _reconnect = new();
     private readonly Dictionary<string, long> _advertisements = new(StringComparer.OrdinalIgnoreCase);
     private BluetoothLeScanner? _scanner;
@@ -241,6 +244,9 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         DevicesChanged?.Invoke();
     }
 
+    private static TimeSpan SelectionTime(long nanos) => TimeSpan.FromTicks(nanos / 100);
+    private static TimeSpan SelectionNow() => SelectionTime(global::Android.OS.SystemClock.ElapsedRealtimeNanos());
+
     private void RecordScanResult(ScanCallbacks callback, ScanResult? result)
     {
         if (result?.Device is not { } device) return;
@@ -264,6 +270,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     string.Equals(signal.DeviceId, saved.DeviceId, StringComparison.OrdinalIgnoreCase) &&
                     now - signal.ObservedAt > TimeSpan.FromSeconds(RssiDeviceSelector.AverageWindowSeconds));
                 _signals.Add(new HidDeviceSignal(saved.DeviceId, result.Rssi, now));
+                if (result.TimestampNanos > 0)
+                    _selector.ObserveScan(saved.DeviceId, result.Rssi, SelectionTime(result.TimestampNanos));
             }
             else
             {
@@ -293,6 +301,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 string.Equals(deviceId, _suppressedReconnectDeviceId, StringComparison.OrdinalIgnoreCase))
                 return false;
             _pinnedDevice = (deviceId, address);
+            _selector.ResetAdvantage();
+            global::Android.Util.Log.Info(SelectionLogTag, "Automatic switching blocked by AI Shell.");
             return true;
         }
     }
@@ -537,6 +547,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
             _deviceSettings = _deviceSettings.Remove(deviceId);
             _signals.RemoveAll(signal => string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            _selector.ForgetScan(deviceId);
             SaveSettingsLocked();
             var activeDeviceRemoved = string.Equals(_activeDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
             _knownProtocolVersions.Remove(deviceId);
@@ -568,6 +579,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
             _deviceSettings = _deviceSettings.SelectManually(device.DeviceId);
             _selector.PreferUntilUnavailable(_deviceSettings.AutomaticSelection ? device.DeviceId : null);
+            global::Android.Util.Log.Info(SelectionLogTag, $"decision=manual-selection active={_activeDeviceId} target={device.DeviceId}");
             if (string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
                 _suppressedReconnectDeviceId = null;
             SaveSettingsLocked();
@@ -714,6 +726,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
 
     private void CloseConnection()
     {
+        _selector.EndConnection();
         FailPendingRepliesLocked(new InvalidOperationException("Połączenie przerwane; wynik operacji może być nieznany."));
         _command = null;
         _ready = false;
@@ -1076,7 +1089,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         var deviceId = _deviceSettings.Devices.FirstOrDefault(device =>
             string.Equals(device.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase))?.DeviceId;
         if (deviceId is not null)
+        {
             _signals.RemoveAll(signal => string.Equals(signal.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            _selector.ForgetScan(deviceId);
+        }
         _discoveredDevices = _discoveredDevices.Where(candidate =>
             !string.Equals(candidate.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase)).ToArray();
     }
@@ -1117,21 +1133,19 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 var legacyAddress = bonded.Length == 1 ? bonded[0] : null;
                 return legacyAddress is not null && CanAttemptConnection(legacyAddress) ? legacyAddress : null;
             }
-            var activeId = _ready ? _activeDeviceId : null;
-            var now = DateTimeOffset.UtcNow;
-            var selectableIds = _deviceSettings.Devices.Where(device =>
-                    !string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase) &&
-                    CanAttemptConnection(device.BluetoothAddress))
-                .Select(device => device.DeviceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            IReadOnlyList<HidDeviceSignal> selectableSignals = _signals.Where(signal =>
-                selectableIds.Contains(signal.DeviceId)).ToArray();
-            var targetId = _selector.Choose(activeId, selectableSignals, now);
+            var targetId = _selector.Choose(null, EligibleDeviceIdsLocked(), SelectionNow());
             var automaticAddress = _deviceSettings.Devices.FirstOrDefault(device =>
                 string.Equals(device.DeviceId, targetId, StringComparison.OrdinalIgnoreCase))
                 ?.BluetoothAddress;
             return automaticAddress;
         }
     }
+
+    private IEnumerable<string> EligibleDeviceIdsLocked() =>
+        _deviceSettings.Devices.Where(device =>
+                !string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase) &&
+                CanAttemptConnection(device.BluetoothAddress))
+            .Select(device => device.DeviceId);
 
     private bool IsReconnectSuppressedAddressLocked(string address)
     {
@@ -1252,7 +1266,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 return;
             }
 
-            callbacks.Rssi = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            callbacks.Rssi = new TaskCompletionSource<(int Rssi, TimeSpan At)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var rssiTask = gatt.ReadRemoteRssi() ? callbacks.Rssi.Task : null;
             if (rssiTask is null)
             {
@@ -1268,13 +1282,14 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     var remaining = nextRssiAt - DateTimeOffset.UtcNow;
                     var timeout = remaining > TimeSpan.Zero
                         ? remaining : TimeSpan.FromMilliseconds(RssiDeviceSelector.ActiveRssiIntervalMilliseconds);
-                    var rssi = await rssiTask.WaitAsync(timeout, token);
+                    var (rssi, observedAt) = await rssiTask.WaitAsync(timeout, token);
                     var now = DateTimeOffset.UtcNow;
                     lock (_sync)
                     {
                         if (!ReferenceEquals(_callbacks, callbacks) || callbacks.Disconnected.Task.IsCompleted)
                             continue;
                         _activeRssi = rssi;
+                        _selector.ObserveGatt(_activeDeviceId, rssi, observedAt);
                         _signals.Add(new HidDeviceSignal(_activeDeviceId, rssi, now));
                         _signals.RemoveAll(signal => now - signal.ObservedAt > TimeSpan.FromSeconds(10));
                     }
@@ -1298,10 +1313,12 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
-                if (_pinnedDevice is not null) continue;
+                if (callbacks.Disconnected.Task.IsCompleted) return;
+                if (_pinnedDevice is not null || _sending) continue;
                 if (!_switchRequested && _deviceSettings.AutomaticSelection && _ready)
                 {
-                    var nextId = _selector.Choose(_activeDeviceId, _signals, DateTimeOffset.UtcNow);
+                    var now = SelectionNow();
+                    var nextId = _selector.Choose(_activeDeviceId, EligibleDeviceIdsLocked(), now);
                     if (!string.Equals(nextId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                     {
                         var nextAddress = _deviceSettings.Devices.FirstOrDefault(device =>
@@ -1311,6 +1328,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                         {
                             _requestedBluetoothAddress = nextAddress;
                             _switchRequested = true;
+                            _selector.MarkAutomaticSwitch(now);
                         }
                     }
                 }
@@ -1974,6 +1992,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (id == 0) id = ++_nextId;
             payload = Protocol.TypeCommand(id, username, password, _mtu, passwordOnly);
             reply = RegisterReplyLocked(id);
+            _selector.ResetAdvantage();
             _sending = true;
         }
         try
@@ -2030,6 +2049,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             id = ++_nextId;
             if (id == 0) id = ++_nextId;
             payload = Protocol.QuickActionCommand(id, steps, extension);
+            _selector.ResetAdvantage();
             _sending = true;
             _activeTypeId = id;
         }
@@ -2191,6 +2211,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
             previousInterval = _keyIntervalCapabilities.Supports(_keyIntervalMs)
                 ? _keyIntervalMs : _keyIntervalCapabilities.DefaultMs;
+            _selector.ResetAdvantage();
             _sending = true;
         }
 
@@ -2416,7 +2437,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         public TaskCompletionSource<bool> Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Services { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<int> Mtu { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource<int> Rssi { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<(int Rssi, TimeSpan At)> Rssi { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Descriptor { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Write { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public GattCallbacks(BleService owner) => _owner = owner;
@@ -2518,7 +2539,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         }
         public override void OnReadRemoteRssi(BluetoothGatt? gatt, int rssi, GattStatus status)
         {
-            if (status == GattStatus.Success) Rssi.TrySetResult(rssi);
+            if (status == GattStatus.Success) Rssi.TrySetResult((rssi, SelectionNow()));
             else Rssi.TrySetException(new InvalidOperationException($"Nie udało się odczytać RSSI: {status}."));
         }
         public override void OnDescriptorWrite(BluetoothGatt? gatt, BluetoothGattDescriptor? descriptor, GattStatus status) => Complete(Descriptor, status);
