@@ -15,6 +15,12 @@ namespace PassMgr.Tests;
 
 public sealed class HeadlessGestureApp : App
 {
+    public override void Initialize()
+    {
+        base.Initialize();
+        RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
+    }
+
 #if DEBUG
     protected override bool EnableDeveloperTools => false;
 #endif
@@ -172,9 +178,12 @@ public class PinnedSchemeGestureTests : IDisposable
         var cancelPresenter = cancel.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.Name == "PART_ContentPresenter");
         var stopPresenter = stop.GetVisualDescendants().OfType<ContentPresenter>().Single(p => p.Name == "PART_ContentPresenter");
         var stopIcon = stop.GetVisualDescendants().OfType<Border>().Single();
-        Assert.Equal(stopPresenter.Background?.ToString(), cancelPresenter.Background?.ToString());
+        Assert.IsAssignableFrom<ILinearGradientBrush>(stopPresenter.Background);
+        Assert.Same(stopPresenter.Background, cancelPresenter.Background);
         Assert.Equal(stopPresenter.BorderBrush?.ToString(), cancelPresenter.BorderBrush?.ToString());
-        Assert.Equal(stopIcon.Background?.ToString(), cancelPresenter.Foreground?.ToString());
+        var glyphSurface = Assert.IsAssignableFrom<ILinearGradientBrush>(stopIcon.Background);
+        Assert.Equal(glyphSurface.GradientStops[2].Color,
+            Assert.IsAssignableFrom<ISolidColorBrush>(cancelPresenter.Foreground).Color);
         return true;
     }, CancellationToken.None);
 

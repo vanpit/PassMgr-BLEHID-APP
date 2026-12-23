@@ -1082,6 +1082,8 @@ void testResponseLimits() {
   assert(lastJson.find("\"rxCapabilities\":true") != std::string::npos);
   sendMacroCapabilities(UINT32_MAX);
   assert(lastJson.size() <= 480);
+  assert(lastJson.find("\"firmwareVersion\":\"" PASSMGR_FIRMWARE_VERSION "\"") != std::string::npos);
+  assert(lastJson.find("\"cdcProtocolVersion\":\"" PASSMGR_USB_CDC_PROTOCOL_VERSION "\"") != std::string::npos);
   assert(lastJson.find("\"A-Z\"") != std::string::npos);
   assert(lastJson.find("\"RALT\"") != std::string::npos);
   sendUsbRxCapabilities(UINT32_MAX);
@@ -2005,6 +2007,7 @@ void testCdcLoggingSetting() {
   command(R"({"v":1,"id":4294967295,"op":"deviceSettingsGet","group":"pairing"})");
   auto reply = readJson(lastJson);
   assert(reply["firmwareVersion"] == "0.2.0");
+  assert(reply["cdcProtocolVersion"] == "1.4");
   assert(reply["settings"]["cdcDiagnosticsEnabled"] == false && lastJson.size() <= 480);
   assert(!logUsbCdc("disabled"));
   feedAndService("PASSMGR-PING\n");

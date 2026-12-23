@@ -41,9 +41,9 @@ public class ProtocolTests
     }
 
     [Theory]
-    [InlineData("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.03"}""", "Protocol 1.0 · Ext. 1.03")]
-    [InlineData("""{"protocolVersion":"1.0"}""", "Protocol 1.0")]
-    [InlineData("""{"protocolVersion":"1.4","protocolExtensionVersion":null}""", "Protocol 1.4")]
+    [InlineData("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.03"}""", "FW — · Proto 1.0 · Ext 1.03 · CDC —")]
+    [InlineData("""{"protocolVersion":"1.0"}""", "FW — · Proto 1.0 · Ext — · CDC —")]
+    [InlineData("""{"protocolVersion":"1.4","protocolExtensionVersion":null}""", "FW — · Proto 1.4 · Ext — · CDC —")]
     public void InfoVersionsPreserveDongleStrings(string json, string expected)
     {
         using var info = JsonDocument.Parse(json);
@@ -52,6 +52,28 @@ public class ProtocolTests
         Assert.Equal(expected, active.ProtocolDisplay);
         Assert.Equal(expected, (active with { Active = false }).ProtocolDisplay);
         Assert.Null((active with { ProtocolVersions = null }).ProtocolDisplay);
+    }
+
+    [Fact]
+    public void DongleVersionsAreIndependentAndPersistPerDevice()
+    {
+        const string firstId = "001122334455";
+        const string secondId = "AABBCCDDEEFF";
+        using var info = JsonDocument.Parse("""{"protocolVersion":"1.0","protocolExtensionVersion":"1.4"}""");
+        using var pairing = JsonDocument.Parse("""
+            {"ok":true,"code":"deviceSettings","group":"pairing","firmwareVersion":"0.2.0","cdcProtocolVersion":"1.7"}
+            """);
+        using var partial = JsonDocument.Parse("""
+            {"protocolVersion":"1.1","firmwareVersion":" ","cdcProtocolVersion":14}
+            """);
+        var first = new SavedHidDevice(firstId, "A", "A")
+            .WithVersions(DongleProtocolVersions.FromInfo(info.RootElement).WithPairingInfo(pairing.RootElement))
+            .WithVersions(DongleProtocolVersions.FromInfo(partial.RootElement));
+        var second = new SavedHidDevice(secondId, "B", "B").WithVersions(new("1.2", "1.5"));
+        var result = DeviceManagerSettings.Parse(new DeviceManagerSettings([first, second], true, null).Serialize());
+
+        Assert.Equal("FW 0.2.0 · Proto 1.1 · Ext 1.4 · CDC 1.7", result.Devices[0].LastKnownVersions.Display);
+        Assert.Equal("FW — · Proto 1.2 · Ext 1.5 · CDC —", result.Devices[1].LastKnownVersions.Display);
     }
 
     public static IEnumerable<object[]> ExecutionSequences()

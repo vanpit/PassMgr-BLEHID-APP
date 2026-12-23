@@ -9,20 +9,59 @@ public sealed record SavedHidDevice(string DeviceId, string BluetoothAddress, st
 {
     public string? ProtocolVersion { get; init; }
     public string? ProtocolExtensionVersion { get; init; }
+    public string? FirmwareVersion { get; init; }
+    public string? CdcProtocolVersion { get; init; }
+
+    public DongleProtocolVersions LastKnownVersions =>
+        new(ProtocolVersion, ProtocolExtensionVersion, FirmwareVersion, CdcProtocolVersion);
+
+    public SavedHidDevice WithVersions(DongleProtocolVersions reported) => this with
+    {
+        ProtocolVersion = reported.ProtocolVersion ?? ProtocolVersion,
+        ProtocolExtensionVersion = reported.ExtensionVersion ?? ProtocolExtensionVersion,
+        FirmwareVersion = reported.FirmwareVersion ?? FirmwareVersion,
+        CdcProtocolVersion = reported.CdcProtocolVersion ?? CdcProtocolVersion
+    };
 }
 
 public sealed record HidDeviceSignal(string DeviceId, int Rssi, DateTimeOffset ObservedAt);
 
-public sealed record DongleProtocolVersions(string ProtocolVersion, string? ExtensionVersion)
+public sealed record DongleProtocolVersions(
+    string? ProtocolVersion = null, string? ExtensionVersion = null,
+    string? FirmwareVersion = null, string? CdcProtocolVersion = null)
 {
     public static DongleProtocolVersions FromInfo(JsonElement info) =>
-        new(info.GetProperty("protocolVersion").GetString()!,
-            info.TryGetProperty("protocolExtensionVersion", out var extension) &&
-            extension.ValueKind == JsonValueKind.String ? extension.GetString() : null);
+        new(ReadVersion(info, "protocolVersion"), ReadVersion(info, "protocolExtensionVersion"),
+            ReadVersion(info, "firmwareVersion"), ReadVersion(info, "cdcProtocolVersion"));
 
-    public string Display => string.IsNullOrEmpty(ExtensionVersion)
-        ? $"Protocol {ProtocolVersion}"
-        : $"Protocol {ProtocolVersion} · Ext. {ExtensionVersion}";
+    public DongleProtocolVersions WithPairingInfo(JsonElement response)
+    {
+        if (response.ValueKind != JsonValueKind.Object ||
+            !response.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+            !response.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String ||
+            code.GetString() != "deviceSettings" ||
+            !response.TryGetProperty("group", out var group) || group.ValueKind != JsonValueKind.String ||
+            group.GetString() != "pairing")
+            return this;
+
+        return this with
+        {
+            FirmwareVersion = ReadVersion(response, "firmwareVersion") ?? FirmwareVersion,
+            CdcProtocolVersion = ReadVersion(response, "cdcProtocolVersion") ?? CdcProtocolVersion
+        };
+    }
+
+    private static string? ReadVersion(JsonElement response, string name)
+    {
+        if (!response.TryGetProperty(name, out var item) || item.ValueKind != JsonValueKind.String)
+            return null;
+        var version = item.GetString()?.Trim();
+        return version is { Length: > 0 and <= 48 } && char.IsAsciiDigit(version[0]) &&
+            version.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '+' or '-') ? version : null;
+    }
+
+    public string Display =>
+        $"FW {FirmwareVersion ?? "—"} · Proto {ProtocolVersion ?? "—"} · Ext {ExtensionVersion ?? "—"} · CDC {CdcProtocolVersion ?? "—"}";
 }
 
 public sealed record HidDeviceStatus(
@@ -34,7 +73,9 @@ public sealed record HidDeviceStatus(
 {
     public DongleProtocolVersions? ProtocolVersions { get; init; }
     public bool Authenticated { get; init; }
-    public string? ProtocolDisplay => ProtocolVersions?.Display;
+    public DongleProtocolVersions? LastKnownVersions { get; init; }
+    public string? ProtocolDisplay => (LastKnownVersions ?? ProtocolVersions)?.Display;
+    public string SavedVersionsDisplay => (LastKnownVersions ?? ProtocolVersions ?? new()).Display;
     public bool CanOpenDeviceSettings => Active && Authenticated && ProtocolVersions is not null &&
         DeviceManagementProtocol.SupportsExtension(Protocol.ReadExtensionMinor(ProtocolVersions.ExtensionVersion));
     public string DeviceSettingsToolTip => ProtocolVersions is not null &&
@@ -159,7 +200,7 @@ public sealed record DeviceManagerSettings(
     {
         if (!Devices.Any(device => string.Equals(device.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
-        return this with { AutomaticSelection = false, ManualDeviceId = deviceId };
+        return AutomaticSelection ? this : this with { ManualDeviceId = deviceId };
     }
 
     public DeviceManagerSettings SetAutomatic(bool enabled, string? activeDeviceId)
@@ -182,6 +223,14 @@ public sealed class RssiDeviceSelector
 
     private readonly Dictionary<string, DateTimeOffset> _advantageSince = new(StringComparer.OrdinalIgnoreCase);
     private string? _challenger;
+    private string? _preferredDeviceId;
+
+    public void PreferUntilUnavailable(string? deviceId)
+    {
+        _preferredDeviceId = deviceId;
+        _challenger = null;
+        _advantageSince.Clear();
+    }
 
     public string? Choose(
         string? activeDeviceId,
@@ -192,6 +241,15 @@ public sealed class RssiDeviceSelector
             .Where(signal => now - signal.ObservedAt <= TimeSpan.FromSeconds(UnavailableAfterSeconds))
             .GroupBy(signal => signal.DeviceId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => Average(group, now), StringComparer.OrdinalIgnoreCase);
+
+        if (_preferredDeviceId is not null)
+        {
+            if (string.Equals(activeDeviceId, _preferredDeviceId, StringComparison.OrdinalIgnoreCase) &&
+                recent.ContainsKey(_preferredDeviceId))
+                return activeDeviceId;
+
+            _preferredDeviceId = null;
+        }
 
         if (activeDeviceId is null || !recent.TryGetValue(activeDeviceId, out var activeRssi))
         {

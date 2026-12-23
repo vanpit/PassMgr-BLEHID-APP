@@ -56,10 +56,11 @@ public static class Protocol
         return new KeyIntervalCapabilities(min, defaultMs, max);
     }
 
-    public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers)> ReadMacroCapabilitiesAsync(
+    public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers,
+        string? FirmwareVersion, string? CdcProtocolVersion)> ReadMacroCapabilitiesAsync(
         int protocolExtensionMinor, Func<string, Task<string>> sendOperation)
     {
-        if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>());
+        if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>(), null, null);
 
         // Early firmware 1.2 versions omitted macroCapabilities from info.operations.
         // Query it based on the protocol extension version for backward compatibility.
@@ -85,7 +86,11 @@ public static class Protocol
         var modifiers = root.GetProperty("supportedModifiers").EnumerateArray()
             .Select(m => m.GetString() ?? throw new InvalidOperationException("Nieprawidłowy modyfikator dongla."))
             .ToArray();
-        return (keys, modifiers);
+        return (keys, modifiers, ReadVersion("firmwareVersion"), ReadVersion("cdcProtocolVersion"));
+
+        string? ReadVersion(string name) =>
+            root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString() : null;
     }
 
     public static byte[] TypeCommand(uint id, string username, string password, int mtu, bool passwordOnly = false)

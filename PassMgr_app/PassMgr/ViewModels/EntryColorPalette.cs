@@ -1,4 +1,5 @@
 using System.Text;
+using PassMgr.Themes;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
@@ -34,7 +35,7 @@ internal static class EntryColorPalette
     private static Colors Create(string foreground, string background)
     {
         var color = Color.Parse(foreground);
-        return new Colors(new ImmutableSolidColorBrush(color), new ImmutableSolidColorBrush(Color.Parse(background)),
+        return new Colors(new ImmutableSolidColorBrush(color), SurfaceBrushes.Get(Color.Parse(background)),
             new ImmutableSolidColorBrush(color, 0.4));
     }
 

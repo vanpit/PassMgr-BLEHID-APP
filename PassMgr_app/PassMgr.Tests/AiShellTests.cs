@@ -55,6 +55,46 @@ public class AiShellTests
 
         public void Dispose() => _session.Dispose();
 
+        private static ItemsControl GetConversation(MainView view) =>
+            view.FindControl<ItemsControl>("AiShellConversation")!;
+
+        [Fact]
+        public Task LongConversationRealizesOnlyNearbyMessagesAndKeepsLargeResultsIntact() => _session.Dispatch(async () =>
+        {
+            using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null) { AiShellConfigurationExpanded = false };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                for (var i = 0; i < 400; i++)
+                    vm.AiShellMessages.Add(new AiShellMessage("result", new string('x', 30 + i % 8 * 35)));
+                var large = new string('w', 25_000);
+                vm.AiShellMessages.Add(new AiShellMessage("result", large));
+                await Task.Delay(150);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                var items = GetConversation(view);
+                Assert.InRange(items.GetRealizedContainers().Count(), 1, 50);
+                Assert.Equal(403, items.ItemCount);
+                var result = items.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == large);
+                Assert.True(result.Bounds.Height > window.Bounds.Height);
+                var scroll = items.GetVisualDescendants().OfType<ScrollViewer>().First();
+                Assert.InRange(scroll.ScrollBarMaximum.Y - scroll.Offset.Y, 0, 8);
+                var offset = scroll.Offset;
+                var listChanges = 0;
+                vm.AiShellRows.CollectionChanged += (_, _) => listChanges++;
+                vm.AiShellMessages.Add(new AiShellMessage("technical", "ukryta diagnostyka"));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.Equal(0, listChanges);
+                Assert.Equal(offset, scroll.Offset);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
         [Fact]
         public Task ContextIndicatorKeepsConversationAndPromptInPlace() => _session.Dispatch(() =>
         {
@@ -67,7 +107,7 @@ public class AiShellTests
             {
                 window.Show();
                 window.UpdateLayout();
-                var scroll = view.FindControl<ScrollViewer>("AiShellScroll")!;
+                var scroll = GetConversation(view).GetVisualDescendants().OfType<ScrollViewer>().First();
                 var prompt = view.GetVisualDescendants().OfType<TextBox>()
                     .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
                 var label = view.GetVisualDescendants().OfType<TextBlock>()
@@ -117,30 +157,44 @@ public class AiShellTests
                     vm.AiShellMessages.Add(new AiShellMessage("technical", "diagnostic"));
                 }
                 await Task.Delay(100);
-                var scroll = view.FindControl<ScrollViewer>("AiShellScroll")!;
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                var scroll = GetConversation(view).GetVisualDescendants().OfType<ScrollViewer>().First();
                 Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
-                Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
+                Assert.InRange(scroll.ScrollBarMaximum.Y - scroll.Offset.Y, 0, 8);
                 scroll.Offset = new Vector(0, 0);
                 await Task.Delay(50);
                 vm.AiShellMessages.Add(new AiShellMessage("result", new string('y', 300)));
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Offset.Y, 0, 1);
                 vm.HideAiShellTechnicalMessages = false;
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Offset.Y, 0, 1);
                 vm.HideAiShellTechnicalMessages = true;
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Offset.Y, 0, 1);
                 scroll.ScrollToEnd();
                 await Task.Delay(50);
                 vm.AiShellMessages.Add(new AiShellMessage("model", new string('z', 300)));
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
                 vm.HideAiShellTechnicalMessages = false;
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
                 vm.HideAiShellTechnicalMessages = true;
                 await Task.Delay(100);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
                 Assert.InRange(scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y, 0, 8);
                 return true;
             }
@@ -164,15 +218,17 @@ public class AiShellTests
             {
                 window.Show();
                 window.UpdateLayout();
-                var buttons = view.GetVisualDescendants().OfType<Button>()
-                    .Where(b => AutomationProperties.GetName(b) == "Kopiuj wiadomość" && b.IsVisible).ToArray();
-                Assert.Equal(3, buttons.Length);
-                foreach (var button in buttons)
+                var items = GetConversation(view);
+                foreach (var expected in vm.VisibleAiShellMessages.Where(message => message.CanCopy))
                 {
+                    items.ScrollIntoView(expected);
+                    window.UpdateLayout();
+                    var button = items.GetVisualDescendants().OfType<Button>()
+                        .Single(b => AutomationProperties.GetName(b) == "Kopiuj wiadomość" &&
+                                     ReferenceEquals(b.DataContext, expected));
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Task.Delay(30);
-                    var message = Assert.IsType<AiShellMessage>(button.DataContext);
-                    Assert.Equal(message.Text, await window.Clipboard!.TryGetTextAsync());
+                    Assert.Equal(expected.Text, await window.Clipboard!.TryGetTextAsync());
                     Assert.Equal("Skopiowano", view.FindControl<TextBlock>("AiShellCopyFeedback")!.Text);
                 }
                 return true;
@@ -189,10 +245,10 @@ public class AiShellTests
             typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
             var colors = new System.Collections.Generic.Dictionary<string, (string Label, string Body)>
             {
-                ["user"] = ("#60A5FA", "#F1F5F9"), ["model"] = ("#C4B5FD", "#F1F5F9"),
-                ["technical"] = ("#A9BCD0", "#F1F5F9"), ["status"] = ("#A9BCD0", "#F1F5F9"),
-                ["command"] = ("#FFF7ED", "#FFFFFF"), ["result"] = ("#36D6BD", "#F1F5F9"),
-                ["error"] = ("#FB7185", "#F1F5F9")
+                ["user"] = ("#82D1F6", "#F1F4FC"), ["model"] = ("#CCBFFF", "#F1F4FC"),
+                ["technical"] = ("#B3C0D7", "#F1F4FC"), ["status"] = ("#B3C0D7", "#F1F4FC"),
+                ["command"] = ("#FFF7ED", "#FFFFFF"), ["result"] = ("#86DEC9", "#F1F4FC"),
+                ["error"] = ("#FB7185", "#F1F4FC")
             };
             foreach (var kind in colors.Keys) vm.AiShellMessages.Add(new AiShellMessage(kind, "body-" + kind));
             var view = new MainView { DataContext = vm };
@@ -201,12 +257,16 @@ public class AiShellTests
             {
                 window.Show();
                 window.UpdateLayout();
-                var blocks = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
-                var labels = blocks.Where(block => block.Classes.Contains("ai-label")).ToArray();
-                Assert.Equal(colors.Count, labels.Length);
+                var items = GetConversation(view);
                 foreach (var (kind, color) in colors)
                 {
-                    var label = Assert.Single(labels, block => block.Text == kind.ToUpperInvariant());
+                    var message = vm.VisibleAiShellMessages.Single(item => item.Kind == kind);
+                    items.ScrollIntoView(message);
+                    window.UpdateLayout();
+                    var frame = items.GetVisualDescendants().OfType<Border>()
+                        .Single(border => border.Classes.Contains("ai-message") && ReferenceEquals(border.DataContext, message));
+                    var blocks = frame.GetVisualDescendants().OfType<TextBlock>().ToArray();
+                    var label = Assert.Single(blocks, block => block.Text == kind.ToUpperInvariant());
                     Assert.Equal(12, label.FontSize);
                     Assert.Equal(Avalonia.Media.Color.Parse(color.Label),
                         Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(label.Foreground).Color);
@@ -289,13 +349,12 @@ public class AiShellTests
             {
                 window.Show();
                 window.UpdateLayout();
-                var items = view.GetVisualDescendants().OfType<ItemsControl>()
-                    .Single(control => ReferenceEquals(control.ItemsSource, vm.VisibleAiShellMessages));
+                var items = GetConversation(view);
 
                 void AssertCompactFrames()
                 {
                     window.UpdateLayout();
-                    Assert.Equal(3, items.ItemCount);
+                    Assert.Equal(5, items.ItemCount);
                     var frames = items.GetVisualDescendants().OfType<Border>()
                         .Where(border => border.Classes.Contains("ai-message")).ToArray();
                     Assert.Equal(3, frames.Length);
@@ -315,7 +374,7 @@ public class AiShellTests
                 vm.HideAiShellTechnicalMessages = false;
                 window.UpdateLayout();
                 Assert.Equal(vm.AiShellMessages, vm.VisibleAiShellMessages);
-                Assert.Equal(vm.AiShellMessages.Count, items.ItemCount);
+                Assert.Equal(vm.AiShellMessages.Count + 2, items.ItemCount);
                 vm.HideAiShellTechnicalMessages = true;
                 AssertCompactFrames();
                 Assert.Equal(height, items.Bounds.Height);
@@ -323,7 +382,7 @@ public class AiShellTests
                 vm.AiShellMessages.Clear();
                 window.UpdateLayout();
                 Assert.Empty(vm.VisibleAiShellMessages);
-                Assert.Equal(0, items.ItemCount);
+                Assert.Equal(2, items.ItemCount);
                 return true;
             }
             finally { window.Close(); }
@@ -393,7 +452,8 @@ public class AiShellTests
                 window.UpdateLayout();
                 var initialize = view.GetVisualDescendants().OfType<Button>()
                     .Single(b => Equals(b.Content, "Inicjalizuj środowisko"));
-                Assert.InRange(initialize.Bounds.Width, width - 40, width);
+                // Window margins, shell padding and connection-card padding all apply.
+                Assert.Equal(width - 2 * (8 + 12 + 8), initialize.Bounds.Width, 1);
                 Assert.Equal(48, initialize.Bounds.Height);
                 Assert.Contains("accent", initialize.Classes);
                 typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellEnvironmentReady))!.SetValue(vm, true);
@@ -418,7 +478,7 @@ public class AiShellTests
                 Assert.False(vm.AiShellConfigurationExpanded);
                 vm.AiShellConfigurationExpanded = true;
                 window.UpdateLayout();
-                Assert.InRange(model.Bounds.Width, width - 40, width);
+                Assert.InRange(model.Bounds.Width, width - 64, width - 40);
                 model.IsDropDownOpen = true;
                 window.UpdateLayout();
                 var popup = model.GetVisualDescendants().OfType<Popup>().Single();
@@ -431,6 +491,26 @@ public class AiShellTests
 
                 var prompt = view.GetVisualDescendants().OfType<TextBox>()
                     .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                var send = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Wyślij"));
+                var close = view.GetVisualDescendants().OfType<Button>()
+                    .Single(b => AutomationProperties.GetName(b) == "Zamknij AI Shell");
+                foreach (var expanded in new[] { true, false })
+                {
+                    vm.AiShellConfigurationExpanded = expanded;
+                    window.UpdateLayout();
+                    Assert.Equal(expanded, model.IsEffectivelyVisible);
+                    var closePosition = close.TranslatePoint(new Point(), window)!.Value;
+                    var promptPosition = prompt.TranslatePoint(new Point(), window)!.Value;
+                    var sendPosition = send.TranslatePoint(new Point(), window)!.Value;
+                    Assert.InRange(closePosition.Y, 20, 32);
+                    Assert.Equal(20, width - closePosition.X - close.Bounds.Width, 1);
+                    Assert.Equal(20, promptPosition.X, 1);
+                    Assert.Equal(promptPosition.X, sendPosition.X, 1);
+                    Assert.Equal(prompt.Bounds.Width, send.Bounds.Width, 1);
+                    Assert.Equal(8, sendPosition.Y - promptPosition.Y - prompt.Bounds.Height, 1);
+                    Assert.Equal(20, window.Bounds.Height - sendPosition.Y - send.Bounds.Height, 1);
+                }
+
                 var initialHeight = prompt.Bounds.Height;
                 vm.AiShellPrompt = string.Join('\n', Enumerable.Repeat("linia", 12));
                 window.UpdateLayout();

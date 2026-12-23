@@ -198,5 +198,10 @@ public sealed class AiShellSession : IDisposable
         _disposed = true;
         Stop();
         _llmCts?.Dispose();
+        _llmCts = null;
+        StateChanged = null;
+        ContextChanged = null;
+        HttpRetrying = null;
+        _history.Clear();
     }
 }

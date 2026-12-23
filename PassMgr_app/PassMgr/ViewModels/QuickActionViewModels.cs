@@ -16,7 +16,6 @@ public partial class QuickActionViewModel : ObservableObject
     public double LabelFontSize => Math.Clamp(14 - Math.Max(0, Label.Length - 8) * 0.12, 9, 14);
     public double ButtonSize => _owner.QuickActionButtonSize;
     public bool CanRun => _owner.Connected && !_owner.Busy;
-    public double ButtonOpacity => CanRun ? 1 : 0.55;
     public IBrush ButtonForeground { get; }
     public IBrush ButtonBackground { get; }
     public IBrush ButtonBorder { get; }
@@ -36,7 +35,6 @@ public partial class QuickActionViewModel : ObservableObject
         OnPropertyChanged(nameof(ButtonSize));
         OnPropertyChanged(nameof(LabelFontSize));
         OnPropertyChanged(nameof(CanRun));
-        OnPropertyChanged(nameof(ButtonOpacity));
     }
 }
 

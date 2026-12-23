@@ -1,124 +1,46 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:PassMgr.ViewModels">
   <Styles.Resources>
     <ResourceDictionary>
-    <ResourceDictionary.MergedDictionaries>
-      <ResourceInclude Source="avares://PassMgr/Themes/Fluent2MidnightResources.axaml" />
-    </ResourceDictionary.MergedDictionaries>
-    <Color x:Key="MidnightBackgroundColor">#101B2D</Color>
-    <Color x:Key="MidnightDialogColor">#1C2C42</Color>
-    <Color x:Key="MidnightCardColor">#24364D</Color>
-    <Color x:Key="MidnightInputColor">#152438</Color>
-    <Color x:Key="MidnightPrimaryColor">#36D6BD</Color>
-    <Color x:Key="MidnightSecondaryColor">#60A5FA</Color>
-    <Color x:Key="MidnightTextColor">#F1F5F9</Color>
-    <Color x:Key="MidnightMutedColor">#A9BCD0</Color>
-    <Color x:Key="MidnightBorderColor">#344C65</Color>
-    <Color x:Key="MidnightErrorColor">#FB7185</Color>
-    <Color x:Key="MidnightWarningColor">#FBBF24</Color>
-    <Color x:Key="MidnightOnPrimaryColor">#102B2D</Color>
-    <Color x:Key="MidnightTealSurfaceColor">#173F46</Color>
-    <Color x:Key="MidnightHoverColor">#2C425C</Color>
-    <Color x:Key="MidnightPrimaryHoverColor">#62E2CE</Color>
-    <Color x:Key="MidnightPrimaryPressedColor">#27BDA7</Color>
-    <Color x:Key="MidnightDisabledTextColor">#71879E</Color>
-
-    <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource MidnightBackgroundColor}" />
-    <SolidColorBrush x:Key="DialogSurfaceBrush" Color="{StaticResource MidnightDialogColor}" />
-    <SolidColorBrush x:Key="CardSurfaceBrush" Color="{StaticResource MidnightCardColor}" />
-    <SolidColorBrush x:Key="InputBackgroundBrush" Color="{StaticResource MidnightInputColor}" />
-    <SolidColorBrush x:Key="PrimaryBrush" Color="{StaticResource MidnightPrimaryColor}" />
-    <SolidColorBrush x:Key="SecondaryBrush" Color="{StaticResource MidnightSecondaryColor}" />
-    <SolidColorBrush x:Key="PrimaryTextBrush" Color="{StaticResource MidnightTextColor}" />
-    <SolidColorBrush x:Key="SecondaryTextBrush" Color="{StaticResource MidnightMutedColor}" />
-    <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource MidnightBorderColor}" />
-    <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource MidnightErrorColor}" />
-    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource MidnightWarningColor}" />
-    <SolidColorBrush x:Key="OnPrimaryBrush" Color="{StaticResource MidnightOnPrimaryColor}" />
-    <SolidColorBrush x:Key="TealSurfaceBrush" Color="{StaticResource MidnightTealSurfaceColor}" />
-    <SolidColorBrush x:Key="HoverBrush" Color="{StaticResource MidnightHoverColor}" />
-    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="{StaticResource MidnightPrimaryHoverColor}" />
-    <SolidColorBrush x:Key="PrimaryPressedBrush" Color="{StaticResource MidnightPrimaryPressedColor}" />
-    <SolidColorBrush x:Key="DisabledTextBrush" Color="{StaticResource MidnightDisabledTextColor}" />
-    <SolidColorBrush x:Key="DialogOverlayBrush" Color="#B8101B2D" />
-    <SolidColorBrush x:Key="BusyOverlayBrush" Color="#99101B2D" />
-    <SolidColorBrush x:Key="ErrorHoverBrush" Color="#28FB7185" />
-    <SolidColorBrush x:Key="ErrorPressedBrush" Color="#42FB7185" />
-
-    <!-- Fluent2 templates consume these tokens for all interaction states. -->
-    <Color x:Key="SystemAccentColor">#36D6BD</Color>
-    <Color x:Key="SystemAccentColorLight1">#62E2CE</Color>
-    <Color x:Key="SystemAccentColorLight2">#36D6BD</Color>
-    <Color x:Key="SystemAccentColorLight3">#36D6BD</Color>
-    <Color x:Key="SystemAccentColorDark1">#27BDA7</Color>
-    <Color x:Key="SystemFillColorCritical">#FB7185</Color>
-    <StaticResource x:Key="TextFillColorPrimaryBrush" ResourceKey="PrimaryTextBrush" />
-    <StaticResource x:Key="TextFillColorSecondaryBrush" ResourceKey="SecondaryTextBrush" />
-    <StaticResource x:Key="TextFillColorTertiaryBrush" ResourceKey="SecondaryTextBrush" />
-    <StaticResource x:Key="TextFillColorDisabledBrush" ResourceKey="DisabledTextBrush" />
-    <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="OnPrimaryBrush" />
-    <StaticResource x:Key="TextOnAccentFillColorSecondaryBrush" ResourceKey="OnPrimaryBrush" />
-    <StaticResource x:Key="TextOnAccentFillColorDisabledBrush" ResourceKey="DisabledTextBrush" />
-    <StaticResource x:Key="TextOnAccentFillColorSelectedTextBrush" ResourceKey="OnPrimaryBrush" />
-    <StaticResource x:Key="ControlFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
-    <StaticResource x:Key="ControlFillColorSecondaryBrush" ResourceKey="HoverBrush" />
-    <StaticResource x:Key="ControlFillColorTertiaryBrush" ResourceKey="InputBackgroundBrush" />
-    <StaticResource x:Key="ControlFillColorDisabledBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="ControlFillColorInputActiveBrush" ResourceKey="InputBackgroundBrush" />
-    <StaticResource x:Key="ControlSolidFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
-    <StaticResource x:Key="ControlStrongFillColorDefaultBrush" ResourceKey="SecondaryTextBrush" />
-    <StaticResource x:Key="ControlStrongFillColorDisabledBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="ControlAltFillColorSecondaryBrush" ResourceKey="InputBackgroundBrush" />
-    <StaticResource x:Key="ControlAltFillColorTertiaryBrush" ResourceKey="HoverBrush" />
-    <StaticResource x:Key="ControlAltFillColorQuarternaryBrush" ResourceKey="CardSurfaceBrush" />
-    <StaticResource x:Key="ControlAltFillColorDisabledBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="SubtleFillColorSecondaryBrush" ResourceKey="TealSurfaceBrush" />
-    <StaticResource x:Key="SubtleFillColorTertiaryBrush" ResourceKey="HoverBrush" />
-    <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="PrimaryHoverBrush" />
-    <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="PrimaryPressedBrush" />
-    <StaticResource x:Key="AccentFillColorDisabledBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="AccentFillColorSelectedTextBackgroundBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="ControlStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="ControlStrokeColorSecondaryBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="ControlStrongStrokeColorDefaultBrush" ResourceKey="SecondaryTextBrush" />
-    <StaticResource x:Key="ControlStrongStrokeColorDisabledBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="ControlElevationBorderBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="CircleElevationBorderBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="AccentControlElevationBorderBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="TextControlElevationBorderBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="TextControlElevationBorderBrushFocused" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="FocusStrokeColorInnerBrush" ResourceKey="AppBackgroundBrush" />
-    <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="SystemControlFocusVisualSecondaryBrush" ResourceKey="AppBackgroundBrush" />
-    <StaticResource x:Key="CardBackgroundFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
-    <StaticResource x:Key="CardBackgroundFillColorSecondaryBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="SolidBackgroundFillColorBaseBrush" ResourceKey="AppBackgroundBrush" />
-    <StaticResource x:Key="SolidBackgroundFillColorSecondaryBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="SolidBackgroundFillColorTertiaryBrush" ResourceKey="CardSurfaceBrush" />
-    <StaticResource x:Key="SolidBackgroundFillColorQuarternaryBrush" ResourceKey="InputBackgroundBrush" />
-    <StaticResource x:Key="ApplicationPageBackgroundThemeBrush" ResourceKey="AppBackgroundBrush" />
-    <StaticResource x:Key="LayerFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="LayerFillColorAltBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="AcrylicBackgroundFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="AcrylicInAppFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="AcrylicBackgroundFillColorBaseBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="AcrylicInAppFillColorBaseBrush" ResourceKey="DialogSurfaceBrush" />
-    <StaticResource x:Key="SurfaceStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="SurfaceStrokeColorFlyoutBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="CardStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="DividerStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
-    <StaticResource x:Key="SystemFillColorCriticalBrush" ResourceKey="ErrorBrush" />
-    <StaticResource x:Key="SystemFillColorCautionBrush" ResourceKey="SecondaryBrush" />
-    <StaticResource x:Key="SystemFillColorSuccessBrush" ResourceKey="PrimaryBrush" />
-    <StaticResource x:Key="SystemFillColorAttentionBrush" ResourceKey="SecondaryBrush" />
+      <BoxShadows x:Key="PanelShadow">0 2 3 #80040812, 0 0 3 1 #387E8DFF, inset 0 0 0 1 #678F9DF7, inset 0 1 0 #559DB3FF</BoxShadows>
+      <BoxShadows x:Key="InsetPanelShadow">0 0 2 #498091FF, inset 0 0 0 1 #64869AF1, inset 0 1 2 #A4040710</BoxShadows>
+      <BoxShadows x:Key="KeyShadow">0 1 1 #80040812, 0 0 1 1 #276F83ED, inset 0 1 0 #5FB5C5FF</BoxShadows>
+      <BoxShadows x:Key="EntrySummaryShadow">0 1 1 #80040812, 0 0 1 1 #146F83ED, inset 0 1 0 #30B5C5FF</BoxShadows>
+      <BoxShadows x:Key="InsetShadow">inset 0 0 0 1 #6095AAFF, inset 0 1 2 #84040812</BoxShadows>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceInclude x:Key="Dark" Source="avares://PassMgr/Themes/MidnightDark.axaml" />
+        <ResourceInclude x:Key="Light" Source="avares://PassMgr/Themes/MidnightLight.axaml" />
+      </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
   </Styles.Resources>
 
+  <Style Selector="Border.luminous-panel">
+    <Setter Property="BoxShadow" Value="{DynamicResource PanelShadow}" />
+  </Style>
+  <Style Selector="Border.luminous-panel.recessed">
+    <Setter Property="BoxShadow" Value="{DynamicResource InsetPanelShadow}" />
+  </Style>
   <Style Selector="Window, UserControl">
     <Setter Property="Background" Value="{DynamicResource AppBackgroundBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+  </Style>
+  <Style Selector="Button /template/ ContentPresenter#PART_ContentPresenter,
+                   ToggleButton /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BoxShadow" Value="{DynamicResource KeyShadow}" />
+  </Style>
+  <Style Selector="Button.entry-summary:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource EntrySummaryBorderBrush}" />
+    <Setter Property="BoxShadow" Value="{DynamicResource EntrySummaryShadow}" />
+  </Style>
+  <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                   ToggleButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BoxShadow" Value="{DynamicResource InsetShadow}" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button:disabled /template/ ContentPresenter#PART_ContentPresenter,
+                   ToggleButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BoxShadow" Value="0 0 #00000000" />
   </Style>
   <Style Selector="Button.icon-button">
     <Setter Property="Width" Value="48" />
@@ -127,7 +49,7 @@
     <Setter Property="MinHeight" Value="48" />
     <Setter Property="Padding" Value="12" />
     <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -143,6 +65,12 @@
   </Style>
   <Style Selector="Button.icon-button:disabled">
     <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Button Path.button-ink">
+    <Setter Property="Stroke" Value="{ReflectionBinding $parent[Button].Foreground}" />
+  </Style>
+  <Style Selector="Button:disabled Path.button-ink">
+    <Setter Property="Stroke" Value="{DynamicResource DisabledTextBrush}" />
   </Style>
   <Style Selector="Button.icon-button Path, Path.icon-glyph">
     <Setter Property="Width" Value="24" />
@@ -173,7 +101,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
   </Style>
   <Style Selector="Button.destructive:disabled /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource DialogSurfaceBrush}" />
+    <Setter Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
   </Style>
   <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.top-bar-action:pointerover /template/ ContentPresenter#PART_ContentPresenter">
@@ -182,23 +110,38 @@
   <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.top-bar-action:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
   </Style>
-  <Style Selector="Border.quick-action-button">
-    <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
+  <!-- Preserve the per-action hue; a separate class controls the appearance, not
+       IsEnabled, because long-press editing also works when disconnected. -->
+  <Style Selector="Border.quick-action-button" x:DataType="vm:QuickActionViewModel">
+    <Setter Property="Background" Value="{Binding ButtonBackground}" />
+    <Setter Property="BorderBrush" Value="{Binding ButtonBorder}" />
+    <Setter Property="BoxShadow" Value="{DynamicResource KeyShadow}" />
   </Style>
-  <Style Selector="Border.quick-action-button:pointerover">
-    <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+  <Style Selector="TextBlock.quick-action-label" x:DataType="vm:QuickActionViewModel">
+    <Setter Property="Foreground" Value="{Binding ButtonForeground}" />
+  </Style>
+  <Style Selector="Border.quick-action-button.held">
+    <Setter Property="BoxShadow" Value="{DynamicResource InsetShadow}" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Border.quick-action-button.unavailable">
+    <Setter Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+  </Style>
+  <Style Selector="Border.quick-action-button.unavailable TextBlock.quick-action-label">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
   </Style>
   <Style Selector="TextBlock.dongle-status">
     <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
   </Style>
   <Style Selector="TextBlock.dongle-status.connected">
-    <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
   </Style>
   <Style Selector="TextBlock.operation-message">
     <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
   </Style>
   <Style Selector="TextBlock.operation-message.success">
-    <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
   </Style>
   <Style Selector="TextBlock.operation-message.warning">
     <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />

@@ -4,12 +4,16 @@
              xmlns:ble="using:PassMgr.Ble"
              xmlns:vault="using:PassMgr.Vault"
              xmlns:views="using:PassMgr.Views"
+             xmlns:theme="using:PassMgr.Themes"
              xmlns:textInput="using:Avalonia.Input.TextInput"
              x:Class="PassMgr.Views.MainView"
              x:DataType="vm:MainViewModel"
              Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource PrimaryTextBrush}"
              SizeChanged="ViewSizeChanged">
   <UserControl.Resources>
+    <theme:SurfaceColorConverter x:Key="SchemeSurface" />
+    <theme:SurfaceColorConverter x:Key="SchemeInk" ForForeground="True" />
+    <theme:SurfaceColorConverter x:Key="PressedSchemeSurface" Profile="Pressed" />
     <DataTemplate x:Key="InputSchemeIconTemplate" x:DataType="ble:InputScheme">
       <Canvas Width="24" Height="24">
         <Path Width="24" Height="24" Stretch="None"
@@ -33,12 +37,13 @@
       <Setter Property="Padding" Value="14,10" />
     </Style>
     <Style Selector="Button.accent">
-      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AccentSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.icon-button.auto-paste-active">
+      <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
     </Style>
     <Style Selector="Button.confirm-send, Button.unlock-action, Button.quick-action-cancel">
@@ -47,8 +52,16 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentHoverSurfaceBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentPressedSurfaceBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
+    </Style>
     <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
@@ -70,7 +83,7 @@
       <Setter Property="MinWidth" Value="0" />
     </Style>
     <Style Selector="Button.text-stop /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="Background" Value="{DynamicResource ErrorSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
     </Style>
     <Style Selector="TextBox.ai-config, ComboBox.ai-config">
@@ -87,11 +100,21 @@
     <Style Selector="ComboBox.ai-model /template/ Popup#PART_Popup">
       <Setter Property="Width" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource TemplatedParent}}" />
     </Style>
+    <Style Selector="Border.section-heading">
+      <Setter Property="Background" Value="{DynamicResource HeaderSurfaceBrush}" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="ToggleButton.section-heading:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.section-heading:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PressedSurfaceBrush}" />
+    </Style>
     <Style Selector="Ellipse.ai-connection">
       <Setter Property="Fill" Value="{DynamicResource DisabledTextBrush}" />
     </Style>
     <Style Selector="Ellipse.ai-connection.connected">
-      <Setter Property="Fill" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Fill" Value="{DynamicResource SuccessBrush}" />
     </Style>
     <Style Selector="Ellipse.ai-connection.error">
       <Setter Property="Fill" Value="{DynamicResource ErrorBrush}" />
@@ -100,13 +123,16 @@
       <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
     </Style>
     <Style Selector="Border.ai-message.model">
-      <Setter Property="Background" Value="#214B83" />
+      <Setter Property="Background" Value="{DynamicResource AiModelSurfaceBrush}" />
     </Style>
     <Style Selector="Border.ai-message.result">
-      <Setter Property="Background" Value="#22583D" />
+      <Setter Property="Background" Value="{DynamicResource AiResultSurfaceBrush}" />
     </Style>
     <Style Selector="Border.ai-message.command">
-      <Setter Property="Background" Value="#B45309" />
+      <Setter Property="Background" Value="{DynamicResource AiCommandSurfaceBrush}" />
+    </Style>
+    <Style Selector="Border.ai-message.model TextBlock, Border.ai-message.result TextBlock, Border.ai-message.command TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AiMessageTextBrush}" />
     </Style>
     <Style Selector="TextBlock.ai-label">
       <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
@@ -115,10 +141,10 @@
       <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
     </Style>
     <Style Selector="TextBlock.ai-label.model">
-      <Setter Property="Foreground" Value="#C4B5FD" />
+      <Setter Property="Foreground" Value="#CCBFFF" />
     </Style>
     <Style Selector="TextBlock.ai-label.result">
-      <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AiResultLabelBrush}" />
     </Style>
     <Style Selector="TextBlock.ai-label.command">
       <Setter Property="Foreground" Value="#FFF7ED" />
@@ -133,13 +159,13 @@
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="MinHeight" Value="44" />
     </Style>
-    <Style Selector="Button.input-scheme">
+    <Style Selector="Button.input-scheme" x:DataType="vm:InputSchemeButtonViewModel">
+      <Setter Property="Foreground" Value="{Binding Scheme.BackgroundColor, Converter={StaticResource SchemeInk}}" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="MinWidth" Value="44" />
       <Setter Property="MinHeight" Value="44" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Foreground" Value="White" />
       <Setter Property="HorizontalAlignment" Value="Center" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -154,21 +180,29 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.input-scheme:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                    Button.input-scheme:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Style Selector="Button.pigmented:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{Binding $parent[Button].Background}" />
       <Setter Property="BorderBrush" Value="{Binding $parent[Button].BorderBrush}" />
+      <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}" />
+    </Style>
+    <Style Selector="Button.input-scheme:pressed /template/ ContentPresenter#PART_ContentPresenter" x:DataType="vm:InputSchemeButtonViewModel">
+      <Setter Property="Background" Value="{Binding Scheme.BackgroundColor, Converter={StaticResource PressedSchemeSurface}}" />
+      <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}" />
+    </Style>
+    <Style Selector="Button.scheme-choice:pressed /template/ ContentPresenter#PART_ContentPresenter" x:DataType="ble:InputScheme">
+      <Setter Property="Background" Value="{Binding BackgroundColor, Converter={StaticResource PressedSchemeSurface}}" />
+      <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}" />
     </Style>
     <Style Selector="Button.input-scheme:disabled">
       <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
     </Style>
     <Style Selector="Button.input-scheme:disabled /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.top-bar-action">
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
     </Style>
     <Style Selector="Button.header-icon /template/ ContentPresenter#PART_ContentPresenter">
@@ -178,10 +212,12 @@
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Border.hid-device-card">
+      <Setter Property="Background" Value="{DynamicResource CardSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Border.hid-device-card.active">
+      <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
       <Setter Property="BorderThickness" Value="2" />
     </Style>
@@ -193,7 +229,7 @@
       <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
     </Style>
     <Style Selector="ToggleButton.macro-modifier:checked">
-      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AccentSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
     </Style>
     <Style Selector="TextBlock.scheme-header-count">
@@ -219,13 +255,16 @@
       <Setter Property="Foreground" Value="{DynamicResource SecondaryBrush}" />
     </Style>
     <Style Selector="ToggleButton.text-shortcuts:checked">
-      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AccentSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
     </Style>
     <Style Selector="ToggleButton.text-shortcuts:checked /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource PrimaryBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AccentSurfaceBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnPrimaryBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.text-shortcuts:checked:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentPressedSurfaceBrush}" />
     </Style>
     <Style Selector="Path.receive-inbox">
       <Setter Property="Stroke" Value="{DynamicResource SecondaryTextBrush}" />
@@ -248,16 +287,20 @@
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.receive-stop">
-      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="Background" Value="{DynamicResource ErrorSurfaceBrush}" />
       <Setter Property="Foreground" Value="#291018" />
     </Style>
     <Style Selector="Button.receive-stop /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+      <Setter Property="Background" Value="{DynamicResource ErrorSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
       <Setter Property="Foreground" Value="#291018" />
     </Style>
+    <Style Selector="Button.receive-stop:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                    Button.text-stop:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ErrorPressedSurfaceBrush}" />
+    </Style>
     <Style Selector="Button.receive-stop:disabled /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#282D34" />
+      <Setter Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
     </Style>
@@ -314,6 +357,8 @@
     </Style>
   </UserControl.Styles>
   <Grid ClipToBounds="True">
+    <views:MatrixRain IsVisible="{Binding !AiShellOpen}"
+                      IsEnabled="{DynamicResource MatrixRainVisible}" IsHitTestVisible="False" />
     <ScrollViewer ScrollChanged="MainScrollChanged">
       <StackPanel Margin="16,20,16,24" Spacing="14" MaxWidth="720">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -335,27 +380,27 @@
             <Button Classes="icon-button top-bar-action header-icon" Click="ExportClicked"
                     Padding="0" CornerRadius="8"
                     AutomationProperties.Name="Eksport bazy" ToolTip.Tip="Eksport bazy">
-              <Path Width="19.5555555556" Height="22" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="19.5555555556" Height="22" Classes.button-ink="True"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     Data="M 12,15 V 3 M 7,8 L 12,3 17,8 M 4,15 V 21 H 20 V 15" />
             </Button>
             <Button Classes="icon-button top-bar-action header-icon" Click="RestoreClicked"
                     Padding="0" CornerRadius="8"
                     AutomationProperties.Name="Przywróć backup" ToolTip.Tip="Przywróć backup">
-              <Path Width="19.5555555556" Height="22" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="19.5555555556" Height="22" Classes.button-ink="True"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     Data="M 12,3 V 15 M 7,10 L 12,15 17,10 M 4,15 V 21 H 20 V 15" />
             </Button>
             <Button Classes="icon-button top-bar-action header-icon" Command="{Binding LockCommand}"
                     Padding="0" CornerRadius="8"
                     AutomationProperties.Name="Zablokuj aplikację" ToolTip.Tip="Zablokuj aplikację">
-              <Path Width="16.2105263158" Height="22" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="16.2105263158" Height="22" Classes.button-ink="True"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     Data="M 5,10 H 19 V 21 H 5 Z M 7,10 V 7 A 5,5 0 0 1 17,7 V 10 M 12,14 V 17" />
             </Button>
           </StackPanel>
         </Grid>
-        <Border x:Name="DongleStatusCard" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="14" Padding="16">
+        <Border Classes="luminous-panel" x:Name="DongleStatusCard" Background="{DynamicResource DeviceSurfaceBrush}" CornerRadius="14" Padding="16">
           <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <Border Width="48" Height="48" CornerRadius="10" Background="{DynamicResource TealSurfaceBrush}" Margin="0,0,12,0">
@@ -371,7 +416,7 @@
               <Button Grid.Column="2" Classes="icon-button top-bar-action" Command="{Binding OpenDeviceManagerCommand}"
                       IsVisible="{Binding HasBleDeviceManager}" IsEnabled="{Binding CanInteract}" AutomationProperties.Name="Menedżer urządzeń HID"
                       ToolTip.Tip="Menedżer urządzeń HID">
-                <Path Stroke="{Binding $parent[Button].Foreground}"
+                <Path Classes.button-ink="True"
                       Data="M 12,8 A 4,4 0 1 0 12,16 A 4,4 0 1 0 12,8 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 20.92 A 2,2 0 1 1 10.08,20.92 V 20.83 A 1.65,1.65 0 0 0 8.99,19.32 A 1.65,1.65 0 0 0 7.17,19.65 L 7.11,19.71 A 2,2 0 1 1 4.28,16.88 L 4.34,16.82 A 1.65,1.65 0 0 0 4.67,15 A 1.65,1.65 0 0 0 3.16,14 H 3.08 A 2,2 0 1 1 3.08,10 H 3.16 A 1.65,1.65 0 0 0 4.67,8.91 A 1.65,1.65 0 0 0 4.34,7.09 L 4.28,7.03 A 2,2 0 1 1 7.11,4.2 L 7.17,4.26 A 1.65,1.65 0 0 0 8.99,4.59 A 1.65,1.65 0 0 0 10,3.08 V 3 A 2,2 0 1 1 14,3 V 3.08 A 1.65,1.65 0 0 0 15.09,4.59 A 1.65,1.65 0 0 0 16.91,4.26 L 16.97,4.2 A 2,2 0 1 1 19.8,7.03 L 19.74,7.09 A 1.65,1.65 0 0 0 19.41,8.91 A 1.65,1.65 0 0 0 20.92,10 H 21 A 2,2 0 1 1 21,14 H 20.92 A 1.65,1.65 0 0 0 19.4,15 Z" />
               </Button>
             </Grid>
@@ -408,14 +453,12 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:QuickActionViewModel">
-                  <Border Classes="quick-action-button" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
-                          CornerRadius="10" Padding="4" BorderThickness="1" Opacity="{Binding ButtonOpacity}"
-                          Background="{Binding ButtonBackground}" BorderBrush="{Binding ButtonBorder}"
+                  <Border Classes="quick-action-button" Classes.unavailable="{Binding !CanRun}" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
+                          CornerRadius="10" Padding="4" BorderThickness="1"
                           PointerPressed="QuickActionPressed" PointerReleased="QuickActionReleased"
                           PointerCaptureLost="QuickActionCaptureLost">
-                    <TextBlock Text="{Binding Label}" FontSize="{Binding LabelFontSize}" TextWrapping="Wrap"
+                    <TextBlock Classes="quick-action-label" Text="{Binding Label}" FontSize="{Binding LabelFontSize}" TextWrapping="Wrap"
                                TextTrimming="CharacterEllipsis" MaxLines="2"
-                               Foreground="{Binding ButtonForeground}"
                                TextAlignment="Center" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                MaxHeight="{Binding ButtonSize}" />
                   </Border>
@@ -427,7 +470,7 @@
                     Width="{Binding QuickActionButtonSize}" Height="{Binding QuickActionButtonSize}"
                     IsVisible="{Binding CanAddQuickAction}" IsEnabled="{Binding CanInteract}"
                     Click="AddQuickActionClicked">
-              <Path Stroke="{Binding $parent[Button].Foreground}"
+              <Path Classes.button-ink="True"
                     Data="M 12,5 V 19 M 5,12 H 19" />
             </Button>
           </StackPanel>
@@ -449,7 +492,7 @@
                      VerticalContentAlignment="Center" />
             <Button Grid.Column="1" Classes="accent icon-button" Command="{Binding BeginAddCommand}"
                     AutomationProperties.Name="Dodaj wpis" ToolTip.Tip="Dodaj wpis">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 12,5 V 19 M 5,12 H 19" />
+              <Path Classes.button-ink="True" Data="M 12,5 V 19 M 5,12 H 19" />
             </Button>
           </Grid>
           <Grid ColumnDefinitions="*,Auto">
@@ -462,11 +505,11 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:EntryViewModel">
-                <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="14" Padding="12">
+                <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="14" Padding="12">
                   <StackPanel Spacing="10">
-                    <Button Command="{Binding ToggleCommand}" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <Button Classes="entry-summary" Command="{Binding ToggleCommand}" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                       <Grid ColumnDefinitions="Auto,*">
-                        <Border Width="44" Height="44" Background="{Binding MarkerBackground}" CornerRadius="10" Margin="0,0,12,0">
+                        <Border Classes="luminous-panel" Width="44" Height="44" Background="{Binding MarkerBackground}" CornerRadius="10" Margin="0,0,12,0">
                           <TextBlock Text="{Binding Initial}" FontSize="18" FontWeight="Bold" Foreground="{Binding MarkerForeground}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -484,8 +527,8 @@
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:InputSchemeButtonViewModel">
                             <Grid Background="Transparent">
-                              <Button Classes="input-scheme" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
-                                      Background="{Binding BackgroundBrush}"
+                              <Button Classes="input-scheme pigmented" Width="{Binding ButtonSize}" Height="{Binding ButtonSize}"
+                                      Background="{Binding Scheme.BackgroundColor, Converter={StaticResource SchemeSurface}}"
                                       Padding="0" CornerRadius="10"
                                       HorizontalAlignment="Center" VerticalAlignment="Center"
                                       HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -538,7 +581,7 @@
         </TranslateTransform>
       </Grid.RenderTransform>
       <Button Grid.Row="0" HorizontalAlignment="Center" Width="76" Height="36" Padding="0"
-              Background="{DynamicResource CardSurfaceBrush}" Foreground="{DynamicResource PrimaryBrush}"
+              Background="{DynamicResource HeaderSurfaceBrush}" Foreground="{DynamicResource PrimaryBrush}"
               HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
               Click="ToggleTextDrawerClicked" AutomationProperties.Name="Otwórz lub zamknij szufladę tekstową">
         <Path Width="18" Height="12" Data="M 1,9 L 9,1 L 17,9" Stretch="Uniform"
@@ -554,7 +597,7 @@
           </Path.RenderTransform>
         </Path>
       </Button>
-      <Border Grid.Row="2" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="16,16,0,0"
+      <Border Classes="luminous-panel" Grid.Row="2" Background="{DynamicResource DrawerSurfaceBrush}" CornerRadius="16,16,0,0"
               BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12">
         <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="6">
           <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="2">
@@ -562,7 +605,7 @@
             <Button Grid.Column="1" Classes="icon-button top-bar-action" Click="OpenAiShellClicked"
                     IsEnabled="{Binding Connected}" AutomationProperties.Name="Otwórz AI Shell" ToolTip.Tip="AI Shell">
               <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                <Path Width="24" Height="24" Stretch="None" Classes.button-ink="True"
                       StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                       Data="M 3,5 H 21 V 19 H 3 Z M 6,9 L 9,12 L 6,15 M 11,15 H 15" />
                 <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource PrimaryBrush}"
@@ -641,7 +684,7 @@
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Canvas Width="24" Height="24">
                   <Path Width="24" Height="24" Stretch="None"
-                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                        Classes.button-ink="True" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                         Data="M 3,5.5 H 21 M 8,5.5 V 3.5 H 16 V 5.5 M 19,5.5 L 18,20.5 H 6 L 5,5.5 M 10,10.5 V 16.5 M 14,10.5 V 16.5" />
                 </Canvas>
               </Viewbox>
@@ -654,7 +697,7 @@
               <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Canvas Width="24" Height="24">
                   <Path Canvas.Left="2.6666666666666665" Width="18.666666666666668" Height="24" Stretch="Uniform"
-                        Stroke="{Binding $parent[Button].Foreground}" Data="M 9,5 H 5 V 21 H 19 V 5 H 15 M 9,3 H 15 V 7 H 9 Z M 8,12 H 16 M 8,16 H 16" />
+                        Classes.button-ink="True" Data="M 9,5 H 5 V 21 H 19 V 5 H 15 M 9,3 H 15 V 7 H 9 Z M 8,12 H 16 M 8,16 H 16" />
                 </Canvas>
               </Viewbox>
             </Button>
@@ -663,7 +706,7 @@
                     AutomationProperties.Name="Zapisane treści" ToolTip.Tip="Zapisane treści">
               <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Path Width="24" Height="24" Stretch="None"
-                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                      Classes.button-ink="True" StrokeThickness="2"
                       StrokeLineCap="Round" StrokeJoin="Round"
                       Data="M 3,5 H 9 L 11,7 H 21 V 19 H 3 Z M 3,10 H 21" />
               </Canvas>
@@ -674,7 +717,7 @@
             <TextBlock Grid.Column="4" Text="{Binding TextDelayLabel}" VerticalAlignment="Center" FontSize="12" />
             <Button Grid.Column="5" Classes="icon-button accent" Click="SendDrawerTextClicked" IsEnabled="{Binding CanSendText}"
                     AutomationProperties.Name="Wyślij tekst" ToolTip.Tip="Wyślij">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21"
+              <Path Classes.button-ink="True" Data="M 3,4 L 21,12 L 3,20 L 6,12 Z M 6,12 H 21"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Path.RenderTransform>
                   <TranslateTransform X="0.5" Y="1.5" />
@@ -686,9 +729,9 @@
             <TextBlock Text="{Binding TextCount}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
             <Button Grid.Column="1" Classes="text-stop" IsVisible="{Binding TextSending}" Click="StopDrawerTextClicked"
                     Width="56" Height="56" MinWidth="56" MinHeight="56" Padding="0"
-                    Background="{DynamicResource ErrorBrush}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    Background="{DynamicResource ErrorSurfaceBrush}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                     AutomationProperties.Name="Zatrzymaj wysyłanie" ToolTip.Tip="Stop">
-              <Border Width="20" Height="20" CornerRadius="2" Background="#291018"
+              <Border Width="20" Height="20" CornerRadius="2" Background="{DynamicResource StopGlyphSurfaceBrush}"
                       HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
           </Grid>
@@ -705,7 +748,7 @@
     </Grid>
 
     <Grid IsVisible="{Binding TextShortcutsHelpOpen}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="520" MaxHeight="600" VerticalAlignment="Center">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
           <TextBlock Text="Sekwencje klawiszowe" FontSize="20" FontWeight="Bold" />
@@ -723,7 +766,7 @@
     </Grid>
     <Grid IsVisible="{Binding SavedContentsOpen}" Background="{DynamicResource DialogOverlayBrush}">
       <InputPaneAwareDecorator Behavior="Resize">
-        <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+        <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
                 MaxWidth="620" VerticalAlignment="Stretch" SizeChanged="QuickActionEditorSizeChanged">
           <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="8">
             <Grid ColumnDefinitions="*,Auto">
@@ -733,7 +776,7 @@
                       AutomationProperties.Name="Zamknij zapisane treści">
                 <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                   <Path Width="24" Height="24" Stretch="None"
-                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        Classes.button-ink="True" StrokeThickness="2"
                         StrokeLineCap="Round" StrokeJoin="Round"
                         Data="M 6,6 L 18,18 M 18,6 L 6,18" />
                 </Canvas>
@@ -748,7 +791,7 @@
                       HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                   <Path Width="20" Height="20" Stretch="Uniform"
-                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        Classes.button-ink="True" StrokeThickness="2"
                         StrokeLineCap="Round" StrokeJoin="Round"
                         Data="M 4,3 H 18 L 21,6 V 21 H 3 V 3 Z M 7,3 V 9 H 17 V 3 M 7,21 V 14 H 17 V 21" />
                   <TextBlock Text="Zapisz" VerticalAlignment="Center" />
@@ -770,7 +813,7 @@
                   </ItemsControl.ItemsPanel>
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vault:SavedTextContent">
-                      <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="8">
+                      <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="8">
                         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="2">
                           <StackPanel VerticalAlignment="Center" Spacing="2">
                             <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
@@ -783,7 +826,7 @@
                                   AutomationProperties.Name="Wczytaj treść">
                             <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                               <Path Width="24" Height="24" Stretch="None"
-                                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                                    Classes.button-ink="True" StrokeThickness="2"
                                     StrokeLineCap="Round" StrokeJoin="Round"
                                     Data="M 12,3 V 15 M 7,10 L 12,15 L 17,10 M 4,17 V 21 H 20 V 17" />
                             </Canvas>
@@ -793,7 +836,7 @@
                                   AutomationProperties.Name="Usuń zapisaną treść">
                             <Canvas Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
                               <Path Width="24" Height="24" Stretch="None"
-                                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                                    Classes.button-ink="True" StrokeThickness="2"
                                     StrokeLineCap="Round" StrokeJoin="Round"
                                     Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,10 V 17 M 14,10 V 17" />
                             </Canvas>
@@ -810,7 +853,7 @@
       </InputPaneAwareDecorator>
     </Grid>
     <Grid IsVisible="{Binding SavedContentOverwriteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Nadpisać treść?" FontSize="20" FontWeight="Bold" />
@@ -823,7 +866,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding ShareOverwriteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Zastąpić tekst w szufladzie?" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
@@ -836,7 +879,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding SavedContentDeleteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Usuń zapisaną treść?" FontSize="20" FontWeight="Bold" />
@@ -849,7 +892,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding DeviceManagerOpen}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
               MaxWidth="620" MaxHeight="760" VerticalAlignment="Center">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Spacing="10">
@@ -858,13 +901,13 @@
               <Button Grid.Column="1" Classes="icon-button subtle" Command="{Binding OpenBluetoothSettingsCommand}"
                       AutomationProperties.Name="Otwórz ustawienia Bluetooth Androida"
                       ToolTip.Tip="Ustawienia Bluetooth">
-                <Path Width="12" Height="24" Stroke="{Binding $parent[Button].Foreground}"
+                <Path Width="12" Height="24" Classes.button-ink="True"
                       HorizontalAlignment="Center" VerticalAlignment="Center"
                       Data="M 7,7 L 17,17 L 12,22 V 2 L 17,7 L 7,17" />
               </Button>
               <Button Grid.Column="2" Classes="icon-button" Command="{Binding CloseDeviceManagerCommand}"
                       AutomationProperties.Name="Zamknij menedżer urządzeń" ToolTip.Tip="Zamknij">
-                <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+                <Path Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
               </Button>
             </Grid>
             <StackPanel Spacing="4" IsVisible="{Binding CanConfigureScreenCaptureProtection}">
@@ -907,54 +950,54 @@
                 <ItemsPanelTemplate><StackPanel Spacing="6" /></ItemsPanelTemplate>
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="ble:HidDeviceStatus">
-                  <Border Classes="hid-device-card" Classes.active="{Binding Active}"
-                          Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
+                <DataTemplate x:DataType="vm:HidDeviceRowViewModel">
+                  <Border Classes="luminous-panel hid-device-card" Classes.active="{Binding Status.Active}"
+                          CornerRadius="10" Padding="9">
                     <StackPanel Spacing="5">
                       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                         <StackPanel Spacing="1" MinWidth="0">
-                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"
+                          <TextBlock Text="{Binding Status.Name}" FontWeight="SemiBold" FontSize="15"
                                      TextWrapping="Wrap" />
-                          <TextBlock Text="{Binding DeviceId}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" />
+                          <TextBlock Text="{Binding Status.DeviceId}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" />
                         </StackPanel>
                         <Border Grid.Column="1" Background="{DynamicResource TealSurfaceBrush}" CornerRadius="7"
-                                Padding="7,3" IsVisible="{Binding Active}" VerticalAlignment="Top">
+                                Padding="7,3" IsVisible="{Binding Status.Active}" VerticalAlignment="Top">
                           <TextBlock Text="AKTYWNY" Foreground="{DynamicResource PrimaryBrush}" FontSize="9" FontWeight="Bold" />
                         </Border>
                       </Grid>
-                      <TextBlock Text="{Binding RssiDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
+                      <TextBlock Text="{Binding Status.RssiDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
                                  FontSize="11" />
-                      <ProgressBar Minimum="0" Maximum="100" Value="{Binding SignalStrength}"
-                                   Height="4" IsVisible="{Binding Available}" />
-                      <TextBlock Text="{Binding ProtocolDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
+                      <ProgressBar Minimum="0" Maximum="100" Value="{Binding Status.SignalStrength}"
+                                   Height="4" IsVisible="{Binding Status.Available}" />
+                      <TextBlock Text="{Binding Status.SavedVersionsDisplay}" Foreground="{DynamicResource SecondaryTextBrush}"
                                  FontSize="11" TextWrapping="Wrap" />
                       <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
                         <Button Classes="icon-button" Click="OpenHidDeviceSettingsClicked"
                                 Width="44" Height="44" MinWidth="44" MinHeight="44"
-                                IsEnabled="{Binding CanOpenDeviceSettings}"
+                                IsEnabled="{Binding Status.CanOpenDeviceSettings}"
                                 AutomationProperties.Name="Ustawienia dongla"
-                                ToolTip.Tip="{Binding DeviceSettingsToolTip}">
-                          <Path Stroke="{Binding $parent[Button].Foreground}"
+                                ToolTip.Tip="{Binding Status.DeviceSettingsToolTip}">
+                          <Path Classes.button-ink="True"
                                 Data="M 12,8 A 4,4 0 1 0 12,16 A 4,4 0 1 0 12,8 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 20.92 A 2,2 0 1 1 10.08,20.92 V 20.83 A 1.65,1.65 0 0 0 8.99,19.32 A 1.65,1.65 0 0 0 7.17,19.65 L 7.11,19.71 A 2,2 0 1 1 4.28,16.88 L 4.34,16.82 A 1.65,1.65 0 0 0 4.67,15 A 1.65,1.65 0 0 0 3.16,14 H 3.08 A 2,2 0 1 1 3.08,10 H 3.16 A 1.65,1.65 0 0 0 4.67,8.91 A 1.65,1.65 0 0 0 4.34,7.09 L 4.28,7.03 A 2,2 0 1 1 7.11,4.2 L 7.17,4.26 A 1.65,1.65 0 0 0 8.99,4.59 A 1.65,1.65 0 0 0 10,3.08 V 3 A 2,2 0 1 1 14,3 V 3.08 A 1.65,1.65 0 0 0 15.09,4.59 A 1.65,1.65 0 0 0 16.91,4.26 L 16.97,4.2 A 2,2 0 1 1 19.8,7.03 L 19.74,7.09 A 1.65,1.65 0 0 0 19.41,8.91 A 1.65,1.65 0 0 0 20.92,10 H 21 A 2,2 0 1 1 21,14 H 20.92 A 1.65,1.65 0 0 0 19.4,15 Z" />
                         </Button>
                         <Button Classes="icon-button subtle" Click="SelectHidDeviceClicked"
                                 Width="44" Height="44" MinWidth="44" MinHeight="44"
-                                IsEnabled="{Binding CanSelect}" AutomationProperties.Name="Ustaw urządzenie jako aktywne"
+                                IsEnabled="{Binding Status.CanSelect}" AutomationProperties.Name="Ustaw urządzenie jako aktywne"
                                 ToolTip.Tip="Ustaw jako aktywne">
-                          <Path Width="24" Height="16.5" Stroke="{Binding $parent[Button].Foreground}"
+                          <Path Width="24" Height="16.5" Classes.button-ink="True"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Data="M 4,12 L 9,17 L 20,6" />
                         </Button>
                         <Button Classes="icon-button" Click="RenameHidDeviceClicked"
                                 Width="44" Height="44" MinWidth="44" MinHeight="44"
                                 AutomationProperties.Name="Zmień nazwę urządzenia" ToolTip.Tip="Zmień nazwę">
-                          <Path Stroke="{Binding $parent[Button].Foreground}"
+                          <Path Classes.button-ink="True"
                                 Data="M 4.5,17 V 19.5 H 7 L 19.5,7 L 17,4.5 Z M 16,5.5 L 18.5,8" />
                         </Button>
                         <Button Classes="icon-button destructive" Click="DeleteHidDeviceClicked"
                                 Width="44" Height="44" MinWidth="44" MinHeight="44"
                                 AutomationProperties.Name="Usuń zapamiętane urządzenie" ToolTip.Tip="Usuń urządzenie">
-                          <Path Stroke="{Binding $parent[Button].Foreground}"
+                          <Path Classes.button-ink="True"
                                 Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,11 V 17 M 14,11 V 17" />
                         </Button>
                       </StackPanel>
@@ -975,7 +1018,7 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="ble:HidDeviceCandidate">
-                  <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
+                  <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                       <StackPanel Spacing="1" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
@@ -1001,7 +1044,7 @@
 
     <Grid IsVisible="{Binding DeviceSettingsOpen}" Background="{DynamicResource DialogOverlayBrush}">
       <InputPaneAwareDecorator Behavior="Resize">
-        <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+        <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
                 MaxWidth="620" VerticalAlignment="Stretch">
           <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -1019,15 +1062,17 @@
                       HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                       AutomationProperties.Name="Zamknij ustawienia dongla" ToolTip.Tip="Zamknij">
                 <Path HorizontalAlignment="Center" VerticalAlignment="Center"
-                      Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+                      Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
               </Button>
             </Grid>
 
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden"
                           HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="True">
               <StackPanel Spacing="14">
-                <TextBlock Text="IDENTYFIKACJA USB" Foreground="{DynamicResource SecondaryTextBrush}"
-                           FontSize="12" FontWeight="SemiBold" />
+                <Border Classes="section-heading luminous-panel">
+                  <TextBlock Text="IDENTYFIKACJA USB" Foreground="{DynamicResource SecondaryTextBrush}"
+                             FontSize="12" FontWeight="SemiBold" />
+                </Border>
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
                   <StackPanel Spacing="5">
                     <TextBlock Text="VID" FontWeight="SemiBold" />
@@ -1055,8 +1100,10 @@
                            Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
 
                 <Border Height="1" Background="{DynamicResource BorderBrush}" />
-                <TextBlock Text="BEZPIECZEŃSTWO" Foreground="{DynamicResource SecondaryTextBrush}"
-                           FontSize="12" FontWeight="SemiBold" />
+                <Border Classes="section-heading luminous-panel">
+                  <TextBlock Text="BEZPIECZEŃSTWO" Foreground="{DynamicResource SecondaryTextBrush}"
+                             FontSize="12" FontWeight="SemiBold" />
+                </Border>
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                   <TextBlock Text="Blokada programowego wejścia w bootloader"
                              VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -1097,11 +1144,11 @@
                   <Expander.Template>
                     <ControlTemplate>
                       <StackPanel Spacing="8">
-                        <ToggleButton Content="{TemplateBinding Header}"
+                        <ToggleButton Classes="section-heading" Content="{TemplateBinding Header}"
                                       IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
-                                      Background="{DynamicResource CardSurfaceBrush}"
+                                      Background="{DynamicResource HeaderSurfaceBrush}"
                                       BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
                           <ToggleButton.Template>
                             <ControlTemplate>
@@ -1153,7 +1200,7 @@
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="ble:BondedBleDevice">
-                          <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
+                          <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="9">
                             <Grid ColumnDefinitions="*,44" ColumnSpacing="8">
                               <StackPanel Spacing="3" MinWidth="0" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
@@ -1175,7 +1222,7 @@
                                       AutomationProperties.Name="Usuń zapisane parowanie"
                                       ToolTip.Tip="Usuń parowanie">
                                 <Path HorizontalAlignment="Center" VerticalAlignment="Center"
-                                      Stroke="{Binding $parent[Button].Foreground}"
+                                      Classes.button-ink="True"
                                       Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,11 V 17 M 14,11 V 17" />
                               </Button>
                             </Grid>
@@ -1193,7 +1240,7 @@
                               HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Canvas Width="24" Height="24" VerticalAlignment="Center">
                       <Path Width="24" Height="24" Stretch="None"
-                            Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.8"
+                            Classes.button-ink="True" StrokeThickness="1.8"
                             StrokeLineCap="Round" StrokeJoin="Round"
                             Data="M 2,12 H 6 L 9,5 L 13,19 L 16,12 H 22" />
                     </Canvas>
@@ -1228,7 +1275,7 @@
     </Grid>
 
     <Grid IsVisible="{Binding DiagnosticsOpen}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
               MaxWidth="620" VerticalAlignment="Stretch">
         <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -1237,11 +1284,13 @@
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                     AutomationProperties.Name="Zamknij diagnostykę" ToolTip.Tip="Zamknij">
               <Path HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+                    Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
             </Button>
           </Grid>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <TextBlock Text="{Binding DiagnosticsReport}" TextWrapping="Wrap" />
+            <Border Classes="luminous-panel recessed" Background="{DynamicResource DiagnosticSurfaceBrush}" CornerRadius="7">
+              <TextBlock Text="{Binding DiagnosticsReport}" FontFamily="monospace" TextWrapping="Wrap" />
+            </Border>
           </ScrollViewer>
           <TextBlock Grid.Row="2" x:Name="DiagnosticsCopyFeedback"
                      Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
@@ -1258,7 +1307,7 @@
     </Grid>
 
     <Grid IsVisible="{Binding BondDeleteConfirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="440" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Usuń sparowane urządzenie" FontSize="20" FontWeight="Bold" />
@@ -1274,7 +1323,7 @@
     </Grid>
 
     <Grid IsVisible="{Binding EditingDeviceName}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Nazwa urządzenia" FontSize="20" FontWeight="Bold" />
@@ -1287,7 +1336,7 @@
     </Grid>
 
     <Grid IsVisible="{Binding ConfirmingDeviceDelete}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Usuń urządzenie" FontSize="20" FontWeight="Bold" />
@@ -1301,7 +1350,7 @@
 
     <Grid IsVisible="{Binding EditingQuickAction}" Background="{DynamicResource DialogOverlayBrush}">
       <InputPaneAwareDecorator Behavior="Resize">
-      <Border Name="QuickActionEditor" Classes="quick-action-editor"
+      <Border Name="QuickActionEditor" Classes="luminous-panel quick-action-editor"
               SizeChanged="QuickActionEditorSizeChanged"
               Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
               HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
@@ -1316,7 +1365,7 @@
             <Button Grid.Column="1" Classes="icon-button"
                     Command="{Binding CancelQuickActionEditCommand}"
                     AutomationProperties.Name="Zamknij edytor szybkiej akcji" ToolTip.Tip="Zamknij">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+              <Path Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
             </Button>
           </Grid>
 
@@ -1342,7 +1391,7 @@
                     IsEnabled="{Binding CanAddQuickActionStep}"
                     VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="8">
-                <Path Classes.icon-glyph="True" Stroke="{Binding $parent[Button].Foreground}"
+                <Path Classes.icon-glyph="True" Classes.button-ink="True"
                       Data="M 12,5 V 19 M 5,12 H 19" />
                 <TextBlock Text="Dodaj krok" VerticalAlignment="Center" />
               </StackPanel>
@@ -1358,7 +1407,7 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:QuickActionStepViewModel">
-                  <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="12" Padding="12"
+                  <Border Classes="luminous-panel" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="12" Padding="12"
                           Loaded="QuickActionStepRowLoaded" Unloaded="QuickActionStepRowUnloaded">
                     <StackPanel Spacing="12">
                       <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
@@ -1467,7 +1516,7 @@
       </InputPaneAwareDecorator>
     </Grid>
     <Grid IsVisible="{Binding QuickActionMenuVisible}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Szybka akcja" FontSize="20" FontWeight="Bold" />
           <Button Classes="subtle" Content="Edytuj" Click="EditQuickActionClicked" HorizontalAlignment="Stretch" />
@@ -1477,7 +1526,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding QuickActionDeleting}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Usuń szybką akcję" FontSize="20" FontWeight="Bold" />
           <TextBlock Text="{Binding QuickActionConfirmationText}" TextWrapping="Wrap" />
@@ -1487,7 +1536,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding RestoreConfirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Przywróć backup" FontSize="20" FontWeight="Bold" />
           <TextBlock Text="{Binding RestoreFileName}" Foreground="{DynamicResource SecondaryBrush}" TextWrapping="Wrap" />
@@ -1505,7 +1554,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding OtherBusy}" Background="{DynamicResource BusyOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="420" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Trwa operacja..." Foreground="{DynamicResource PrimaryTextBrush}" HorizontalAlignment="Center" />
           <TextBlock Text="{Binding Result}" TextWrapping="Wrap" Classes="operation-message"
@@ -1513,7 +1562,7 @@
                      Classes.error="{Binding ResultIsError}"
                      IsVisible="{Binding QuickActionExecuting}" />
           <Button Classes="text-stop quick-action-cancel" Content="Anuluj szybką akcję" Click="CancelQuickActionClicked"
-                  Background="{DynamicResource ErrorBrush}" Foreground="#291018"
+                  Background="{DynamicResource ErrorSurfaceBrush}" Foreground="#291018"
                   IsVisible="{Binding QuickActionExecuting}" HorizontalAlignment="Stretch" />
         </StackPanel>
       </Border>
@@ -1521,7 +1570,7 @@
     <Grid IsVisible="{Binding Adding}" Background="{DynamicResource DialogOverlayBrush}"
           PropertyChanged="EntryFormVisibilityChanged">
       <ScrollViewer VerticalAlignment="Center">
-        <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520">
+        <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520">
           <StackPanel Spacing="12" IsEnabled="{Binding CanInteract}">
             <TextBlock Text="{Binding EntryDialogTitle}" FontSize="22" FontWeight="Bold" />
             <TextBox Classes="entry-field" Text="{Binding NewTitle}" PlaceholderText="Nazwa wpisu" />
@@ -1542,11 +1591,11 @@
               <Expander.Template>
                 <ControlTemplate>
                   <StackPanel Spacing="8">
-                    <ToggleButton Content="{TemplateBinding Header}"
+                    <ToggleButton Classes="section-heading" Content="{TemplateBinding Header}"
                                   IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                   VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
-                                  Background="{DynamicResource CardSurfaceBrush}"
+                                  Background="{DynamicResource HeaderSurfaceBrush}"
                                   BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10"
                                   AutomationProperties.Name="Schematy wpisywania">
                       <ToggleButton.Template>
@@ -1589,10 +1638,10 @@
                   <DataTemplate x:DataType="vm:InputSchemeSelectionViewModel">
                     <Grid ColumnDefinitions="Auto,44,*" ColumnSpacing="8" VerticalAlignment="Center">
                       <CheckBox Grid.Column="0" IsChecked="{Binding Selected, Mode=TwoWay}" VerticalAlignment="Center" />
-                      <Border Grid.Column="1" Width="44" Height="44" CornerRadius="10" Background="{Binding Scheme.BackgroundColor}"
+                      <Border Grid.Column="1" Width="44" Height="44" CornerRadius="10" Background="{Binding Scheme.BackgroundColor, Converter={StaticResource SchemeSurface}}"
                               VerticalAlignment="Center" HorizontalAlignment="Center">
                         <Viewbox Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center">
-                          <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding Scheme}"
+                          <ContentControl Width="24" Height="24" Foreground="{Binding Scheme.BackgroundColor, Converter={StaticResource SchemeInk}}" Content="{Binding Scheme}"
                                           ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
                         </Viewbox>
                       </Border>
@@ -1613,7 +1662,7 @@
       </ScrollViewer>
     </Grid>
     <Grid IsVisible="{Binding SchemeActionOverlayOpen}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
               MaxWidth="620" MaxHeight="760" VerticalAlignment="Center">
         <Grid RowDefinitions="Auto,*" RowSpacing="10">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
@@ -1625,7 +1674,7 @@
         </Border>
             <Button Grid.Column="1" Classes="icon-button" Click="CloseSchemeActionClicked"
                     Padding="0" AutomationProperties.Name="Zamknij wybór schematu">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+              <Path Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
             </Button>
           </Grid>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
@@ -1633,7 +1682,8 @@
               <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="ble:InputScheme">
-                  <Button Background="{Binding BackgroundColor}" Foreground="White" Padding="12"
+                  <Button Classes="scheme-choice pigmented" Background="{Binding BackgroundColor, Converter={StaticResource SchemeSurface}}"
+                          Foreground="{Binding BackgroundColor, Converter={StaticResource SchemeInk}}" Padding="12"
                           CornerRadius="10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                           VerticalContentAlignment="Center"
                           Click="SchemeActionSelectedClicked" AutomationProperties.Name="{Binding Name}">
@@ -1644,7 +1694,7 @@
                                         ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
                       </Viewbox>
                       <TextBlock Grid.Column="1" Text="{Binding Description}"
-                                 TextWrapping="Wrap" VerticalAlignment="Center" Foreground="White" />
+                                 TextWrapping="Wrap" VerticalAlignment="Center" />
                     </Grid>
                   </Button>
                 </DataTemplate>
@@ -1655,20 +1705,21 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding Confirming}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <Grid>
             <StackPanel Spacing="12" IsVisible="{Binding !SchemeMissingOldPassword}">
                 <TextBlock Text="Potwierdź wpisywanie" FontSize="20" FontWeight="Bold" />
                 <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
                 <Border IsVisible="{Binding SchemeConfirmationSequence, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                        Background="{Binding SchemeConfirmationColor}" CornerRadius="10" Padding="12">
+                        Background="{Binding SchemeConfirmationColor, Converter={StaticResource SchemeSurface}}" CornerRadius="10" Padding="12">
                   <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                     <Viewbox Width="26" Height="26" VerticalAlignment="Center">
-                      <ContentControl Width="24" Height="24" Foreground="White" Content="{Binding SchemeConfirmation}"
+                      <ContentControl Width="24" Height="24" Foreground="{Binding SchemeConfirmationColor, Converter={StaticResource SchemeInk}}" Content="{Binding SchemeConfirmation}"
                                       ContentTemplate="{StaticResource InputSchemeIconTemplate}" />
                     </Viewbox>
-                    <TextBlock Grid.Column="1" Text="{Binding SchemeConfirmationSequence}" Foreground="White"
+                    <TextBlock Grid.Column="1" Text="{Binding SchemeConfirmationSequence}"
+                               Foreground="{Binding SchemeConfirmationColor, Converter={StaticResource SchemeInk}}"
                                TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
                   </Grid>
                 </Border>
@@ -1680,7 +1731,7 @@
             <StackPanel Spacing="12" IsVisible="{Binding SchemeMissingOldPassword}">
                 <TextBlock Text="Brak starego hasła" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
-                <Border Background="#C2410C" CornerRadius="10" Padding="12">
+                <Border Background="{DynamicResource WarningSurfaceBrush}" CornerRadius="10" Padding="12">
                   <TextBlock Text="Ten wpis nie posiada poprzedniego hasła." Foreground="White"
                              TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"
                              VerticalAlignment="Center" FontWeight="SemiBold" />
@@ -1693,7 +1744,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding Deleting}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18" MaxWidth="520" VerticalAlignment="Center">
         <StackPanel Spacing="12">
           <TextBlock Text="Usuń wpis" FontSize="20" FontWeight="Bold" />
           <TextBlock Text="{Binding ConfirmationText}" TextWrapping="Wrap" />
@@ -1703,7 +1754,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding Unlocking}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="28" Margin="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="28" Margin="18" HorizontalAlignment="Center" VerticalAlignment="Center">
         <StackPanel Spacing="16" HorizontalAlignment="Center">
           <Path Classes.unlock-spinner="True" Classes.animating="{Binding Unlocking}"
                 Width="40" Height="40" Data="M 20,3 A 17,17 0 1 1 3,20"
@@ -1716,7 +1767,7 @@
       </Border>
     </Grid>
     <Grid IsVisible="{Binding GeneratorSettingsOpen}" Background="{DynamicResource DialogOverlayBrush}">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="20" Margin="18"
               MaxWidth="520" MaxHeight="760" VerticalAlignment="Center">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
           <TextBlock Text="Generator hasła" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
@@ -1765,24 +1816,26 @@
       </Border>
     </Grid>
   <Grid IsVisible="{Binding AiShellOpen}" Background="{DynamicResource AppBackgroundBrush}">
+    <views:MatrixRain IsVisible="{Binding AiShellOpen}"
+                      IsEnabled="{DynamicResource MatrixRainVisible}" IsHitTestVisible="False" />
     <InputPaneAwareDecorator Behavior="Resize">
-      <Border Margin="8" MaxWidth="720" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-              Background="{DynamicResource AppBackgroundBrush}" CornerRadius="16">
+      <Border Classes="luminous-panel" Margin="8" MaxWidth="720" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+              Background="{DynamicResource ShellSurfaceBrush}" CornerRadius="16" Padding="12">
         <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="8">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel>
-              <TextBlock Text="AI Shell" FontSize="24" FontWeight="Bold" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+              <TextBlock Text="AI Shell" FontFamily="monospace" FontSize="24" FontWeight="Bold" />
               <TextBlock Text="{Binding AiShellStatus}" Foreground="{DynamicResource SecondaryTextBrush}"
                          FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <Button Grid.Column="1" Classes="icon-button" Click="CloseAiShellClicked"
+            <Button Grid.Column="1" Classes="icon-button" Click="CloseAiShellClicked" VerticalAlignment="Center"
                     AutomationProperties.Name="Zamknij AI Shell" ToolTip.Tip="Zamknij">
-              <Path Width="16" Height="16" Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+              <Path Width="16" Height="16" Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
             </Button>
           </Grid>
           <Border Grid.Row="1" Background="{DynamicResource CardSurfaceBrush}" CornerRadius="10" Padding="8">
-            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="4" RowSpacing="8">
-              <StackPanel Spacing="3" VerticalAlignment="Center">
+            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="8" RowSpacing="8">
+              <StackPanel Spacing="4" VerticalAlignment="Center">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding !AiShellConfigurationExpanded}">
                   <TextBlock Text="{Binding AiShellModelSummary}" TextTrimming="CharacterEllipsis" />
                   <TextBlock Grid.Column="1" Text="{Binding AiShellKindSummary}" Foreground="{DynamicResource SecondaryTextBrush}" />
@@ -1791,24 +1844,25 @@
                   <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,12,0">
                     <Ellipse Classes="ai-connection" Classes.connected="{Binding AiShellConnected}"
                              Classes.error="{Binding AiShellLlmError}" Width="8" Height="8" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding AiShellLlmConnectionText}" FontSize="12" />
+                    <TextBlock Text="{Binding AiShellLlmConnectionText}" FontSize="12" VerticalAlignment="Center" />
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="5">
                     <Ellipse Classes="ai-connection" Classes.connected="{Binding AiShellDongleConnected}"
                              Classes.error="{Binding AiShellDongleError}" Width="8" Height="8" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding AiShellDongleConnectionText}" FontSize="12" />
+                    <TextBlock Text="{Binding AiShellDongleConnectionText}" FontSize="12" VerticalAlignment="Center" />
                   </StackPanel>
                 </WrapPanel>
                 <TextBlock Text="{Binding AiShellEnvironmentStatus}" FontSize="12"
                            Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
               </StackPanel>
               <Button Grid.Column="1" Classes="icon-button" Click="ToggleAiShellConfigurationClicked"
-                      Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                      Padding="0" VerticalAlignment="Center"
+                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                       AutomationProperties.Name="Rozwiń lub zwiń konfigurację" ToolTip.Tip="Konfiguracja">
                 <Grid Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
-                  <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                  <Path Width="24" Height="24" Stretch="None" Classes.button-ink="True"
                         Data="M 4,8 L 12,16 L 20,8" IsVisible="{Binding !AiShellConfigurationExpanded}" />
-                  <Path Width="24" Height="24" Stretch="None" Stroke="{Binding $parent[Button].Foreground}"
+                  <Path Width="24" Height="24" Stretch="None" Classes.button-ink="True"
                         Data="M 4,16 L 12,8 L 20,16" IsVisible="{Binding AiShellConfigurationExpanded}" />
                 </Grid>
               </Button>
@@ -1824,23 +1878,36 @@
                       VerticalContentAlignment="Center" />
             </Grid>
           </Border>
-          <ScrollViewer x:Name="AiShellScroll" Grid.Row="2" ScrollChanged="AiShellScrollChanged"
-                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Spacing="8">
-              <StackPanel Spacing="8" IsVisible="{Binding AiShellConfigurationExpanded}">
+          <ItemsControl x:Name="AiShellConversation" Grid.Row="2" TemplateApplied="AiShellConversationTemplateApplied" ItemsSource="{Binding AiShellRows}">
+            <ItemsControl.Template>
+              <ControlTemplate>
+                <ScrollViewer Name="PART_ScrollViewer" ScrollChanged="AiShellScrollChanged"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsPresenter Name="PART_ItemsPresenter" Margin="0,0,4,0"
+                                  ItemsPanel="{TemplateBinding ItemsPanel}" />
+                </ScrollViewer>
+              </ControlTemplate>
+            </ItemsControl.Template>
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.DataTemplates>
+              <DataTemplate DataType="vm:MainViewModel" x:DataType="vm:MainViewModel">
+              <StackPanel Spacing="8" Margin="0,0,0,8" IsVisible="{Binding AiShellConfigurationExpanded}">
                 <TextBox Classes="ai-config" Text="{Binding AiShellServerAddress, Mode=TwoWay}"
                          PlaceholderText="http://192.168.1.100:1234"
                          IsEnabled="{Binding CanEditAiShellConfiguration}" />
                 <TextBox Classes="ai-config" Text="{Binding AiShellApiKey, Mode=TwoWay}" PasswordChar="*"
                          PlaceholderText="Klucz API (opcjonalnie)" IsEnabled="{Binding CanEditAiShellConfiguration}" />
                 <TextBlock Text="HTTP nie szyfruje danych ani klucza API — używaj tylko w zaufanej sieci lokalnej."
-                           FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" />
+                           Margin="4,0" FontSize="12" TextWrapping="Wrap"
+                           Foreground="{DynamicResource SecondaryTextBrush}" />
                 <CheckBox Content="Ukryj komunikaty TECHNICAL"
                           IsChecked="{Binding HideAiShellTechnicalMessages, Mode=TwoWay}"
-                          FontSize="12" MinHeight="36" />
+                          Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <TextBlock Text="Czas oczekiwania na wynik polecenia (s)"
-                             FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+                             Margin="4,0,0,0" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
                   <ComboBox Grid.Column="1" Classes="ai-config"
                             ItemsSource="{Binding AiShellResultTimeoutOptions}"
                             SelectedItem="{Binding AiShellResultTimeoutSeconds, Mode=TwoWay}"
@@ -1869,16 +1936,14 @@
                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
                 </Grid>
               </StackPanel>
-              <ItemsControl ItemsSource="{Binding VisibleAiShellMessages}">
-              <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:AiShellMessage">
-                  <Border Classes="ai-message" CornerRadius="10" Padding="10"
+              </DataTemplate>
+                <DataTemplate DataType="vm:AiShellMessage" x:DataType="vm:AiShellMessage">
+                  <Border Classes="ai-message" CornerRadius="10" Padding="10" Margin="0,0,0,8"
                           Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
                           Classes.result="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=result}"
                           Classes.command="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=command}">
                     <StackPanel Spacing="3">
-                      <Grid ColumnDefinitions="*,Auto">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                       <TextBlock Classes="ai-label" Text="{Binding Label}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
                                  Classes.user="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=user}"
                                  Classes.model="{Binding Kind, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=model}"
@@ -1889,7 +1954,7 @@
                               Padding="0" IsVisible="{Binding CanCopy}" Click="CopyAiShellMessageClicked"
                               AutomationProperties.Name="Kopiuj wiadomość" ToolTip.Tip="Kopiuj"
                               HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
-                        <Path Width="18" Height="18" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                        <Path Width="18" Height="18" Stretch="Uniform" Classes.button-ink="True"
                               StrokeThickness="1.7" StrokeJoin="Round"
                               Data="M 7,5 L 16,5 L 16,16 L 7,16 Z M 5,13 L 3,13 L 3,2 L 12,2 L 12,5" />
                       </Button>
@@ -1899,10 +1964,9 @@
                     </StackPanel>
                   </Border>
                 </DataTemplate>
-              </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-          </ScrollViewer>
+              <DataTemplate DataType="vm:AiShellEndMarker"><Border Height="1" /></DataTemplate>
+            </ItemsControl.DataTemplates>
+          </ItemsControl>
           <TextBlock x:Name="AiShellCopyFeedback" Grid.Row="2" IsVisible="False"
                      HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8"
                      Padding="10,5" Background="{DynamicResource CardSurfaceBrush}"
@@ -1925,43 +1989,42 @@
               <TextBlock Text="Model pracuje…" FontSize="12" VerticalAlignment="Center" />
             </StackPanel>
             <TextBox Grid.Row="1" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
-                     MinHeight="64" MaxHeight="132" TextWrapping="Wrap"
+                     MinHeight="64" MaxHeight="132" Padding="10,8" TextWrapping="Wrap"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />
           </Grid>
-          <Grid Grid.Row="4" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
-            <Button Grid.Row="3" Content="Ponów zapytanie do modelu" Click="RetryAiShellClicked"
-                    IsVisible="{Binding AiShellRetryAvailable}" IsEnabled="{Binding CanSendAiShellPrompt}"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-            <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="8"
-                  IsVisible="{Binding AiShellTimeoutDecisionVisible}">
+          <StackPanel Grid.Row="4" Spacing="8">
+            <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
+                    IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+            <Button Classes="text-stop" Background="{DynamicResource ErrorSurfaceBrush}"
+                    Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked"
+                    IsVisible="{Binding AiShellStopVisible}" Height="64" HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding AiShellTimeoutDecisionVisible}">
               <Button Content="Czekaj dalej" Click="ContinueAiShellWaitingClicked"
                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
               <Button Grid.Column="1" Content="Zakończ oczekiwanie" Click="EndAiShellWaitingClicked"
                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
             </Grid>
-            <Button Classes="accent" Content="Wyślij" Click="SendAiShellPromptClicked"
-                    IsEnabled="{Binding CanSendAiShellPrompt}" Height="48" HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-            <Button Grid.Row="1" Classes="text-stop" Background="{DynamicResource ErrorBrush}"
-                    Foreground="#291018" Content="ZATRZYMAJ" Click="StopAiShellClicked"
-                    IsVisible="{Binding AiShellStopVisible}" Height="64" HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-          </Grid>
+            <Button Content="Ponów zapytanie do modelu" Click="RetryAiShellClicked"
+                    IsVisible="{Binding AiShellRetryAvailable}" IsEnabled="{Binding CanSendAiShellPrompt}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
         </Grid>
       </Border>
     </InputPaneAwareDecorator>
   </Grid>
   <Grid IsVisible="{Binding ReceivedDataOpen}" Background="{DynamicResource DialogOverlayBrush}">
     <InputPaneAwareDecorator Behavior="Resize">
-      <Border Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
+      <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="8"
               MaxWidth="620" VerticalAlignment="Stretch">
         <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="10">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Text="Odebrane dane" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
             <Button Grid.Column="1" Classes="icon-button top-bar-action" Click="CloseReceivedDataClicked"
                     AutomationProperties.Name="Zamknij odebrane dane" ToolTip.Tip="Zamknij">
-              <Path Stroke="{Binding $parent[Button].Foreground}" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
+              <Path Classes.button-ink="True" Data="M 6,6 L 18,18 M 18,6 L 6,18" />
             </Button>
           </Grid>
           <StackPanel Grid.Row="1" Spacing="3">
@@ -1983,11 +2046,11 @@
               <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Grid Width="20" Height="20">
                   <Path Width="20" Height="20" Stretch="Uniform" IsVisible="{Binding !ReceiveActive}"
-                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        Classes.button-ink="True" StrokeThickness="2"
                         StrokeLineCap="Round" StrokeJoin="Round"
                         Data="M 12,3 V 14 M 8,10 L 12,14 L 16,10 M 4,16 V 20 H 20 V 16" />
                   <Path Width="20" Height="20" Stretch="Uniform" IsVisible="{Binding ReceiveActive}"
-                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"
+                        Classes.button-ink="True" StrokeThickness="2"
                         StrokeLineCap="Round" StrokeJoin="Round" Data="M 5,5 H 19 V 19 H 5 Z" />
                 </Grid>
                 <TextBlock Text="{Binding ReceiveToggleText}" VerticalAlignment="Center" />
@@ -1997,19 +2060,19 @@
           <Grid Grid.Row="4" ColumnDefinitions="*,*,*" ColumnSpacing="8">
             <Button x:Name="ReceiveCopyButton" Classes="receive-action" IsEnabled="{Binding CanReceiveClipboardActions}"
                     Click="CopyReceivedDataClicked" AutomationProperties.Name="Kopiuj odebrane dane" ToolTip.Tip="Kopiuj">
-              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="24" Height="24" Stretch="Uniform" Classes.button-ink="True"
                     StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                     Data="M 8,8 H 20 V 20 H 8 Z M 4,16 V 4 H 16" />
             </Button>
             <Button x:Name="ReceiveShareButton" Grid.Column="1" Classes="receive-action" IsEnabled="{Binding CanReceiveClipboardActions}"
                     Click="ShareReceivedDataClicked" AutomationProperties.Name="Udostępnij odebrane dane" ToolTip.Tip="Udostępnij">
-              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="24" Height="24" Stretch="Uniform" Classes.button-ink="True"
                     StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                     Data="M 12,3 V 15 M 7,8 L 12,3 L 17,8 M 5,12 V 20 H 19 V 12" />
             </Button>
             <Button x:Name="ReceiveClearButton" Grid.Column="2" Classes="receive-action destructive" IsEnabled="{Binding CanReceiveClipboardActions}"
                     Click="ClearReceivedDataClicked" AutomationProperties.Name="Wyczyść odebrane dane" ToolTip.Tip="Wyczyść">
-              <Path Width="24" Height="24" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+              <Path Width="24" Height="24" Stretch="Uniform" Classes.button-ink="True"
                     StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                     Data="M 3,6 H 21 M 8,6 V 4 H 16 V 6 M 19,6 L 18,21 H 6 L 5,6 M 10,10 V 17 M 14,10 V 17" />
             </Button>

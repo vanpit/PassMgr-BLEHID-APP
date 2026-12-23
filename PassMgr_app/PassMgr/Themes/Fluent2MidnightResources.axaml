@@ -3,20 +3,20 @@
   <!-- Override control-level aliases: Fluent2's aliases capture their original brushes statically. -->
   <StaticResource x:Key="ButtonBackground" ResourceKey="CardSurfaceBrush" />
   <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="HoverBrush" />
-  <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="InputBackgroundBrush" />
-  <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="PressedSurfaceBrush" />
+  <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ButtonForeground" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="ButtonForegroundDisabled" ResourceKey="DisabledTextBrush" />
-  <StaticResource x:Key="ButtonBorderBrush" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ButtonBorderBrush" ResourceKey="ElevationBrush" />
   <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="SecondaryBrush" />
   <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="PrimaryBrush" />
   <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="BorderBrush" />
-  <StaticResource x:Key="AccentButtonBackground" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnPrimaryBrush" />
@@ -28,21 +28,21 @@
 
   <StaticResource x:Key="ToggleButtonBackground" ResourceKey="CardSurfaceBrush" />
   <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="HoverBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="InputBackgroundBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundDisabled" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="PressedSurfaceBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ToggleButtonForeground" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="ToggleButtonForegroundDisabled" ResourceKey="DisabledTextBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="ToggleButtonBackgroundCheckedDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="ToggleButtonBackgroundCheckedDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="ToggleButtonForegroundCheckedDisabled" ResourceKey="DisabledTextBrush" />
-  <StaticResource x:Key="ToggleButtonBorderBrush" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ToggleButtonBorderBrush" ResourceKey="ElevationBrush" />
   <StaticResource x:Key="ToggleButtonBorderBrushPointerOver" ResourceKey="SecondaryBrush" />
   <StaticResource x:Key="ToggleButtonBorderBrushPressed" ResourceKey="PrimaryBrush" />
   <StaticResource x:Key="ToggleButtonBorderBrushDisabled" ResourceKey="BorderBrush" />
@@ -56,10 +56,10 @@
   <StaticResource x:Key="TextControlForegroundFocused" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="TextControlForegroundDisabled" ResourceKey="DisabledTextBrush" />
   <StaticResource x:Key="TextControlBackground" ResourceKey="InputBackgroundBrush" />
-  <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="InputBackgroundBrush" />
   <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="InputBackgroundBrush" />
-  <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="DialogSurfaceBrush" />
-  <StaticResource x:Key="TextControlBorderBrush" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
+  <StaticResource x:Key="TextControlBorderBrush" ResourceKey="InsetEdgeBrush" />
   <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="SecondaryBrush" />
   <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="PrimaryBrush" />
   <StaticResource x:Key="TextControlBorderBrushDisabled" ResourceKey="BorderBrush" />
@@ -67,7 +67,7 @@
   <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="TextControlPlaceholderForegroundDisabled" ResourceKey="DisabledTextBrush" />
-  <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="PrimaryBrush" />
+  <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="SelectionBrush" />
   <StaticResource x:Key="TextControlButtonBackgroundPointerOver" ResourceKey="HoverBrush" />
   <StaticResource x:Key="TextControlButtonBackgroundPressed" ResourceKey="TealSurfaceBrush" />
   <StaticResource x:Key="TextControlButtonForeground" ResourceKey="SecondaryBrush" />
@@ -76,18 +76,18 @@
 
   <StaticResource x:Key="ComboBoxBackground" ResourceKey="InputBackgroundBrush" />
   <StaticResource x:Key="ComboBoxBackgroundUnfocused" ResourceKey="InputBackgroundBrush" />
-  <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="InputBackgroundBrush" />
   <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="HoverBrush" />
-  <StaticResource x:Key="ComboBoxBackgroundDisabled" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="ComboBoxBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="InsetEdgeBrush" />
   <StaticResource x:Key="ComboBoxForeground" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ComboBoxForegroundFocused" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ComboBoxForegroundFocusedPressed" ResourceKey="PrimaryTextBrush" />
   <StaticResource x:Key="ComboBoxForegroundDisabled" ResourceKey="DisabledTextBrush" />
   <StaticResource x:Key="ComboBoxPlaceHolderForeground" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="ComboBoxPlaceHolderForegroundFocusedPressed" ResourceKey="SecondaryTextBrush" />
-  <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="InsetEdgeBrush" />
   <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="SecondaryBrush" />
   <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="PrimaryBrush" />
   <StaticResource x:Key="ComboBoxBorderBrushDisabled" ResourceKey="BorderBrush" />
@@ -110,29 +110,29 @@
   <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="TealSurfaceBrush" />
   <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="HoverBrush" />
   <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed" ResourceKey="TealSurfaceBrush" />
-  <StaticResource x:Key="ComboBoxItemBackgroundSelectedDisabled" ResourceKey="DialogSurfaceBrush" />
+  <StaticResource x:Key="ComboBoxItemBackgroundSelectedDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushPointerOver" ResourceKey="HoverBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushPressed" ResourceKey="TealSurfaceBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushSelected" ResourceKey="TealSurfaceBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPointerOver" ResourceKey="HoverBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushSelectedPressed" ResourceKey="TealSurfaceBrush" />
   <StaticResource x:Key="ComboBoxItemBorderBrushSelectedDisabled" ResourceKey="DialogSurfaceBrush" />
-  <StaticResource x:Key="ComboBoxItemPillFill" ResourceKey="PrimaryBrush" />
+  <StaticResource x:Key="ComboBoxItemPillFill" ResourceKey="AccentSurfaceBrush" />
 
-  <StaticResource x:Key="SliderThumbBackground" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="SliderThumbBackgroundDisabled" ResourceKey="BorderBrush" />
-  <StaticResource x:Key="SliderTrackValueFill" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="SliderTrackValueFillDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="SliderThumbBackground" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="SliderThumbBackgroundDisabled" ResourceKey="DisabledSurfaceBrush" />
+  <StaticResource x:Key="SliderTrackValueFill" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="SliderTrackValueFillDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="SliderTrackFill" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="SliderTrackFillPointerOver" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="SliderTrackFillPressed" ResourceKey="SecondaryTextBrush" />
-  <StaticResource x:Key="SliderTrackFillDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="SliderTrackFillDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="SliderTickBarFill" ResourceKey="SecondaryTextBrush" />
-  <StaticResource x:Key="SliderTickBarFillDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="SliderTickBarFillDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="SliderInlineTickBarFill" ResourceKey="InputBackgroundBrush" />
   <StaticResource x:Key="SliderOuterThumbBackground" ResourceKey="CardSurfaceBrush" />
   <StaticResource x:Key="SliderThumbBorderBrush" ResourceKey="BorderBrush" />
@@ -149,19 +149,19 @@
   <StaticResource x:Key="CheckBoxCheckBackgroundFillUnchecked" ResourceKey="InputBackgroundBrush" />
   <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" ResourceKey="HoverBrush" />
   <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" ResourceKey="CardSurfaceBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedDisabled" ResourceKey="DialogSurfaceBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedDisabled" ResourceKey="DisabledSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" ResourceKey="SecondaryBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedDisabled" ResourceKey="BorderBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="PrimaryHoverBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedDisabled" ResourceKey="DisabledSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="AccentHoverSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="OnPrimaryBrush" />
   <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="OnPrimaryBrush" />
@@ -188,12 +188,74 @@
   <StaticResource x:Key="ScrollBarButtonArrowForegroundPointerOver" ResourceKey="SecondaryBrush" />
   <StaticResource x:Key="ScrollBarButtonArrowForegroundPressed" ResourceKey="PrimaryBrush" />
   <StaticResource x:Key="ScrollBarButtonArrowForegroundDisabled" ResourceKey="BorderBrush" />
-  <StaticResource x:Key="ScrollBarThumbFillPointerOver" ResourceKey="PrimaryBrush" />
-  <StaticResource x:Key="ScrollBarThumbFillPressed" ResourceKey="PrimaryPressedBrush" />
-  <StaticResource x:Key="ScrollBarThumbFillDisabled" ResourceKey="BorderBrush" />
+  <StaticResource x:Key="ScrollBarThumbFillPointerOver" ResourceKey="AccentSurfaceBrush" />
+  <StaticResource x:Key="ScrollBarThumbFillPressed" ResourceKey="AccentPressedSurfaceBrush" />
+  <StaticResource x:Key="ScrollBarThumbFillDisabled" ResourceKey="DisabledSurfaceBrush" />
   <StaticResource x:Key="ScrollBarThumbBackground" ResourceKey="SecondaryTextBrush" />
   <StaticResource x:Key="ScrollBarTrackFill" ResourceKey="DialogSurfaceBrush" />
   <StaticResource x:Key="ScrollBarTrackFillPointerOver" ResourceKey="DialogSurfaceBrush" />
   <StaticResource x:Key="ScrollBarTrackStroke" ResourceKey="DialogSurfaceBrush" />
   <StaticResource x:Key="ScrollBarTrackStrokePointerOver" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="TextFillColorPrimaryBrush" ResourceKey="PrimaryTextBrush" />
+    <StaticResource x:Key="TextFillColorSecondaryBrush" ResourceKey="SecondaryTextBrush" />
+    <StaticResource x:Key="TextFillColorTertiaryBrush" ResourceKey="SecondaryTextBrush" />
+    <StaticResource x:Key="TextFillColorDisabledBrush" ResourceKey="DisabledTextBrush" />
+    <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="OnPrimaryBrush" />
+    <StaticResource x:Key="TextOnAccentFillColorSecondaryBrush" ResourceKey="OnPrimaryBrush" />
+    <StaticResource x:Key="TextOnAccentFillColorDisabledBrush" ResourceKey="DisabledTextBrush" />
+    <StaticResource x:Key="TextOnAccentFillColorSelectedTextBrush" ResourceKey="OnPrimaryBrush" />
+    <StaticResource x:Key="ControlFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
+    <StaticResource x:Key="ControlFillColorSecondaryBrush" ResourceKey="HoverBrush" />
+    <StaticResource x:Key="ControlFillColorTertiaryBrush" ResourceKey="InputBackgroundBrush" />
+    <StaticResource x:Key="ControlFillColorDisabledBrush" ResourceKey="DisabledSurfaceBrush" />
+    <StaticResource x:Key="ControlFillColorInputActiveBrush" ResourceKey="InputBackgroundBrush" />
+    <StaticResource x:Key="ControlSolidFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
+    <StaticResource x:Key="ControlStrongFillColorDefaultBrush" ResourceKey="SecondaryTextBrush" />
+    <StaticResource x:Key="ControlStrongFillColorDisabledBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="ControlAltFillColorSecondaryBrush" ResourceKey="InputBackgroundBrush" />
+    <StaticResource x:Key="ControlAltFillColorTertiaryBrush" ResourceKey="HoverBrush" />
+    <StaticResource x:Key="ControlAltFillColorQuarternaryBrush" ResourceKey="CardSurfaceBrush" />
+    <StaticResource x:Key="ControlAltFillColorDisabledBrush" ResourceKey="DisabledSurfaceBrush" />
+    <StaticResource x:Key="SubtleFillColorSecondaryBrush" ResourceKey="TealSurfaceBrush" />
+    <StaticResource x:Key="SubtleFillColorTertiaryBrush" ResourceKey="HoverBrush" />
+    <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="AccentSurfaceBrush" />
+    <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="AccentHoverSurfaceBrush" />
+    <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="AccentPressedSurfaceBrush" />
+    <StaticResource x:Key="AccentFillColorDisabledBrush" ResourceKey="DisabledSurfaceBrush" />
+    <StaticResource x:Key="AccentFillColorSelectedTextBackgroundBrush" ResourceKey="SelectionBrush" />
+    <StaticResource x:Key="ControlStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="ControlStrokeColorSecondaryBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="ControlStrongStrokeColorDefaultBrush" ResourceKey="SecondaryTextBrush" />
+    <StaticResource x:Key="ControlStrongStrokeColorDisabledBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="ControlElevationBorderBrush" ResourceKey="ElevationBrush" />
+    <StaticResource x:Key="CircleElevationBorderBrush" ResourceKey="ElevationBrush" />
+    <StaticResource x:Key="AccentControlElevationBorderBrush" ResourceKey="PrimaryBrush" />
+    <StaticResource x:Key="TextControlElevationBorderBrush" ResourceKey="InsetEdgeBrush" />
+    <StaticResource x:Key="TextControlElevationBorderBrushFocused" ResourceKey="PrimaryBrush" />
+    <StaticResource x:Key="FocusStrokeColorOuterBrush" ResourceKey="PrimaryBrush" />
+    <StaticResource x:Key="FocusStrokeColorInnerBrush" ResourceKey="AppBackgroundBrush" />
+    <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="PrimaryBrush" />
+    <StaticResource x:Key="SystemControlFocusVisualSecondaryBrush" ResourceKey="AppBackgroundBrush" />
+    <StaticResource x:Key="CardBackgroundFillColorDefaultBrush" ResourceKey="CardSurfaceBrush" />
+    <StaticResource x:Key="CardBackgroundFillColorSecondaryBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="SolidBackgroundFillColorBaseBrush" ResourceKey="AppBackgroundBrush" />
+    <StaticResource x:Key="SolidBackgroundFillColorSecondaryBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="SolidBackgroundFillColorTertiaryBrush" ResourceKey="CardSurfaceBrush" />
+    <StaticResource x:Key="SolidBackgroundFillColorQuarternaryBrush" ResourceKey="InputBackgroundBrush" />
+    <StaticResource x:Key="ApplicationPageBackgroundThemeBrush" ResourceKey="AppBackgroundBrush" />
+    <StaticResource x:Key="LayerFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="LayerFillColorAltBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="AcrylicBackgroundFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="AcrylicInAppFillColorDefaultBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="AcrylicBackgroundFillColorBaseBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="AcrylicInAppFillColorBaseBrush" ResourceKey="DialogSurfaceBrush" />
+    <StaticResource x:Key="SurfaceStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="SurfaceStrokeColorFlyoutBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="CardStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="DividerStrokeColorDefaultBrush" ResourceKey="BorderBrush" />
+    <StaticResource x:Key="SystemFillColorCriticalBrush" ResourceKey="ErrorBrush" />
+    <StaticResource x:Key="SystemFillColorCautionBrush" ResourceKey="SecondaryBrush" />
+    <StaticResource x:Key="SystemFillColorSuccessBrush" ResourceKey="SuccessBrush" />
+    <StaticResource x:Key="SystemFillColorAttentionBrush" ResourceKey="SecondaryBrush" />
+
 </ResourceDictionary>

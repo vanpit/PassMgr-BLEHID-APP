@@ -164,15 +164,13 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                         (lastSignal is not null &&
                          now - lastSignal.ObservedAt <= TimeSpan.FromSeconds(RssiDeviceSelector.UnavailableAfterSeconds)
                             ? lastSignal.Rssi : null);
-                    var active = string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase);
-                    return new HidDeviceStatus(device.DeviceId, device.Name, active && _ready && _activeRssi is not null
-                        ? _activeRssi : rssi, active && _ready || rssi is not null, active)
+                    var active = _ready && string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase);
+                    return new HidDeviceStatus(device.DeviceId, device.Name, active && _activeRssi is not null
+                        ? _activeRssi : rssi, active || rssi is not null, active)
                     {
-                        Authenticated = active && _ready,
-                        ProtocolVersions = _knownProtocolVersions.GetValueOrDefault(device.DeviceId) ??
-                            (device.ProtocolVersion is not null
-                                ? new DongleProtocolVersions(device.ProtocolVersion, device.ProtocolExtensionVersion)
-                                : null)
+                        Authenticated = active,
+                        ProtocolVersions = _knownProtocolVersions.GetValueOrDefault(device.DeviceId),
+                        LastKnownVersions = device.LastKnownVersions
                     };
                 }).ToArray();
             }
@@ -517,14 +515,18 @@ internal sealed class BleService : Java.Lang.Object, IBleService
     {
         lock (_sync)
         {
+            if (_addingDevice || _pendingAdd is not null)
+                throw new InvalidOperationException("Poczekaj na zakończenie dodawania dongla.");
             var device = _deviceSettings.Devices.FirstOrDefault(item =>
                 string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException("Nie znaleziono zapamiętanego urządzenia.");
             _deviceSettings = _deviceSettings.SelectManually(device.DeviceId);
+            _selector.PreferUntilUnavailable(_deviceSettings.AutomaticSelection ? device.DeviceId : null);
             if (string.Equals(_suppressedReconnectDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
                 _suppressedReconnectDeviceId = null;
             SaveSettingsLocked();
-            if (!string.Equals(_activeDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+            if (!_ready || _switchRequested ||
+                !string.Equals(_activeDeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
             {
                 _requestedBluetoothAddress = device.BluetoothAddress;
                 RequestConnectionChangeLocked();
@@ -565,6 +567,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (_deviceSettings.AutomaticSelection == enabled) return;
             _deviceSettings = _deviceSettings.SetAutomatic(enabled,
                 string.IsNullOrEmpty(_activeDeviceId) ? null : _activeDeviceId);
+            _selector.PreferUntilUnavailable(null);
             SaveSettingsLocked();
             if (enabled)
             {
@@ -800,6 +803,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
+                if (_switchRequested && _requestedBluetoothAddress is not null &&
+                    !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
+                    return;
+                _switchRequested = false;
                 _callbacks = callbacks;
                 gatt = device.ConnectGatt(_context, false, callbacks, BluetoothTransports.Le)
                     ?? throw new InvalidOperationException("Nie udało się utworzyć połączenia GATT.");
@@ -837,14 +844,13 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync) { token.ThrowIfCancellationRequested(); _command = command; }
             if (addingThisDevice) ReportDeviceOperation("Weryfikacja urządzenia…");
             var (deviceId, protocolVersions) = await ReadInfoAsync(gatt, command, callbacks, token);
-            lock (_sync)
-                if (_switchRequested && !_sending &&
-                    !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Wybór urządzenia zmienił się podczas uwierzytelniania.");
             bool anotherSelectionRequested;
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
+                if (_switchRequested && !_sending &&
+                    !string.Equals(_requestedBluetoothAddress, address, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Wybór urządzenia zmienił się podczas uwierzytelniania.");
                 if (!ReferenceEquals(_callbacks, callbacks) || callbacks.Disconnected.Task.IsCompleted)
                     throw callbacks.DisconnectionError ?? new InvalidOperationException("Połączenie z donglem zakończone.");
                 var activeName = RegisterAuthenticatedConnection(deviceId, address, adapter, protocolVersions);
@@ -1027,8 +1033,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (_requestedBluetoothAddress is not null)
             {
                 if (_pendingAdd is not null) return _requestedBluetoothAddress;
-                if (IsReconnectSuppressedAddressLocked(_requestedBluetoothAddress)) return null;
-                return CanAttemptConnection(_requestedBluetoothAddress) ? _requestedBluetoothAddress : null;
+                if (!IsReconnectSuppressedAddressLocked(_requestedBluetoothAddress) &&
+                    CanAttemptConnection(_requestedBluetoothAddress)) return _requestedBluetoothAddress;
+                if (!_deviceSettings.AutomaticSelection) return null;
+                _requestedBluetoothAddress = null;
+                _switchRequested = false;
             }
             if (!_deviceSettings.AutomaticSelection)
             {
@@ -1121,23 +1130,15 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 saved = _deviceSettings.Devices.First(item =>
                     string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
             }
-            if (!string.Equals(saved.ProtocolVersion, protocolVersions.ProtocolVersion, StringComparison.Ordinal) ||
-                !string.Equals(saved.ProtocolExtensionVersion, protocolVersions.ExtensionVersion, StringComparison.Ordinal))
+            var updated = saved.WithVersions(protocolVersions);
+            if (updated != saved)
             {
                 _deviceSettings = _deviceSettings with
                 {
-                    Devices = _deviceSettings.Devices.Select(item =>
-                        string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)
-                            ? item with
-                            {
-                                ProtocolVersion = protocolVersions.ProtocolVersion,
-                                ProtocolExtensionVersion = protocolVersions.ExtensionVersion
-                            }
-                            : item).ToArray()
+                    Devices = _deviceSettings.Devices.Select(item => item == saved ? updated : item).ToArray()
                 };
                 SaveSettingsLocked();
-                saved = _deviceSettings.Devices.First(item =>
-                    string.Equals(item.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+                saved = updated;
             }
 
             var manualTarget = explicitlyAdded && !_deviceSettings.AutomaticSelection
@@ -1240,7 +1241,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             lock (_sync)
             {
                 token.ThrowIfCancellationRequested();
-                if (_deviceSettings.AutomaticSelection && _ready)
+                if (!_switchRequested && _deviceSettings.AutomaticSelection && _ready)
                 {
                     var nextId = _selector.Choose(_activeDeviceId, _signals, DateTimeOffset.UtcNow);
                     if (!string.Equals(nextId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
@@ -1255,7 +1256,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                         }
                     }
                 }
-                else if (!_deviceSettings.Devices.Any(device =>
+                else if (!_switchRequested && !_deviceSettings.Devices.Any(device =>
                              string.Equals(device.DeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase)))
                 {
                     _requestedBluetoothAddress = null;
@@ -1292,6 +1293,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             throw new InvalidOperationException("Błędna odpowiedź info od dongla.");
 
         _protocolExtensionMinor = Protocol.ReadExtensionMinor(root);
+        var versions = DongleProtocolVersions.FromInfo(root);
         _maxCommandBytes = Math.Min(ReadInt(root, "maxCommandBytes", 480), 480);
         _maxAssembledCommandBytes = ReadInt(root, "maxAssembledCommandBytes",
             _protocolExtensionMinor >= 1 ? QuickActionRules.MaximumCommandBytes : _maxCommandBytes);
@@ -1333,6 +1335,11 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _supportedKeys = ReadStringSet(caps, "supportedKeys");
             var macros = await Protocol.ReadMacroCapabilitiesAsync(_protocolExtensionMinor,
                 operation => SendOperationAsync(gatt, command, callback, operation, token));
+            versions = versions with
+            {
+                FirmwareVersion = macros.FirmwareVersion ?? versions.FirmwareVersion,
+                CdcProtocolVersion = macros.CdcProtocolVersion ?? versions.CdcProtocolVersion
+            };
             _supportedKeys.UnionWith(macros.Keys);
             _supportedModifiers.UnionWith(macros.Modifiers);
         }
@@ -1374,7 +1381,31 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 await SetTypingIntervalAsync(gatt, command, callback, restoreInterval, token);
             SavePendingInterval(identifier, null);
         }
-        return (identifier, DongleProtocolVersions.FromInfo(root));
+        if (_protocolExtensionMinor >= 4 &&
+            (versions.FirmwareVersion is null || versions.CdcProtocolVersion is null))
+        {
+            // Use the short pairing reply, not the already MTU-constrained info packet.
+            using var optionalRead = CancellationTokenSource.CreateLinkedTokenSource(token);
+            optionalRead.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                var versionRequestId = NextRequestId();
+                var response = await SendRequestAsync(gatt, command, callback, versionRequestId,
+                    JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        v = 1, id = versionRequestId, op = "deviceSettingsGet", group = "pairing"
+                    }), optionalRead.Token);
+                using var pairing = JsonDocument.Parse(response);
+                versions = versions.WithPairingInfo(pairing.RootElement);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                ex is System.OperationCanceledException or TimeoutException or InvalidOperationException or JsonException)
+            {
+                global::Android.Util.Log.Debug("PassMgr.BLE", "Optional dongle version read unavailable.");
+            }
+        }
+
+        return (identifier, versions);
     }
 
     private async Task WriteAsync(BluetoothGatt gatt, BluetoothGattCharacteristic command, GattCallbacks callback,

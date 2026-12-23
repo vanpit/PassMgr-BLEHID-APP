@@ -25,6 +25,7 @@ public class DeviceSelectionTests
             .AddAuthenticatedDevice("A1B2C3D4E5F6", "AA:BB:CC:DD:EE:FF", "Dongiel A")
             .AddAuthenticatedDevice("001122334455", "11:22:33:44:55:66", "Dongiel B")
             .Rename("A1B2C3D4E5F6", "Biurko")
+            .SetAutomatic(false, null)
             .SelectManually("A1B2C3D4E5F6");
         var restored = DeviceManagerSettings.Parse(settings.Serialize());
 
@@ -39,6 +40,25 @@ public class DeviceSelectionTests
         Assert.Null(afterRemoval.ManualDeviceId);
         Assert.Throws<InvalidOperationException>(() => settings.AddAuthenticatedDevice(
             "A1B2C3D4E5F6", "AA:BB:CC:DD:EE:FF", "duplikat"));
+    }
+
+    [Fact]
+    public void ManualChoiceInAutomaticModeSurvivesStrongerSignalUntilDeviceIsLost()
+    {
+        var settings = DeviceManagerSettings.Empty
+            .AddAuthenticatedDevice("A1B2C3D4E5F6", "AA:BB:CC:DD:EE:FF", "Dongiel A")
+            .SelectManually("A1B2C3D4E5F6");
+        Assert.True(settings.AutomaticSelection);
+        Assert.Null(settings.ManualDeviceId);
+
+        var selector = new RssiDeviceSelector();
+        var now = DateTimeOffset.UtcNow;
+        selector.PreferUntilUnavailable("ACTIVE");
+        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-80, -45, now), now));
+        now = now.AddSeconds(15);
+        Assert.Equal("ACTIVE", selector.Choose("ACTIVE", Signals(-80, -45, now), now));
+        Assert.Equal("CHALLENGER", selector.Choose("ACTIVE",
+            new[] { new HidDeviceSignal("CHALLENGER", -45, now) }, now));
     }
 
     [Fact]

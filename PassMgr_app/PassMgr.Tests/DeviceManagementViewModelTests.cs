@@ -80,15 +80,61 @@ public class DeviceManagementViewModelTests
         var ble = new FakeBle();
         var vm = new MainViewModel(vault, ble, null);
 
-        Assert.True(vm.HidDevices.Single(device => device.DeviceId == "A").CanOpenDeviceSettings);
+        Assert.True(vm.HidDevices.Single(device => device.Status.DeviceId == "A").Status.CanOpenDeviceSettings);
         ble.SetConnection("B", ready: false);
         Dispatcher.UIThread.RunJobs();
-        Assert.False(vm.HidDevices.Single(device => device.DeviceId == "B").CanOpenDeviceSettings);
+        Assert.False(vm.HidDevices.Single(device => device.Status.DeviceId == "B").Status.CanOpenDeviceSettings);
         ble.SetConnection("B", ready: true);
         Dispatcher.UIThread.RunJobs();
 
-        Assert.False(vm.HidDevices.Single(device => device.DeviceId == "A").CanOpenDeviceSettings);
-        Assert.True(vm.HidDevices.Single(device => device.DeviceId == "B").CanOpenDeviceSettings);
+        Assert.False(vm.HidDevices.Single(device => device.Status.DeviceId == "A").Status.CanOpenDeviceSettings);
+        Assert.True(vm.HidDevices.Single(device => device.Status.DeviceId == "B").Status.CanOpenDeviceSettings);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SelectionUsesStableRowAndDoesNotChangeSelectionMode(bool automatic)
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle { AutomaticSelection = automatic };
+        var vm = new MainViewModel(vault, ble, null);
+        var row = vm.HidDevices.Single(device => device.Status.DeviceId == "B");
+        ble.SetConnection("A", ready: true);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Same(row, vm.HidDevices.Single(device => device.Status.DeviceId == "B"));
+
+        await vm.SelectHidDeviceAsync(row.Status);
+
+        Assert.Equal("B", ble.ActiveDeviceId);
+        Assert.Equal("B", vm.ActiveDeviceName);
+        Assert.True(row.Status.Active);
+        Assert.False(vm.HidDevices.Single(device => device.Status.DeviceId == "A").Status.Active);
+        Assert.Equal(automatic, vm.AutomaticSelection);
+        Assert.Equal(automatic, ble.AutomaticSelection);
+    }
+
+    [Theory]
+    [InlineData("\"firmwareVersion\":\"0.2.0\",\"cdcProtocolVersion\":\"1.7\",", "FW 0.2.0 · Proto 1.0 · Ext 1.4 · CDC 1.7")]
+    [InlineData("", "FW — · Proto 1.0 · Ext 1.4 · CDC —")]
+    public async Task CardDisplaysReportedCdcVersionAndHandlesLegacyFirmware(string fields, string expected)
+    {
+        var macros = await Protocol.ReadMacroCapabilitiesAsync(4, _ => Task.FromResult(
+            "{" + fields + """
+            "ok":true,"code":"macroCapabilities","supportedKeyRanges":[],"supportedModifiers":[]}
+            """));
+        using var vault = NewVault();
+        var ble = new FakeBle
+        {
+            Versions = new DongleProtocolVersions("1.0", "1.4")
+            {
+                FirmwareVersion = macros.FirmwareVersion,
+                CdcProtocolVersion = macros.CdcProtocolVersion
+            }
+        };
+        var vm = new MainViewModel(vault, ble, null);
+
+        Assert.Equal(expected, vm.HidDevices.First().Status.SavedVersionsDisplay);
     }
 
     [Fact]
@@ -262,6 +308,8 @@ public class DeviceManagementViewModelTests
         public bool IsReady { get; private set; } = true;
         public string ActiveDeviceId { get; private set; } = "A";
         public string ActiveDeviceName => ActiveDeviceId;
+        public bool AutomaticSelection { get; set; } = true;
+        public DongleProtocolVersions Versions { get; init; } = new("1.0", "1.4");
         public IReadOnlyList<HidDeviceStatus> Devices => new[]
         {
             CreateDeviceStatus("A", "Dongle A"),
@@ -289,10 +337,10 @@ public class DeviceManagementViewModelTests
         private HidDeviceStatus CreateDeviceStatus(string deviceId, string name)
         {
             var active = string.Equals(ActiveDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
-            return new HidDeviceStatus(deviceId, name, -50, active && IsReady, active)
+            return new HidDeviceStatus(deviceId, name, -50, true, active)
             {
                 Authenticated = active && IsReady,
-                ProtocolVersions = new DongleProtocolVersions("1.0", "1.4")
+                ProtocolVersions = Versions
             };
         }
 
@@ -302,6 +350,14 @@ public class DeviceManagementViewModelTests
             IsReady = ready;
             StateChanged?.Invoke(Status, ready);
             DevicesChanged?.Invoke();
+        }
+
+        public void SetAutomaticSelection(bool enabled) => AutomaticSelection = enabled;
+
+        public Task SelectDeviceAsync(string deviceId)
+        {
+            SetConnection(deviceId, ready: true);
+            return Task.CompletedTask;
         }
 
         public Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(

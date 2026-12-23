@@ -56,6 +56,8 @@ public partial class MainView : UserControl
     private bool _aiFollowBottom = true;
     private bool _aiScrollPending;
     private bool _aiProgrammaticScroll;
+    private ScrollViewer? _aiShellScroll;
+    private MainViewModel? _aiShellViewModel;
     private CancellationTokenSource? _aiCopyFeedback;
 
     public MainView()
@@ -192,35 +194,110 @@ public partial class MainView : UserControl
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        UpdateAiShellSubscription(DataContext as MainViewModel);
+        if (this.FindControl<ItemsControl>("AiShellConversation") is { } conversation)
+            SetAiShellScroll(conversation.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault());
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        UpdateAiShellSubscription(null);
+        SetAiShellScroll(null);
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (this.IsAttachedToVisualTree())
+            UpdateAiShellSubscription(DataContext as MainViewModel);
+    }
+
+    private void UpdateAiShellSubscription(MainViewModel? viewModel)
+    {
+        if (ReferenceEquals(_aiShellViewModel, viewModel)) return;
+        if (_aiShellViewModel is not null)
+            _aiShellViewModel.AiShellRows.CollectionChanged -= AiShellMessagesChanged;
+        _aiShellViewModel = viewModel;
+        _aiFollowBottom = true;
+        if (viewModel is null) return;
+        viewModel.AiShellRows.CollectionChanged += AiShellMessagesChanged;
+        ScheduleAiShellScroll();
+    }
+
     private void AiShellMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.Action == NotifyCollectionChangedAction.Reset) _aiFollowBottom = true;
-        if (_aiFollowBottom && e.Action == NotifyCollectionChangedAction.Add) ScheduleAiShellScroll();
+        if (DataContext is MainViewModel { AiShellMessages.Count: 0 })
+            _aiFollowBottom = true;
+        ScheduleAiShellScroll();
+    }
+
+    private void AiShellConversationTemplateApplied(object? sender, TemplateAppliedEventArgs e) =>
+        SetAiShellScroll(e.NameScope.Find<ScrollViewer>("PART_ScrollViewer"));
+
+    private void SetAiShellScroll(ScrollViewer? scroll)
+    {
+        if (ReferenceEquals(_aiShellScroll, scroll)) return;
+        if (_aiShellScroll is not null)
+            _aiShellScroll.PropertyChanged -= AiShellOffsetChanged;
+        _aiShellScroll = scroll;
+        if (scroll is not null)
+            scroll.PropertyChanged += AiShellOffsetChanged;
+    }
+
+    private void AiShellOffsetChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != ScrollViewer.OffsetProperty || _aiProgrammaticScroll ||
+            sender is not ScrollViewer scroll || DataContext is not MainViewModel { AiShellOpen: true })
+            return;
+
+        if (scroll.ScrollBarMaximum.Y - scroll.Offset.Y <= 8)
+            _aiFollowBottom = true;
+        else if (e.GetNewValue<Vector>().Y < e.GetOldValue<Vector>().Y)
+            _aiFollowBottom = false;
     }
 
     private void AiShellScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (sender is not ScrollViewer scroll || _aiProgrammaticScroll) return;
-        if (Math.Abs(e.ExtentDelta.Y) < 0.1 && Math.Abs(e.ViewportDelta.Y) < 0.1 &&
-            Math.Abs(e.OffsetDelta.Y) > 0.1)
-            _aiFollowBottom = scroll.Offset.Y >= scroll.Extent.Height - scroll.Viewport.Height - 8;
-        if (_aiFollowBottom && (Math.Abs(e.ExtentDelta.Y) > 0.1 || Math.Abs(e.ViewportDelta.Y) > 0.1))
+        if (sender is not ScrollViewer scroll || e.Source != scroll || _aiProgrammaticScroll) return;
+        if ((Math.Abs(e.ViewportDelta.Y) > 0.1 || Math.Abs(e.ExtentDelta.Y) > 0.1) &&
+            scroll.ScrollBarMaximum.Y - scroll.Offset.Y > 1)
             ScheduleAiShellScroll();
     }
 
     private void ScheduleAiShellScroll()
     {
-        if (_aiScrollPending) return;
+        if (_aiScrollPending || !this.IsAttachedToVisualTree() || !_aiFollowBottom ||
+            DataContext is not MainViewModel { AiShellOpen: true }) return;
         _aiScrollPending = true;
         Dispatcher.UIThread.Post(() =>
         {
             _aiScrollPending = false;
-            if (!_viewLoaded || !_aiFollowBottom || DataContext is not MainViewModel { AiShellOpen: true }) return;
-            var scroll = this.FindControl<ScrollViewer>("AiShellScroll")!;
+            if (!this.IsAttachedToVisualTree() || !_aiFollowBottom || DataContext is not MainViewModel { AiShellOpen: true }) return;
+            var conversation = this.FindControl<ItemsControl>("AiShellConversation")!;
+            var scroll = _aiShellScroll ?? conversation.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+            if (scroll is null || conversation.ItemCount <= 2) return;
+
             _aiProgrammaticScroll = true;
-            try { scroll.ScrollToEnd(); }
-            finally { _aiProgrammaticScroll = false; }
-        }, DispatcherPriority.Loaded);
+            try
+            {
+                conversation.ScrollIntoView(conversation.ItemCount - 1);
+            }
+            finally
+            {
+                // ScrollChanged is raised by layout, not necessarily by ScrollIntoView itself.
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (this.IsAttachedToVisualTree() && _aiFollowBottom && DataContext is MainViewModel { AiShellOpen: true } &&
+                        scroll.ScrollBarMaximum.Y - scroll.Offset.Y > 1)
+                        scroll.ScrollToEnd();
+                    Dispatcher.UIThread.Post(() => _aiProgrammaticScroll = false, DispatcherPriority.Background);
+                }, DispatcherPriority.Background);
+            }
+        }, DispatcherPriority.Normal);
     }
 
     private void ReceivePressed(object? sender, PointerPressedEventArgs e)
@@ -352,7 +429,6 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm)
         {
             vm.PropertyChanged += ViewModelPropertyChanged;
-            vm.AiShellMessages.CollectionChanged += AiShellMessagesChanged;
             PendingSharesChanged();
             await vm.StartBiometricUnlockAsync();
         }
@@ -365,7 +441,6 @@ public partial class MainView : UserControl
         if (DataContext is MainViewModel vm)
         {
             vm.PropertyChanged -= ViewModelPropertyChanged;
-            vm.AiShellMessages.CollectionChanged -= AiShellMessagesChanged;
         }
         _aiCopyFeedback?.Cancel();
         _aiCopyFeedback?.Dispose();
@@ -385,6 +460,11 @@ public partial class MainView : UserControl
 
     private void ViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.AiShellOpen) && DataContext is MainViewModel { AiShellOpen: true })
+        {
+            _aiFollowBottom = true;
+            ScheduleAiShellScroll();
+        }
         if (e.PropertyName is nameof(MainViewModel.Unlocked) or nameof(MainViewModel.Busy))
             PendingSharesChanged();
     }
@@ -738,16 +818,16 @@ public partial class MainView : UserControl
 
     private async void SelectHidDeviceClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: HidDeviceStatus device } &&
+        if (sender is Button { DataContext: HidDeviceRowViewModel row } &&
             DataContext is MainViewModel vm)
-            await vm.SelectHidDeviceAsync(device);
+            await vm.SelectHidDeviceAsync(row.Status);
     }
 
     private async void OpenHidDeviceSettingsClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: HidDeviceStatus device } &&
+        if (sender is Button { DataContext: HidDeviceRowViewModel row } &&
             DataContext is MainViewModel vm)
-            await vm.OpenHidDeviceSettingsAsync(device);
+            await vm.OpenHidDeviceSettingsAsync(row.Status);
     }
 
     private void CloseDeviceSettingsClicked(object? sender, RoutedEventArgs e)
@@ -812,16 +892,16 @@ public partial class MainView : UserControl
 
     private void RenameHidDeviceClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: HidDeviceStatus device } &&
+        if (sender is Button { DataContext: HidDeviceRowViewModel row } &&
             DataContext is MainViewModel vm)
-            vm.BeginRenameHidDevice(device);
+            vm.BeginRenameHidDevice(row.Status);
     }
 
     private void DeleteHidDeviceClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: HidDeviceStatus device } &&
+        if (sender is Button { DataContext: HidDeviceRowViewModel row } &&
             DataContext is MainViewModel vm)
-            vm.PrepareHidDeviceDelete(device);
+            vm.PrepareHidDeviceDelete(row.Status);
     }
 
     private async void QuickActionPressed(object? sender, PointerPressedEventArgs e)
@@ -834,6 +914,7 @@ public partial class MainView : UserControl
         _quickActionHold = new CancellationTokenSource();
         _pressedQuickAction = action;
         _longPressTriggered = false;
+        border.Classes.Add("held");
         e.Pointer.Capture(border);
         var token = _quickActionHold.Token;
         try
@@ -857,12 +938,14 @@ public partial class MainView : UserControl
         var shouldRun = _pressedQuickAction == action && !_longPressTriggered;
         _quickActionHold?.Cancel();
         _pressedQuickAction = null;
+        border.Classes.Remove("held");
         e.Pointer.Capture(null);
         if (shouldRun) _ = vm.RunQuickActionAsync(action);
     }
 
     private void QuickActionCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
+        if (sender is Border border) border.Classes.Remove("held");
         _quickActionHold?.Cancel();
         _pressedQuickAction = null;
     }

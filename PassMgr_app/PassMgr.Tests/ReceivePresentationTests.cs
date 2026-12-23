@@ -116,7 +116,7 @@ public sealed class ReceivePresentationTests : IDisposable
             window.UpdateLayout();
             var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
             var title = texts.Single(text => text.Text == "PassMgr");
-            var version = texts.Single(text => text.Text == "0.8.6");
+            var version = texts.Single(text => text.Text == vm.ApplicationVersion);
             var header = Assert.IsType<StackPanel>(title.Parent);
             Assert.Equal(11, version.FontSize);
             Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);
@@ -143,7 +143,7 @@ public sealed class ReceivePresentationTests : IDisposable
     }, CancellationToken.None);
 
     [Fact]
-    public Task DeviceManagerShowsOnlyCurrentConnectionVersions() => _session.Dispatch(() =>
+    public Task DeviceManagerShowsFourVersionSlotsOnNarrowWindow() => _session.Dispatch(() =>
     {
         using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
         var ble = new DeviceVersionBle();
@@ -159,23 +159,19 @@ public sealed class ReceivePresentationTests : IDisposable
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
             }
-            string[] VersionTexts() => view.GetVisualDescendants().OfType<TextBlock>()
-                .Where(text => text.Text?.StartsWith("Protocol ", StringComparison.Ordinal) == true)
-                .Select(text => text.Text!).ToArray();
+            TextBlock[] VersionLabels() => view.GetVisualDescendants().OfType<TextBlock>()
+                .Where(text => text.Text?.StartsWith("FW ", StringComparison.Ordinal) == true)
+                .ToArray();
 
             ShowState(null, null);
-            Assert.Empty(VersionTexts());
-            ShowState("A", null);
-            var cardHeight = view.GetVisualDescendants().OfType<Border>()
-                .First(border => border.Classes.Contains("hid-device-card")).Bounds.Height;
-            ShowState("A", new DongleProtocolVersions("1.0", "1.03"));
-            Assert.Equal(new[] { "Protocol 1.0 · Ext. 1.03" }, VersionTexts());
-            Assert.Equal(cardHeight, view.GetVisualDescendants().OfType<Border>()
-                .First(border => border.Classes.Contains("hid-device-card")).Bounds.Height);
-            ShowState(null, null);
-            Assert.Empty(VersionTexts());
+            Assert.All(VersionLabels(), text => Assert.Equal("FW — · Proto — · Ext — · CDC —", text.Text));
+            ShowState("A", new DongleProtocolVersions("1.0", "1.03", "0.2.0", "1.7"));
+            var label = Assert.Single(VersionLabels(), text => text.Text == "FW 0.2.0 · Proto 1.0 · Ext 1.03 · CDC 1.7");
+            var point = label.TranslatePoint(new Point(), window)!.Value;
+            Assert.InRange(point.X, 0, window.Bounds.Width);
+            Assert.InRange(point.X + label.Bounds.Width, 0, window.Bounds.Width);
             ShowState("B", new DongleProtocolVersions("1.2", null));
-            Assert.Equal(new[] { "Protocol 1.2" }, VersionTexts());
+            Assert.Contains(VersionLabels(), text => text.Text == "FW — · Proto 1.2 · Ext — · CDC —");
             return true;
         }
         finally { window.Close(); }
@@ -271,11 +267,11 @@ public sealed class ReceivePresentationTests : IDisposable
             var iconPosition = icon.TranslatePoint(new Point(), enter)!.Value;
             Assert.InRange(Math.Abs(iconPosition.X + 12 - enter.Bounds.Width / 2), 0, 1);
             Assert.InRange(Math.Abs(iconPosition.Y + 12 - enter.Bounds.Height / 2), 0, 1);
-            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, Color.Parse("#36D6BD"));
-            Assert.Equal(Color.Parse("#24364D"), ((ISolidColorBrush)enter.Background!).Color);
+            Assert.Equal(Assert.IsAssignableFrom<ILinearGradientBrush>(braces.Background).GradientStops[2].Color, Color.Parse(light ? "#36D6BD" : "#8F9DFF"));
+            Assert.Equal(Color.Parse(light ? "#E6EEF7" : "#1C284D"), Assert.IsAssignableFrom<ILinearGradientBrush>(enter.Background).GradientStops[2].Color);
             vm.AppendEnterOnSend = true;
             window.UpdateLayout();
-            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, ((ISolidColorBrush)enter.Background!).Color);
+            Assert.Equal(Assert.IsAssignableFrom<ILinearGradientBrush>(braces.Background).GradientStops[2].Color, Assert.IsAssignableFrom<ILinearGradientBrush>(enter.Background).GradientStops[2].Color);
             vm.Busy = true;
             Assert.False(enter.IsEnabled);
             return true;
@@ -304,7 +300,7 @@ public sealed class ReceivePresentationTests : IDisposable
             var toggleSize = toggle.Bounds.Size;
             Assert.Contains("Odbiór wyłączony, bufor zawiera dane", AutomationProperties.GetName(inbox));
             Assert.True(vm.ReceiveIndicatorHasData);
-            Assert.Equal(Color.Parse("#A9BCD0"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#B3C0D7"), ((ISolidColorBrush)icon.Stroke!).Color);
 
             await vm.ToggleReceiveAsync();
             window.UpdateLayout();
@@ -312,12 +308,12 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.False(vm.ReceiveIndicatorActiveWithData);
             Assert.Contains("Odbiór włączony, bufor pusty", AutomationProperties.GetName(inbox));
             Assert.Contains("active", icon.Classes);
-            Assert.Equal(Color.Parse("#60A5FA"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#82D1F6"), ((ISolidColorBrush)icon.Stroke!).Color);
             Assert.Contains("receive-stop", toggle.Classes);
             Assert.Equal("Wyłącz odbiór", vm.ReceiveToggleText);
             Assert.Equal(toggleSize, toggle.Bounds.Size);
             var presenter = toggle.GetVisualDescendants().OfType<ContentPresenter>().First(p => p.Name == "PART_ContentPresenter");
-            Assert.Equal(Color.Parse("#FB7185"), ((ISolidColorBrush)presenter.Background!).Color);
+            Assert.Equal(Color.Parse("#FB7185"), Assert.IsAssignableFrom<ILinearGradientBrush>(presenter.Background).GradientStops[2].Color);
 
             ble.Emit(new RxEvent("rxReceiving", 1, 4, null, null));
             Dispatcher.UIThread.RunJobs();
@@ -331,7 +327,7 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.True(vm.ReceiveIndicatorActiveWithData);
             Assert.Contains("bufor zawiera dane", AutomationProperties.GetName(inbox));
             Assert.Contains("has-data", icon.Classes);
-            Assert.Equal(Color.Parse("#36D6BD"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#8F9DFF"), ((ISolidColorBrush)icon.Stroke!).Color);
 
             ble.Emit(new RxEvent("rxError", null, null, null, "timeout"));
             Dispatcher.UIThread.RunJobs();
@@ -587,13 +583,14 @@ public sealed class ReceivePresentationTests : IDisposable
     {
         private string? _id;
         private DongleProtocolVersions? _versions;
+        private int _rssi = -50;
         public event Action<string, bool>? StateChanged;
         public event Action? DevicesChanged;
         public string Status => "Gotowy";
         public bool IsConnected => _id is not null;
         public string ActiveDeviceId => _id ?? "";
         public IReadOnlyList<HidDeviceStatus> Devices => new[] { "A", "B" }
-            .Select(id => new HidDeviceStatus(id, id, -50, true, id == _id)
+            .Select(id => new HidDeviceStatus(id, id, _rssi, true, id == _id)
             {
                 ProtocolVersions = id == _id ? _versions : null,
                 Authenticated = id == _id
@@ -610,6 +607,16 @@ public sealed class ReceivePresentationTests : IDisposable
             _versions = versions;
             StateChanged?.Invoke(Status, IsConnected);
             DevicesChanged?.Invoke();
+        }
+        public void UpdateRssi(int rssi)
+        {
+            _rssi = rssi;
+            DevicesChanged?.Invoke();
+        }
+        public Task SelectDeviceAsync(string deviceId)
+        {
+            SetConnection(deviceId, null);
+            return Task.CompletedTask;
         }
         public string? QuickActionCompatibilityError(IReadOnlyList<QuickActionStep> steps) => null;
         public Task CancelTypingAsync() => Task.CompletedTask;

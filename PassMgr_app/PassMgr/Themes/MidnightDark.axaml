@@ -1,0 +1,63 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:theme="using:PassMgr.Themes">
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceInclude Source="avares://PassMgr/Themes/Fluent2MidnightResources.axaml" />
+  </ResourceDictionary.MergedDictionaries>
+
+  <x:Boolean x:Key="MatrixRainVisible">True</x:Boolean>
+  <Color x:Key="SystemAccentColor">#8F9DFF</Color>
+  <Color x:Key="SystemAccentColorLight1">#ABB5FF</Color>
+  <Color x:Key="SystemAccentColorLight2">#8F9DFF</Color>
+  <Color x:Key="SystemAccentColorLight3">#8F9DFF</Color>
+  <Color x:Key="SystemAccentColorDark1">#8197F1</Color>
+  <Color x:Key="SystemFillColorCritical">#FB7185</Color>
+
+  <SolidColorBrush x:Key="PrimaryBrush" Color="#8F9DFF" />
+  <SolidColorBrush x:Key="SecondaryBrush" Color="#82D1F6" />
+  <SolidColorBrush x:Key="PrimaryTextBrush" Color="#F1F4FC" />
+  <SolidColorBrush x:Key="SecondaryTextBrush" Color="#B3C0D7" />
+  <SolidColorBrush x:Key="BorderBrush" Color="#5469A6" />
+  <SolidColorBrush x:Key="SuccessBrush" Color="#83DAB7" />
+  <SolidColorBrush x:Key="ErrorBrush" Color="#FB7185" />
+  <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
+  <SolidColorBrush x:Key="SelectionBrush" Color="#8F9DFF" />
+  <SolidColorBrush x:Key="OnPrimaryBrush" Color="#10182D" />
+  <SolidColorBrush x:Key="PrimaryHoverBrush" Color="#ABB5FF" />
+  <SolidColorBrush x:Key="PrimaryPressedBrush" Color="#8197F1" />
+  <SolidColorBrush x:Key="DisabledTextBrush" Color="#A0A7B4" />
+  <SolidColorBrush x:Key="AiMessageTextBrush" Color="#F1F4FC" />
+  <SolidColorBrush x:Key="AiResultLabelBrush" Color="#86DEC9" />
+
+  <theme:SurfaceBrushExtension x:Key="AccentSurfaceBrush" EndColor="#51B8F2" Color="#8F9DFF" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="AccentHoverSurfaceBrush" EndColor="#70C6F8" Color="#ABB5FF" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="AccentPressedSurfaceBrush" EndColor="#5AA9EA" Color="#8197F1" Profile="Pressed" />
+  <theme:SurfaceBrushExtension x:Key="PressedSurfaceBrush" EndColor="#27274D" Color="#1C284D" Profile="Pressed" />
+  <theme:SurfaceBrushExtension x:Key="DisabledSurfaceBrush" Color="#2A2D35" Profile="Recessed" />
+  <theme:SurfaceBrushExtension x:Key="ErrorSurfaceBrush" EndColor="#F78A70" Color="#FB7185" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="ErrorPressedSurfaceBrush" EndColor="#F78A70" Color="#FB7185" Profile="Pressed" />
+  <theme:SurfaceBrushExtension x:Key="HeaderSurfaceBrush" EndColor="#4B326E" Color="#2D4377" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="EntrySummaryBorderBrush" Color="#805469A6" EndColor="#807965B4" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="ElevationBrush" EndColor="#7965B4" Color="#5469A6" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="InsetEdgeBrush" EndColor="#625086" Color="#5469A6" Profile="Recessed" />
+  <theme:SurfaceBrushExtension x:Key="AiModelSurfaceBrush" EndColor="#4B2962" Color="#282F67" Profile="Pigmented" />
+  <theme:SurfaceBrushExtension x:Key="AiResultSurfaceBrush" EndColor="#153445" Color="#183D3C" Profile="Pigmented" />
+  <theme:SurfaceBrushExtension x:Key="AiCommandSurfaceBrush" EndColor="#783C28" Color="#763053" Profile="Pigmented" />
+  <theme:SurfaceBrushExtension x:Key="WarningSurfaceBrush" EndColor="#A12C43" Color="#C2410C" Profile="Pigmented" />
+  <theme:SurfaceBrushExtension x:Key="StopGlyphSurfaceBrush" Color="#291018" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="AppBackgroundBrush" EndColor="#06080D" Color="#0C111C" Profile="Canvas" />
+  <theme:SurfaceBrushExtension x:Key="DialogSurfaceBrush" EndColor="#131F37" Color="#261C43" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="CardSurfaceBrush" EndColor="#29274B" Color="#1C284D" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="InputBackgroundBrush" EndColor="#1B142D" Color="#101932" Profile="Recessed" />
+  <theme:SurfaceBrushExtension x:Key="TealSurfaceBrush" EndColor="#263B73" Color="#153D60" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="HoverBrush" EndColor="#422B63" Color="#2D4377" Profile="Raised" />
+  <theme:SurfaceBrushExtension x:Key="DialogOverlayBrush" Color="#B6080A13" Profile="Canvas" />
+  <theme:SurfaceBrushExtension x:Key="BusyOverlayBrush" Color="#9C080A13" Profile="Canvas" />
+  <theme:SurfaceBrushExtension x:Key="ErrorHoverBrush" Color="#28FB7185" Profile="Pigmented" />
+  <theme:SurfaceBrushExtension x:Key="ErrorPressedBrush" Color="#42FB7185" Profile="Pressed" />
+
+  <theme:SurfaceBrushExtension x:Key="DrawerSurfaceBrush" Color="#23204F" EndColor="#152D49" />
+  <theme:SurfaceBrushExtension x:Key="DiagnosticSurfaceBrush" Color="#112743" EndColor="#271B3C" Profile="Recessed" />
+  <theme:SurfaceBrushExtension x:Key="ShellSurfaceBrush" Color="#142346" EndColor="#221736" />
+  <theme:SurfaceBrushExtension x:Key="DeviceSurfaceBrush" Color="#1B2854" EndColor="#173A53" />
+</ResourceDictionary>

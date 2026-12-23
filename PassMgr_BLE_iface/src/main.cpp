@@ -1112,7 +1112,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
     if (command == UsbServiceCommand::Ping) {
       ++usbCdcPings;
       ++usbCdcPongs;
-      sendUsbRxCdcLine("PASSMGR-PONG 1.4\n", session);
+      sendUsbRxCdcLine("PASSMGR-PONG " PASSMGR_USB_CDC_PROTOCOL_VERSION "\n", session);
       logUsbRxDiagnostic("ping", '+');
     } else {
       requestUsbBootloader(now, session);
@@ -2654,7 +2654,10 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
     response["schemaVersion"] = device_settings::kSchemaVersion;
     response["restartRequired"] = deviceSettings.restartRequired();
     response["writable"] = deviceSettings.writable();
-    if (strcmp(groupName, "pairing") == 0) response["firmwareVersion"] = kFirmwareVersion;
+    if (strcmp(groupName, "pairing") == 0) {
+      response["firmwareVersion"] = kFirmwareVersion;
+      response["cdcProtocolVersion"] = PASSMGR_USB_CDC_PROTOCOL_VERSION;
+    }
     device_settings::encode(response["settings"].to<JsonObject>(), deviceSettings.current(),
                             groupName);
     sendJson(response);
@@ -2783,6 +2786,8 @@ void sendMacroCapabilities(uint32_t requestId) {
   response["ok"] = true;
   response["code"] = "macroCapabilities";
   response["protocolExtensionVersion"] = "1.4";
+  response["firmwareVersion"] = kFirmwareVersion;
+  response["cdcProtocolVersion"] = PASSMGR_USB_CDC_PROTOCOL_VERSION;
   JsonArray modifiers = response["supportedModifiers"].to<JsonArray>();
   modifiers.add("CTRL");
   modifiers.add("ALT");
