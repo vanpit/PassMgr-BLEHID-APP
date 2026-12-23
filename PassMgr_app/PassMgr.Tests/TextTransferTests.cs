@@ -52,6 +52,28 @@ public class TextTransferTests
             s.Type == QuickActionStepType.Text ? s.Text : s.Key == "TAB" ? "\t" : "\n"));
 
     [Theory]
+    [InlineData(4, 1)]
+    [InlineData(256, 1)]
+    [InlineData(2220, 9)]
+    public void MaxBatchesBase64WithinBleLimitsWithoutChangingContents(int length, int expectedChunks)
+    {
+        var payload = Convert.ToBase64String(Enumerable.Range(0, length / 4 * 3)
+            .Select(i => (byte)i).ToArray());
+        var capabilities = new TextTransferCapabilities(4, 256, 32, 480,
+            new HashSet<string> { "ENTER" }, new HashSet<string>(), false, 5000)
+        {
+            MaxKeysPerChunk = 256
+        };
+        var parsed = TextTransfer.AppendEnter(TextShortcutParser.Parse(payload, false), payload.Length);
+        var chunks = TextTransfer.Prepare(parsed, capabilities);
+        Assert.Equal(expectedChunks + 1, chunks.Count);
+        Assert.Equal(payload, Reconstruct(chunks.Take(expectedChunks)));
+        Assert.Equal("ENTER", Assert.Single(chunks[^1].Steps).Key);
+        Assert.All(chunks, chunk => Assert.InRange(
+            Protocol.TextCommand(uint.MaxValue, chunk.Steps, capabilities.Extension).Length, 1, 480));
+    }
+
+    [Theory]
     [InlineData(7, 1)]
     [InlineData(20, 1)]
     [InlineData(600, 30)]

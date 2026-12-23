@@ -1432,10 +1432,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             $"Negotiated extension=1.{_protocolExtensionMinor}, keys={_supportedKeys.Count}, " +
             $"modifiers={_supportedModifiers.Count}, shortcuts={_supportsShortcuts}, " +
             $"inlineText={_supportsInlineText}, fragmentation={_supportsFragmentation}, maxBytes={_maxAssembledCommandBytes}");
-        var restoreInterval = TextPreferences.GetInt("restore_" + identifier.ToUpperInvariant(), 0);
-        if (restoreInterval != 0)
+        var restoreInterval = TextPreferences.GetInt("restore_" + identifier.ToUpperInvariant(), -1);
+        if (restoreInterval >= 0)
         {
-            if (_keyIntervalMs != restoreInterval)
+            if (intervals.Supports(restoreInterval) && _keyIntervalMs != restoreInterval)
                 await SetTypingIntervalAsync(gatt, command, callback, restoreInterval, token);
             SavePendingInterval(identifier, null);
         }
@@ -2166,9 +2166,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (_run is null || _sending || _gatt is null || _command is null || !_ready ||
                 !string.Equals(expectedDeviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Dongiel jest niedostępny albo trwa inna sekwencja.");
-            if (intervalMs < _keyIntervalCapabilities.MinimumMs ||
-                intervalMs > _keyIntervalCapabilities.MaximumMs || intervalMs > 50 ||
-                intervalMs < 5 || intervalMs % 5 != 0)
+            if (!_keyIntervalCapabilities.Supports(intervalMs) || intervalMs > 50 || intervalMs % 5 != 0)
                 throw new ArgumentException($"Dongiel obsługuje opóźnienie od {_keyIntervalCapabilities.MinimumMs} " +
                     $"do {_keyIntervalCapabilities.MaximumMs} ms; suwak używa wartości 5–50 ms co 5 ms.");
             if (!_operations.Contains("setConfig"))
@@ -2181,11 +2179,18 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                 ? new HashSet<string>(_supportedKeys, StringComparer.Ordinal)
                 : new HashSet<string>(new[] { "ENTER", "TAB" }, StringComparer.Ordinal);
             capabilities = new TextTransferCapabilities(extension, maxTextBytes, maxActions, maxBytes, keys,
-                new HashSet<string>(_supportedModifiers, StringComparer.Ordinal), _supportsShortcuts, _maxDelayMs);
+                new HashSet<string>(_supportedModifiers, StringComparer.Ordinal), _supportsShortcuts, _maxDelayMs)
+            {
+                // In MAX the dongle checks STOP between key actions, so avoid
+                // a full BLE write/ACK round trip for every 20 characters.
+                MaxKeysPerChunk = intervalMs == 0 && _operations.Contains("cancel")
+                    ? QuickActionRules.MaximumTextBytes : TextTransfer.MaximumKeysPerChunk
+            };
             gatt = _gatt;
             command = _command;
             callback = _callbacks ?? throw new InvalidOperationException("Brak obsługi połączenia BLE.");
-            previousInterval = _keyIntervalMs;
+            previousInterval = _keyIntervalCapabilities.Supports(_keyIntervalMs)
+                ? _keyIntervalMs : _keyIntervalCapabilities.DefaultMs;
             _sending = true;
         }
 
@@ -2206,7 +2211,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
                     var previousWasDelay = false;
                     await TextTransfer.SendAsync(chunks, async chunk =>
                     {
-                        if (!firstChunk && !previousWasDelay) await Task.Delay(intervalMs, cancellationToken);
+                        if (!firstChunk && !previousWasDelay && intervalMs > 0)
+                            await Task.Delay(intervalMs, cancellationToken);
                         firstChunk = false;
                         previousWasDelay = chunk.Steps.Count == 1 && chunk.Steps[0].Type == QuickActionStepType.Delay;
                         cancellationToken.ThrowIfCancellationRequested();

@@ -23,6 +23,19 @@ public class ProtocolTests
     }
 
     [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("\"true\"", false)]
+    public async Task MaxRequiresAnExplicitBooleanCapability(string advertised, bool expected)
+    {
+        var result = await Protocol.ReadKeyIntervalCapabilitiesAsync(_ => Task.FromResult<string?>(
+            $$"""{"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":5,"defaultKeyIntervalMs":50,"maxKeyIntervalMs":500,"supportsMaxSpeed":{{advertised}}}"""));
+        Assert.Equal(expected, result.Supports(0));
+        Assert.False(result.Supports(1));
+        Assert.True(result.Supports(5));
+    }
+
+    [Theory]
     [InlineData("""{"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":"5","defaultKeyIntervalMs":50,"maxKeyIntervalMs":500}""")]
     [InlineData("""{"ok":true,"code":"keyIntervalCapabilities","minKeyIntervalMs":55,"defaultKeyIntervalMs":50,"maxKeyIntervalMs":500}""")]
     [InlineData("""{"ok":false,"code":"busy"}""")]

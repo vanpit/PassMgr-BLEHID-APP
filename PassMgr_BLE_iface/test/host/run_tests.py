@@ -50,7 +50,7 @@ def main():
             section("class ServerCallbacks", "class CommandCallbacks"),
             section("bool rxNotificationReady()", "const char* connectionState()"),
             section("class CommandCallbacks", "class EventCallbacks"),
-            section("void finishTyping(", "void initializeDisplay("),
+            section("bool maxSpeedJob = false;", "void initializeDisplay("),
             section("void activatePairingMode()", "}  // namespace"),
         ]
     )

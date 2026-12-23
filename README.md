@@ -30,7 +30,7 @@ oknie komputera.
   układu klawiatury US.
 - **Szuflada Wyślij tekst:** import przez Androidowe **Udostępnij** lub
   schowek, biblioteka tekstów zapisywana w szyfrowanym sejfie, opcjonalny
-  ENTER na końcu i zapamiętywany odstęp od 5 ms na zgodnym donglu. Polskie
+  ENTER na końcu i zapamiętywany odstęp od 5 ms lub MAX (0 ms), jeśli dongiel go obsługuje. Polskie
   znaki wymagają obsługi prawego Alt i układu Polski programisty (lub
   zgodnego). Zobacz [instrukcję szuflady](./PassMgr_app/README.md#wyślij-tekst)
   oraz [format makr `{{@SRT:...}}`](./PassMgr_app/shortcuts.md#polski).
@@ -172,7 +172,7 @@ password into the computer's active window.
   keyboard layout.
 - **Send text drawer:** import via Android **Share** or the clipboard, save
   reusable text in the encrypted vault, optionally press ENTER at the end,
-  and remember a key interval as low as 5 ms on compatible dongles. Polish
+  and remember a key interval as low as 5 ms or MAX (0 ms), when supported by the dongle. Polish
   characters require Right Alt support and the Polish (Programmers) layout
   or an equivalent. See the [drawer guide](./PassMgr_app/README.md#wyślij-tekst)
   (Polish) and the [`{{@SRT:...}}` macro format](./PassMgr_app/shortcuts.md#english).

@@ -189,7 +189,7 @@ void testKeyIntervalConfig() {
                            std::to_string(interval) + "}";
     const uint16_t before = keyIntervalMs.load();
     callback.onWrite(&characteristic, info);
-    if (interval >= 5 && interval <= 500) {
+    if (interval == 0 || (interval >= 5 && interval <= 500)) {
       assert(events.back() == "config_updated");
       assert(keyIntervalMs.load() == interval);
     } else {
@@ -208,27 +208,27 @@ void testKeyIntervalConfig() {
   assert(keyIntervalMs.load() == 50);
 }
 
-void testFiveMillisecondScheduling() {
+void testPacedScheduling(uint16_t interval) {
   reset();
-  keyIntervalMs = 5;
+  keyIntervalMs = interval;
   clockMs = UINT32_MAX - 2;
   auto doc = readJson(R"({"sequence":[{"text":"ab"},{"key":"TAB"},{"shortcut":{"modifiers":["RALT"],"key":"A"}}]})");
   handleTypeRequest(doc, 42);
   processTyping();
   assert(keyboard.writes == std::vector<uint8_t>({'a'}));
-  clockMs += 4;
+  clockMs += interval - 1;
   processTyping();
   assert(keyboard.writes.size() == 1);
   ++clockMs;
   processTyping();
   assert(keyboard.writes == std::vector<uint8_t>({'a', 'b'}));
-  clockMs += 4;
+  clockMs += interval - 1;
   processTyping();
   assert(keyboard.writes.size() == 2);
   ++clockMs;
   processTyping();
   assert(keyboard.writes == std::vector<uint8_t>({'a', 'b', KEY_TAB}));
-  clockMs += 4;
+  clockMs += interval - 1;
   processTyping();
   assert(keyboard.reports.empty());
   ++clockMs;
@@ -236,6 +236,84 @@ void testFiveMillisecondScheduling() {
   assert(keyboard.reports.size() == 1);
   assert(keyboard.reports[0].modifiers == 0x40 && keyboard.reports[0].keys[0] == 0x04);
   assert(!hasActiveJob && events.back() == "completed");
+}
+
+void testMaxSpeedTyping() {
+  reset();
+  keyIntervalMs = 0;
+  auto doc = readJson(R"({"sequence":[{"text":"aabA+/="},{"key":"TAB"},{"delay":5},{"shortcut":{"modifiers":["RALT"],"key":"A"}},{"key":"ENTER"}]})");
+  handleTypeRequest(doc, 42);
+  while (processTyping()) {}
+  assert(hasActiveJob && keyboard.writes.empty());
+  assert(keyboard.reports.size() == 13);
+  assert(keyboard.reports[0].keys[0] == 4 && keyboard.reports[1].keys[0] == 0);
+  assert(keyboard.reports[2].keys[0] == 4 && keyboard.reports[3].keys[0] == 5);
+  assert(keyboard.reports[4].keys[0] == 0 && keyboard.reports[5].modifiers == 2);
+  assert(keyboard.reports[6].modifiers == 2 && keyboard.reports[6].keys[0] == 0x2e);
+  assert(keyboard.reports[11].keys[0] == 0x2b && keyboard.reports[12].keys[0] == 0);
+  clockMs += 4;
+  assert(!processTyping() && keyboard.reports.size() == 13);
+  ++clockMs;
+  assert(processTyping());
+  assert(keyboard.reports[13].modifiers == 0x40 && keyboard.reports[13].keys[0] == 4);
+  assert(processTyping());
+  assert(keyboard.reports[15].keys[0] == 0x28 && keyboard.reports[16].keys[0] == 0);
+  assert(!processTyping() && events.back() == "completed");
+
+  reset();
+  keyIntervalMs = 0;
+  doc = readJson(R"({"sequence":[{"text":"Aab"}]})");
+  handleTypeRequest(doc, 43);
+  assert(processTyping());
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  characteristic.value = R"({"v":1,"id":1,"op":"cancel"})";
+  callback.onWrite(&characteristic, info);
+  assert(events.back() == "cancel_requested");
+  keyboard.failReport = true; // Initial key-up did not complete.
+  assert(!processTyping() && events.back() == "cancelled" && hidReleasePending);
+  keyboard.failReport = false;
+  assert(!processTyping() && !hidReleasePending);
+  assert(keyboard.reports.size() == 3);
+  assert(keyboard.reports.back().modifiers == 0 && keyboard.reports.back().keys[0] == 0);
+}
+
+void testMaxSpeedBase64Payload() {
+  for (const auto& pattern : {std::string{"YWFh"}, std::string{"aaaa"}}) {
+    for (const int length : {4, 256, 2220}) {
+      reset();
+      keyIntervalMs = 0;
+      JsonDocument doc;
+      auto sequence = doc["sequence"].to<JsonArray>();
+      std::string expected;
+      for (int i = 0; i < length; i += 4) expected += pattern;
+      for (int i = 0; i < length; i += 256) {
+        auto action = sequence.add<JsonObject>();
+        action["text"] = expected.substr(i, 256);
+      }
+      handleTypeRequest(doc, 42);
+      int progress = 0;
+      while (processTyping()) ++progress;
+      assert(progress == length && events.back() == "completed");
+      assert(clockMs == 0); // Fake time: verifies scheduling, not throughput.
+      std::string received;
+      uint8_t previousKey = 0;
+      for (const auto& report : keyboard.reports) {
+        const auto usage = report.keys[0];
+        if (usage && usage != previousKey) {
+          if (report.modifiers == 0 && usage == 0x04) received += 'a';
+          else if (report.modifiers == 0 && usage == 0x0b) received += 'h';
+          else if (report.modifiers == 2 && usage == 0x1c) received += 'Y';
+          else if (report.modifiers == 2 && usage == 0x1a) received += 'W';
+          else if (report.modifiers == 2 && usage == 0x09) received += 'F';
+          else assert(false);
+        }
+        previousKey = usage;
+      }
+      assert(received == expected && previousKey == 0);
+    }
+  }
 }
 
 void testLegacyAndValidation() {
@@ -1107,6 +1185,7 @@ void testKeyIntervalCapabilities() {
   auto response = readJson(lastJson);
   assert(response["id"].as<uint32_t>() == UINT32_MAX);
   assert(response["ok"].as<bool>());
+  assert(response["supportsMaxSpeed"].as<bool>());
   assert(response["minKeyIntervalMs"].is<uint16_t>());
   assert(response["minKeyIntervalMs"].as<uint16_t>() == 5);
   assert(response["defaultKeyIntervalMs"].is<uint16_t>());
@@ -2006,7 +2085,7 @@ void testCdcLoggingSetting() {
   assert(!deviceSettings.cdcDiagnosticsEnabled() && deviceSettings.current().usbVid == 4444);
   command(R"({"v":1,"id":4294967295,"op":"deviceSettingsGet","group":"pairing"})");
   auto reply = readJson(lastJson);
-  assert(reply["firmwareVersion"] == "0.2.0");
+  assert(reply["firmwareVersion"] == kFirmwareVersion);
   assert(reply["cdcProtocolVersion"] == "1.4");
   assert(reply["settings"]["cdcDiagnosticsEnabled"] == false && lastJson.size() <= 480);
   assert(!logUsbCdc("disabled"));
@@ -2304,7 +2383,9 @@ void testLcdTypingPresentation() {
 int main() {
   assert(keyIntervalMs.load() == 50);
   testKeyIntervalConfig();
-  testFiveMillisecondScheduling();
+  for (const uint16_t interval : {5, 10, 50}) testPacedScheduling(interval);
+  testMaxSpeedTyping();
+  testMaxSpeedBase64Payload();
   testLegacyAndValidation();
   testMixedExecution();
   testAllKeys();

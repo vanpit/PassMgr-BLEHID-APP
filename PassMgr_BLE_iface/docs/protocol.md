@@ -148,6 +148,9 @@ the `rxCapabilities` operation directly. Other numeric limits are reported by
 
 The reply has `code:"keyIntervalCapabilities"` and numeric fields
 `minKeyIntervalMs:5`, `defaultKeyIntervalMs:50`, and `maxKeyIntervalMs:500`.
+The optional boolean `supportsMaxSpeed:true` advertises support for the
+additional value 0 ms; absent or false means clients must not send 0.
+The minimum above applies to nonzero intervals.
 Request an ATT MTU of at least 483 before using this operation. To keep the
 existing `info` and `capabilities` responses within their size limits, the
 operation is not listed in `info.operations`; clients can probe it directly
@@ -229,7 +232,7 @@ The separate `pairing` group contains:
 | `cdcDiagnosticsEnabled` | boolean | `false` | not required |
 
 The pairing read response also includes the independent `firmwareVersion`
-field (`"0.2.0"`). Older firmware may omit both this field and
+field (e.g. `"0.2.1"`). Older firmware may omit both this field and
 `cdcDiagnosticsEnabled`. Missing persisted settings default to `false` after
 an upgrade. The CDC setting takes effect immediately after a successful NVS
 write. Disabling it drops unstarted diagnostic lines and completes any partially
@@ -407,8 +410,10 @@ credential data.
 
 Sets the delay between consecutive HID key actions in milliseconds. The
 default is **50 ms**, matching the proof of concept. Accepted range:
-5–500 ms, inclusive. The setting is runtime-only and returns to 50 ms after a
-reboot.
+5–500 ms, inclusive, plus 0 ms when advertised by `keyIntervalCapabilities`.
+At 0 ms, consecutive keys wait for USB report completion but add no pacing
+delay. Explicit sequence delays still apply. The setting is runtime-only and
+returns to 50 ms after a reboot.
 
 ### `type`
 

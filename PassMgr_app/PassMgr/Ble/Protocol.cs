@@ -53,7 +53,11 @@ public static class Protocol
             maximum.ValueKind != JsonValueKind.Number || !maximum.TryGetInt32(out var max) ||
             min < 1 || min > defaultMs || defaultMs > max || max > ushort.MaxValue)
             throw new InvalidOperationException("Nieprawidłowa odpowiedź keyIntervalCapabilities.");
-        return new KeyIntervalCapabilities(min, defaultMs, max);
+        return new KeyIntervalCapabilities(min, defaultMs, max)
+        {
+            SupportsMaxSpeed = root.TryGetProperty("supportsMaxSpeed", out var supportsMaxSpeed) &&
+                supportsMaxSpeed.ValueKind == JsonValueKind.True
+        };
     }
 
     public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers,

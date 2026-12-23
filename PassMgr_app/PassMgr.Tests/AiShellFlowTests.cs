@@ -196,18 +196,20 @@ public sealed class AiShellFlowTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 0)]
-    [InlineData(false, 1)]
-    [InlineData(true, 1)]
-    public Task SendsOneEnterAndContinuesOnlyAfterCommit(bool drawerEnter, int shellIndex) => _session.Dispatch(async () =>
+    [InlineData(false, 0, 25)]
+    [InlineData(true, 0, 25)]
+    [InlineData(false, 1, 25)]
+    [InlineData(true, 1, 25)]
+    [InlineData(false, 0, 0)]
+    [InlineData(false, 1, 0)]
+    public Task SendsOneEnterAndContinuesOnlyAfterCommit(bool drawerEnter, int shellIndex, int intervalMs) => _session.Dispatch(async () =>
     {
         await using var server = new FakeLmStudio { BlockSecondResponse = true };
         using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
-        var ble = new FakeAiBle();
+        var ble = new FakeAiBle { IntervalCapabilities = new(5, 50, 500) { SupportsMaxSpeed = true } };
         var vm = new MainViewModel(vault, ble, null)
         {
-            Unlocked = true, AiShellServerAddress = server.Address, TextDelay = 25,
+            Unlocked = true, AiShellServerAddress = server.Address, TextDelay = intervalMs,
             AppendEnterOnSend = drawerEnter, AiShellKindIndex = shellIndex
         };
         await vm.OpenAiShellAsync();
@@ -225,7 +227,7 @@ public sealed class AiShellFlowTests : IDisposable
             .GetField("_aiShellSession", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
         Assert.Equal(AiShellSession.State.WaitingForEot, session.CurrentState);
         Assert.Equal(2, ble.Transfers.Count);
-        Assert.All(ble.Intervals, interval => Assert.Equal(25, interval));
+        Assert.All(ble.Intervals, interval => Assert.Equal(intervalMs, interval));
         var enter = Assert.Single(ble.Transfers[1].Items);
         Assert.Equal(QuickActionStepType.Key, enter.Step.Type);
         Assert.Equal("ENTER", enter.Step.Key);

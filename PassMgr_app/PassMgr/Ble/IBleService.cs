@@ -18,6 +18,12 @@ public sealed record RxReadChunk(uint TransferId, int Offset, byte[] Data, int N
 
 public sealed record KeyIntervalCapabilities(int MinimumMs, int DefaultMs, int MaximumMs)
 {
+    public bool SupportsMaxSpeed { get; init; }
+
+    public bool Supports(int intervalMs) => intervalMs == 0
+        ? SupportsMaxSpeed
+        : intervalMs >= MinimumMs && intervalMs <= MaximumMs;
+
     public static KeyIntervalCapabilities Legacy { get; } = new(10, 50, 500);
 }
 

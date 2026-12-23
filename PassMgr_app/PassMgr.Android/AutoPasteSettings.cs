@@ -27,7 +27,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         get
         {
             var value = _preferences.GetInt(TextDelaySettingName, 10);
-            return value is >= 5 and <= 50 && value % 5 == 0 ? value : 10;
+            return value is >= 0 and <= 50 && value % 5 == 0 ? value : 10;
         }
     }
 

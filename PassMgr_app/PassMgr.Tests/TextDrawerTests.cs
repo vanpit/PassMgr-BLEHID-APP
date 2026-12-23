@@ -498,6 +498,27 @@ public class TextDrawerTests
         Assert.Equal(new[] { 5, 10 }, ble.Intervals);
     }
 
+    [Fact]
+    public async Task MaxIsRestoredOnlyForACapableDongle()
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var settings = new MemoryAutoPasteSettings();
+        var ble = new FakeBle { KeyIntervalCapabilities = new(5, 50, 500) { SupportsMaxSpeed = true } };
+        var vm = new MainViewModel(vault, ble, null, autoPasteSettings: settings)
+        {
+            DrawerText = "text", TextDelay = 0
+        };
+        Assert.Equal("0 ms", vm.TextDelayLabel);
+        await vm.SendDrawerTextAsync();
+        Assert.Equal(new[] { 0 }, ble.Intervals);
+
+        var legacy = new MainViewModel(vault, new FakeBle(), null, autoPasteSettings: settings);
+        Assert.Equal(10, legacy.TextDelayMinimum);
+        Assert.Equal(10, legacy.TextDelay);
+        Assert.Equal(0, settings.TextDelay);
+        Assert.Equal(0, new MainViewModel(vault, ble, null, autoPasteSettings: settings).TextDelay);
+    }
+
     private sealed class FakeBle : IBleService
     {
         public ParsedTextTransfer? Sent { get; private set; }

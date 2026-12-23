@@ -8,7 +8,10 @@ namespace PassMgr.Ble;
 
 public sealed record TextTransferChunk(IReadOnlyList<QuickActionStep> Steps, int SourceLength);
 public sealed record TextTransferCapabilities(int Extension, int MaxTextBytes, int MaxActions, int MaxCommandBytes,
-    IReadOnlySet<string> Keys, IReadOnlySet<string> Modifiers, bool SupportsShortcuts, int MaxDelayMs);
+    IReadOnlySet<string> Keys, IReadOnlySet<string> Modifiers, bool SupportsShortcuts, int MaxDelayMs)
+{
+    public int MaxKeysPerChunk { get; init; } = TextTransfer.MaximumKeysPerChunk;
+}
 
 public static class TextTransfer
 {
@@ -43,7 +46,8 @@ public static class TextTransfer
     public static IReadOnlyList<TextTransferChunk> Prepare(ParsedTextTransfer parsed,
         TextTransferCapabilities capabilities, CancellationToken cancellationToken = default)
     {
-        if (capabilities.MaxTextBytes < 1 || capabilities.MaxActions < 1 || capabilities.MaxCommandBytes < 1)
+        if (capabilities.MaxTextBytes < 1 || capabilities.MaxActions < 1 || capabilities.MaxCommandBytes < 1 ||
+            capabilities.MaxKeysPerChunk < 1)
             throw new ArgumentException("Dongiel zgłosił nieprawidłowe limity.");
         foreach (var item in parsed.Items)
         {
@@ -93,7 +97,7 @@ public static class TextTransfer
                     candidate.Add(step);
                 var textSteps = candidate.Where(s => s.Type == QuickActionStepType.Text).ToArray();
                 var candidateKeys = keys + (step.Type == QuickActionStepType.Delay ? 0 : 1);
-                if (candidate.Count <= capabilities.MaxActions && candidateKeys <= MaximumKeysPerChunk &&
+                if (candidate.Count <= capabilities.MaxActions && candidateKeys <= capabilities.MaxKeysPerChunk &&
                     textSteps.Length <= 1 && (textSteps.Length == 0 || textSteps[0].Text.Length <= capabilities.MaxTextBytes) &&
                     Protocol.TextCommand(uint.MaxValue, candidate, capabilities.Extension).Length <= capabilities.MaxCommandBytes)
                 {

@@ -4,7 +4,7 @@ PlatformIO firmware for the LilyGo T-Dongle-S3. The Android password manager
 connects over encrypted BLE; the dongle presents as a USB HID keyboard to the
 computer.
 
-Firmware version: **0.2.0**. BLE protocol: **1.0**; protocol extension and
+Firmware version: **0.2.1**. BLE protocol: **1.0**; protocol extension and
 USB CDC protocol: **1.4**. These versions are independent.
 
 ## Build and flash
@@ -150,7 +150,9 @@ keyboard actions, Device Settings, and the USB CDC receive channel are specified
 [docs/protocol.md](docs/protocol.md).
 
 The key interval can be set from 5 to 500 ms; it defaults to 50 ms after reboot.
-The `keyIntervalCapabilities` operation reports these numeric limits.
+The `keyIntervalCapabilities` operation reports these numeric limits and
+advertises MAX (0 ms) separately. MAX waits for USB HID report completion
+without adding a key interval; explicit sequence delays still apply.
 
 To send a UTF-8 sample over the active CDC port without entering bootloader
 mode, run `.\scripts\send_usb_rx.ps1` in PowerShell. The script locates the

@@ -245,7 +245,7 @@ public partial class MainViewModel : ViewModelBase
         set
         {
             if (value == _textDelay) return;
-            if (!double.IsFinite(value) || value is < 5 or > 50 || value % 5 != 0 ||
+            if (!double.IsFinite(value) || value is < 0 or > 50 || value % 5 != 0 ||
                 (!_updatingTextDelay && (value < TextDelayMinimum || value > TextDelayMaximum)))
             {
                 OnPropertyChanged();
@@ -431,8 +431,7 @@ public partial class MainViewModel : ViewModelBase
     public double TextProgressPercent => DrawerText.Length == 0 ? 0 : (double)TextSent * 100 / DrawerText.Length;
     public string TextDelayLabel => $"{TextDelay:0} ms";
     public bool TextDelayUnsupported =>
-        TextDelay < (_ble?.KeyIntervalCapabilities.MinimumMs ?? 10) ||
-        TextDelay > (_ble?.KeyIntervalCapabilities.MaximumMs ?? 500);
+        !(_ble?.KeyIntervalCapabilities ?? KeyIntervalCapabilities.Legacy).Supports((int)TextDelay);
     public string TextDelayUnsupportedMessage =>
         $"Dongiel obsługuje interwał {_ble?.KeyIntervalCapabilities.MinimumMs ?? 10}–" +
         $"{_ble?.KeyIntervalCapabilities.MaximumMs ?? 500} ms.";
@@ -971,6 +970,8 @@ public partial class MainViewModel : ViewModelBase
         var minimum = Math.Clamp(((long)capabilities.MinimumMs + 4) / 5 * 5, 5, 50);
         var maximum = Math.Clamp((long)capabilities.MaximumMs / 5 * 5, 5, 50);
         if (minimum > maximum) minimum = maximum;
+        // The negotiated firmware offers 0 ms in addition to the 5 ms grid.
+        if (capabilities.SupportsMaxSpeed && minimum == 5) minimum = 0;
         var widening = minimum < _textDelayMinimum || maximum > _textDelayMaximum;
         _updatingTextDelay = true;
         try

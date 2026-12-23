@@ -4,6 +4,7 @@
 #include <NimBLEDevice.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <keyboardLayout/KeyboardLayout.h>
 #include <esp32-hal-tinyusb.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
@@ -2773,6 +2774,7 @@ void sendKeyIntervalCapabilities(uint32_t requestId) {
   response["id"] = requestId;
   response["ok"] = true;
   response["code"] = "keyIntervalCapabilities";
+  response["supportsMaxSpeed"] = true;
   response["minKeyIntervalMs"] = kMinKeyIntervalMs;
   response["defaultKeyIntervalMs"] = kDefaultKeyIntervalMs;
   response["maxKeyIntervalMs"] = kMaxKeyIntervalMs;
@@ -3227,7 +3229,7 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
         sendResponse(requestId, false, "invalid_interval");
       } else {
         const uint16_t requested = interval.as<uint16_t>();
-        if (requested < kMinKeyIntervalMs || requested > kMaxKeyIntervalMs) {
+        if ((requested != 0 && requested < kMinKeyIntervalMs) || requested > kMaxKeyIntervalMs) {
           sendResponse(requestId, false, "invalid_interval");
         } else {
           keyIntervalMs.store(requested);
@@ -3264,8 +3266,59 @@ class EventCallbacks final : public NimBLECharacteristicCallbacks {
   }
 };
 
+// Only the Arduino loop owns HID typing and the report state. A failed
+// submission/completion may still have reached the host: keep the release
+// pending until USB is usable again, and never start another job before it.
+bool maxSpeedJob = false;
+bool hidReleasePending = false;
+KeyReport heldReport{};
+
+bool releaseMaxKeys() {
+  if (!hidReleasePending) return true;
+  const KeyReport released{};
+  if (!shortcutHid.SendReport(HID_REPORT_ID_KEYBOARD, &released, sizeof(released))) {
+    return false;
+  }
+  hidReleasePending = false;
+  heldReport = {};
+  return true;
+}
+
+bool sendMaxKey(const KeyReport& report, bool standalone) {
+  // A full-state report releases the previous usage while pressing the new
+  // one. Repeated usages (including e.g. 'a' then 'A'), modifier changes and
+  // explicit shortcuts require a separate release first.
+  if (hidReleasePending &&
+      (standalone || heldReport.keys[0] == report.keys[0] ||
+       heldReport.modifiers != report.modifiers) && !releaseMaxKeys()) {
+    return false;
+  }
+  if (cancelRequested.load() || abortTyping.load()) return false;
+  hidReleasePending = true;
+  if (!shortcutHid.SendReport(HID_REPORT_ID_KEYBOARD, &report, sizeof(report))) return false;
+  heldReport = report;
+  return !standalone || releaseMaxKeys();
+}
+
+KeyReport textKeyReport(uint8_t ascii) {
+  KeyReport report{};
+  const uint8_t mapped = ascii < 128 ? KeyboardLayout_en_US[ascii] : 0;
+  if (mapped & SHIFT) report.modifiers |= 0x02;
+  if (mapped & ALT_GR) report.modifiers |= 0x40;
+  const uint8_t usage = mapped & ~(SHIFT | ALT_GR);
+  report.keys[0] = usage == ISO_REPLACEMENT ? ISO_KEY : usage;
+  return report;
+}
+
 void finishTyping(bool success, const char* resultCode) {
-  keyboard.releaseAll();
+  if (maxSpeedJob) {
+    if (!releaseMaxKeys() && success) {
+      success = false;
+      resultCode = "keyboard_write_failed";
+    }
+  } else {
+    keyboard.releaseAll();
+  }
   const uint32_t requestId = activeJob.requestId;
   clearJob(activeJob);
   hasActiveJob = false;
@@ -3295,6 +3348,7 @@ void startNextJob() {
     wipeMemory(&pendingJob, sizeof(pendingJob));
     hasPendingJob = false;
     hasActiveJob = true;
+    maxSpeedJob = keyIntervalMs.load() == 0;
     activeActionIndex = 0;
     activeTextIndex = 0;
     hasTypedKey = false;
@@ -3307,7 +3361,7 @@ void startNextJob() {
   }
 }
 
-void processTyping() {
+bool processTyping() {
   if (abortTyping.exchange(false)) {
     lcdTypingHold = false;
     clearPendingJob();
@@ -3316,7 +3370,7 @@ void processTyping() {
     } else {
       typing.store(false);
     }
-    return;
+    return false;
   }
 
   if (cancelRequested.load()) {
@@ -3330,40 +3384,47 @@ void processTyping() {
         sendResponse(pendingRequestId, false, "cancelled");
       }
     }
-    return;
+    return false;
   }
 
+  if (!hasActiveJob && !releaseMaxKeys()) return false;
+
   if (!connected.load() || !authenticated.load()) {
-    return;
+    return false;
   }
 
   startNextJob();
   if (!hasActiveJob) {
-    return;
+    return false;
   }
 
+  const uint16_t interval = maxSpeedJob ? 0 : keyIntervalMs.load();
   while (activeActionIndex < activeJob.actionCount) {
     const TypeAction action = activeJob.actions[activeActionIndex];
     if (action.kind == ActionKind::Delay) {
       if (!delayActive) {
-        if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
-          return;
+        if (hasTypedKey && millis() - lastKeyAt < interval) {
+          return false;
+        }
+        if (maxSpeedJob && !releaseMaxKeys()) {
+          finishTyping(false, "keyboard_write_failed");
+          return false;
         }
         delayActive = true;
         delayStartedAt = millis();
-        return;
+        return false;
       }
       if (millis() - delayStartedAt < action.delayMs) {
-        return;
+        return false;
       }
       delayActive = false;
       ++activeActionIndex;
       continue;
     }
 
-    if (action.kind == ActionKind::Key && action.key != KEY_LEFT_GUI) {
-      if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
-        return;
+    if (!maxSpeedJob && action.kind == ActionKind::Key && action.key != KEY_LEFT_GUI) {
+      if (hasTypedKey && millis() - lastKeyAt < interval) {
+        return false;
       }
       keyboard.write(action.key);
       lastKeyAt = millis();
@@ -3373,8 +3434,8 @@ void processTyping() {
     }
 
     if (action.kind == ActionKind::Shortcut || action.kind == ActionKind::Key) {
-      if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
-        return;
+      if (hasTypedKey && millis() - lastKeyAt < interval) {
+        return false;
       }
       KeyReport report{};
       report.modifiers = action.modifiers;
@@ -3389,15 +3450,19 @@ void processTyping() {
       } else {
         report.keys[0] = action.key == '0' ? 0x27 : 0x2c;
       }
-      const bool sent = shortcutHid.SendReport(HID_REPORT_ID_KEYBOARD, &report, sizeof(report));
-      keyboard.releaseAll();
+      const bool sent = maxSpeedJob
+          ? sendMaxKey(report, true)
+          : shortcutHid.SendReport(HID_REPORT_ID_KEYBOARD, &report, sizeof(report));
+      if (!maxSpeedJob) keyboard.releaseAll();
       if (!sent) {
+        if (maxSpeedJob && (cancelRequested.load() || abortTyping.load())) return false;
         finishTyping(false, "keyboard_write_failed");
-        return;
+        return false;
       }
       lastKeyAt = millis();
       hasTypedKey = true;
       ++activeActionIndex;
+      if (maxSpeedJob) return true;
       continue;
     }
 
@@ -3405,26 +3470,35 @@ void processTyping() {
                        : action.kind == ActionKind::Password ? activeJob.password
                        : action.kind == ActionKind::CustomText ? activeJob.customText
                        : activeJob.inlineText + action.textOffset;
-    const size_t textLength = strlen(text);
-    if (activeTextIndex >= textLength) {
+    if (text[activeTextIndex] == '\0') {
       activeTextIndex = 0;
       ++activeActionIndex;
       continue;
     }
-    if (hasTypedKey && millis() - lastKeyAt < keyIntervalMs.load()) {
-      return;
+    if (hasTypedKey && millis() - lastKeyAt < interval) {
+      return false;
     }
-    if (keyboard.write(static_cast<uint8_t>(text[activeTextIndex])) == 0) {
+    const uint8_t character = static_cast<uint8_t>(text[activeTextIndex]);
+    bool sent;
+    if (maxSpeedJob) {
+      const KeyReport report = textKeyReport(character);
+      sent = report.keys[0] != 0 && sendMaxKey(report, false);
+    } else {
+      sent = keyboard.write(character) != 0;
+    }
+    if (!sent) {
+      if (maxSpeedJob && (cancelRequested.load() || abortTyping.load())) return false;
       finishTyping(false, "keyboard_write_failed");
-      return;
+      return false;
     }
     ++activeTextIndex;
     lastKeyAt = millis();
     hasTypedKey = true;
-    return;
+    return maxSpeedJob;
   }
 
   finishTyping(true, "completed");
+  return false;
 }
 
 void initializeDisplay() {
@@ -3693,9 +3767,8 @@ void loop() {
       getCpuFrequencyMhz() != kCpuActiveMhz) {
     ensureActiveCpu();
   }
-  if (getCpuFrequencyMhz() == kCpuActiveMhz) {
-    processTyping();
-  }
+  const bool maxSpeedProgress =
+      (getCpuFrequencyMhz() == kCpuActiveMhz || hidReleasePending) && processTyping();
   serviceBootButton();
   servicePairingMode();
   updateLcdPower();
@@ -3709,5 +3782,7 @@ void loop() {
     lastDisplayUpdate = now;
     displayStatus();
   }
-  delay(1);
+  // Successful MAX iterations already wait on USB completion. Keep the
+  // normal yielding path for idle, explicit delays and USB failures.
+  if (!maxSpeedProgress) delay(1);
 }

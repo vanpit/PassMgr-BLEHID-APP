@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -28,6 +29,23 @@ extern "C" esp_err_t __real_nvs_flash_init() { return mockNvsInitResult; }
 #define KEY_END 0xD5
 #define KEY_F1 0xC2
 #define KEY_F10 0xCB
+
+// Only the US-layout entries used by MAX host tests. Production uses Arduino's table.
+constexpr uint8_t SHIFT = 0x80, ALT_GR = 0x40, ISO_REPLACEMENT = 0x32, ISO_KEY = 0x64;
+constexpr auto KeyboardLayout_en_US = [] {
+  std::array<uint8_t, 128> map{};
+  map['a'] = 0x04;
+  map['b'] = 0x05;
+  map['A'] = SHIFT | 0x04;
+  map['Y'] = SHIFT | 0x1c;
+  map['W'] = SHIFT | 0x1a;
+  map['F'] = SHIFT | 0x09;
+  map['h'] = 0x0b;
+  map['+'] = SHIFT | 0x2e;
+  map['/'] = 0x38;
+  map['='] = 0x2e;
+  return map;
+}();
 
 struct KeyReport {
   uint8_t modifiers{};
