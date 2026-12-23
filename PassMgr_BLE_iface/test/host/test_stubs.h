@@ -93,7 +93,7 @@ bool mockCriticalAvailable = true;
 #define pdTRUE 1
 #define CONFIG_TINYUSB_CDC_TX_BUFSIZE 64
 #define log_e(...) ((void)0)
-int typeTransferMutex = 0;
+int typeTransferMutex = 1;
 int cpuMutex = 0;
 constexpr int LOW = 0, HIGH = 1;
 constexpr int INPUT_PULLUP = 2;
@@ -113,6 +113,9 @@ constexpr int TFT_GREEN = 4, TFT_RED = 5, TFT_DARKGREY = 6;
 struct DisplayMock {
   std::string text;
   void fillScreen(int) { text.clear(); }
+  void fillRect(int, int, int, int, int) {}
+  int16_t width() { return 160; }
+  int16_t textWidth(const char* label) { return static_cast<int16_t>(strlen(label) * 6); }
   void setTextSize(int) {}
   void setTextColor(int, int) {}
   void setCursor(int, int) {}
@@ -129,8 +132,10 @@ void drawPairingScreen(uint32_t) {
 }
 void disableUsbRxOnDisconnect();
 bool mockRxMutexBusy = false;
+int mockBootBusyMutex = -1;
 int xSemaphoreTake(int handle, int timeout) {
-  return handle == 2 && timeout == 0 && mockRxMutexBusy ? 0 : pdTRUE;
+  return timeout == 0 && (handle == mockBootBusyMutex || (handle == 2 && mockRxMutexBusy))
+      ? 0 : pdTRUE;
 }
 void xSemaphoreGive(int) {}
 int usbRxMutex = 2;

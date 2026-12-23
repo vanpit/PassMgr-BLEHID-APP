@@ -78,13 +78,12 @@ if ($Upload) {
     if ($LASTEXITCODE -ne 0) {
         throw "Wgrywanie firmware'u nie powiodło się (kod $LASTEXITCODE)."
     }
-    $python = Join-Path $env:USERPROFILE '.platformio\penv\Scripts\python.exe'
-    $esptool = Join-Path $env:USERPROFILE '.platformio\packages\tool-esptoolpy\esptool.py'
-    if (-not (Test-Path -LiteralPath $python) -or -not (Test-Path -LiteralPath $esptool)) {
+    $esptool = Join-Path $env:USERPROFILE '.platformio\packages\tool-esptool\esptool.exe'
+    if (-not (Test-Path -LiteralPath $esptool)) {
         throw 'Nie znaleziono narzędzia esptool do uruchomienia wgranego firmware; podłącz dongla ponownie bez BOOT.'
     }
-    & $python $esptool --chip esp32s3 --port $bootPort.PortName `
-        --before no_reset --after watchdog_reset run
+    & $esptool --chip esp32s3 --port $bootPort.PortName `
+        --before no-reset --after watchdog-reset run
     $restartExitCode = $LASTEXITCODE
     $timer.Restart()
     $runtime = @()

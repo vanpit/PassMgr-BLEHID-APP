@@ -46,6 +46,29 @@ public class CdcDiagnosticsTests
         Assert.Contains("protocolLines: niedostępne", report);
         Assert.Contains("Status: utrata odpowiedzi", report);
         Assert.Contains("droppedLogs: 5", report);
+        Assert.Contains("Szczegóły odmowy: niedostępne", report);
+    }
+
+    [Theory]
+    [InlineData(4100u, 5u, "Nie sprawdzono warunków", "koniec sesji CDC w trakcie ramki")]
+    [InlineData(0u, 0u, "Brak zapisanej odmowy BUSY", "nie została ustawiona")]
+    public async Task ReportDecodesBootDiagnostics(uint mask, uint cause, string outcome, string source)
+    {
+        var report = await CdcDiagnostics.ReadReportAsync((section, _) =>
+        {
+            var fields = section == 5
+                ? $",\"bootBusyMask\":{mask},\"bootBusySession\":72,\"bootUnsafeCause\":{cause}" : "";
+            return Task.FromResult($"{{\"v\":1,\"ok\":true,\"code\":\"cdcDiagnostics\",\"section\":{section},\"sections\":8{fields}}}");
+        }, "test", DateTimeOffset.Now, CancellationToken.None);
+
+        Assert.Contains(outcome, report);
+        Assert.Contains(source, report);
+        if (mask != 0)
+        {
+            Assert.Contains("sesja CDC 72", report);
+            Assert.Contains("mutex transferu zajęty", report);
+            Assert.Contains("zatrzaśnięta blokada usbRxBootUnsafe", report);
+        }
     }
 
     [Fact]
