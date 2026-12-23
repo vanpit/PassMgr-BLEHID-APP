@@ -3858,9 +3858,6 @@ public sealed partial class InputSchemeButtonViewModel : ObservableObject
         operation.Type == InputSchemeOperationType.OldPassword && !_entry.HasPreviousPassword);
     public double ButtonSize => _owner.InputSchemeButtonSize;
     public double IconSize => Math.Round(ButtonSize * 0.48, 1);
-    public IBrush BackgroundBrush => CanExecute
-        ? new SolidColorBrush(Color.Parse(Scheme.BackgroundColor))
-        : new SolidColorBrush(Color.Parse("#24364D"));
     public InputSchemeButtonViewModel(MainViewModel owner, VaultEntry entry, InputScheme scheme)
     {
         _owner = owner;
@@ -3870,7 +3867,6 @@ public sealed partial class InputSchemeButtonViewModel : ObservableObject
     public void Refresh()
     {
         OnPropertyChanged(nameof(CanExecute));
-        OnPropertyChanged(nameof(BackgroundBrush));
     }
     [RelayCommand]
     private void Execute() => _owner.PrepareScheme(_entry, Scheme);

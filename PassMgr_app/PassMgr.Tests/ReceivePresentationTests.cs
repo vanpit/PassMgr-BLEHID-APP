@@ -116,7 +116,7 @@ public sealed class ReceivePresentationTests : IDisposable
             window.UpdateLayout();
             var texts = view.GetVisualDescendants().OfType<TextBlock>().ToArray();
             var title = texts.Single(text => text.Text == "PassMgr");
-            var version = texts.Single(text => text.Text == "0.8.6");
+            var version = texts.Single(text => text.Text == "0.8.7");
             var header = Assert.IsType<StackPanel>(title.Parent);
             Assert.Equal(11, version.FontSize);
             Assert.NotEqual(((ISolidColorBrush)title.Foreground!).Color, ((ISolidColorBrush)version.Foreground!).Color);
@@ -271,11 +271,11 @@ public sealed class ReceivePresentationTests : IDisposable
             var iconPosition = icon.TranslatePoint(new Point(), enter)!.Value;
             Assert.InRange(Math.Abs(iconPosition.X + 12 - enter.Bounds.Width / 2), 0, 1);
             Assert.InRange(Math.Abs(iconPosition.Y + 12 - enter.Bounds.Height / 2), 0, 1);
-            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, Color.Parse("#36D6BD"));
-            Assert.Equal(Color.Parse("#24364D"), ((ISolidColorBrush)enter.Background!).Color);
+            Assert.Equal(Assert.IsAssignableFrom<ILinearGradientBrush>(braces.Background).GradientStops[2].Color, Color.Parse(light ? "#36D6BD" : "#8F9DFF"));
+            Assert.Equal(Color.Parse(light ? "#E6EEF7" : "#1C284D"), Assert.IsAssignableFrom<ILinearGradientBrush>(enter.Background).GradientStops[2].Color);
             vm.AppendEnterOnSend = true;
             window.UpdateLayout();
-            Assert.Equal(((ISolidColorBrush)braces.Background!).Color, ((ISolidColorBrush)enter.Background!).Color);
+            Assert.Equal(Assert.IsAssignableFrom<ILinearGradientBrush>(braces.Background).GradientStops[2].Color, Assert.IsAssignableFrom<ILinearGradientBrush>(enter.Background).GradientStops[2].Color);
             vm.Busy = true;
             Assert.False(enter.IsEnabled);
             return true;
@@ -304,7 +304,7 @@ public sealed class ReceivePresentationTests : IDisposable
             var toggleSize = toggle.Bounds.Size;
             Assert.Contains("Odbiór wyłączony, bufor zawiera dane", AutomationProperties.GetName(inbox));
             Assert.True(vm.ReceiveIndicatorHasData);
-            Assert.Equal(Color.Parse("#A9BCD0"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#B3C0D7"), ((ISolidColorBrush)icon.Stroke!).Color);
 
             await vm.ToggleReceiveAsync();
             window.UpdateLayout();
@@ -312,12 +312,12 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.False(vm.ReceiveIndicatorActiveWithData);
             Assert.Contains("Odbiór włączony, bufor pusty", AutomationProperties.GetName(inbox));
             Assert.Contains("active", icon.Classes);
-            Assert.Equal(Color.Parse("#60A5FA"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#82D1F6"), ((ISolidColorBrush)icon.Stroke!).Color);
             Assert.Contains("receive-stop", toggle.Classes);
             Assert.Equal("Wyłącz odbiór", vm.ReceiveToggleText);
             Assert.Equal(toggleSize, toggle.Bounds.Size);
             var presenter = toggle.GetVisualDescendants().OfType<ContentPresenter>().First(p => p.Name == "PART_ContentPresenter");
-            Assert.Equal(Color.Parse("#FB7185"), ((ISolidColorBrush)presenter.Background!).Color);
+            Assert.Equal(Color.Parse("#FB7185"), Assert.IsAssignableFrom<ILinearGradientBrush>(presenter.Background).GradientStops[2].Color);
 
             ble.Emit(new RxEvent("rxReceiving", 1, 4, null, null));
             Dispatcher.UIThread.RunJobs();
@@ -331,7 +331,7 @@ public sealed class ReceivePresentationTests : IDisposable
             Assert.True(vm.ReceiveIndicatorActiveWithData);
             Assert.Contains("bufor zawiera dane", AutomationProperties.GetName(inbox));
             Assert.Contains("has-data", icon.Classes);
-            Assert.Equal(Color.Parse("#36D6BD"), ((ISolidColorBrush)icon.Stroke!).Color);
+            Assert.Equal(Color.Parse("#8F9DFF"), ((ISolidColorBrush)icon.Stroke!).Color);
 
             ble.Emit(new RxEvent("rxError", null, null, null, "timeout"));
             Dispatcher.UIThread.RunJobs();

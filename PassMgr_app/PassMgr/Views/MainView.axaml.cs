@@ -834,6 +834,7 @@ public partial class MainView : UserControl
         _quickActionHold = new CancellationTokenSource();
         _pressedQuickAction = action;
         _longPressTriggered = false;
+        border.Classes.Add("held");
         e.Pointer.Capture(border);
         var token = _quickActionHold.Token;
         try
@@ -857,12 +858,14 @@ public partial class MainView : UserControl
         var shouldRun = _pressedQuickAction == action && !_longPressTriggered;
         _quickActionHold?.Cancel();
         _pressedQuickAction = null;
+        border.Classes.Remove("held");
         e.Pointer.Capture(null);
         if (shouldRun) _ = vm.RunQuickActionAsync(action);
     }
 
     private void QuickActionCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
+        if (sender is Border border) border.Classes.Remove("held");
         _quickActionHold?.Cancel();
         _pressedQuickAction = null;
     }

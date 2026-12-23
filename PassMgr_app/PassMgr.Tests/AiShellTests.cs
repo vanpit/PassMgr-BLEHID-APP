@@ -189,10 +189,10 @@ public class AiShellTests
             typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
             var colors = new System.Collections.Generic.Dictionary<string, (string Label, string Body)>
             {
-                ["user"] = ("#60A5FA", "#F1F5F9"), ["model"] = ("#C4B5FD", "#F1F5F9"),
-                ["technical"] = ("#A9BCD0", "#F1F5F9"), ["status"] = ("#A9BCD0", "#F1F5F9"),
-                ["command"] = ("#FFF7ED", "#FFFFFF"), ["result"] = ("#36D6BD", "#F1F5F9"),
-                ["error"] = ("#FB7185", "#F1F5F9")
+                ["user"] = ("#82D1F6", "#F1F4FC"), ["model"] = ("#CCBFFF", "#F1F4FC"),
+                ["technical"] = ("#B3C0D7", "#F1F4FC"), ["status"] = ("#B3C0D7", "#F1F4FC"),
+                ["command"] = ("#FFF7ED", "#FFFFFF"), ["result"] = ("#86DEC9", "#F1F4FC"),
+                ["error"] = ("#FB7185", "#F1F4FC")
             };
             foreach (var kind in colors.Keys) vm.AiShellMessages.Add(new AiShellMessage(kind, "body-" + kind));
             var view = new MainView { DataContext = vm };
