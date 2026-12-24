@@ -11,6 +11,7 @@
 #include <esp_system.h>
 #include "device_settings.h"
 #include "firmware_version.h"
+#include "led_status.h"
 #include "bond_management.h"
 #include "cdc_tx_guard.h"
 #include "boot_trace.h"
@@ -172,6 +173,8 @@ uint32_t typeTransferLastActivityMs = 0;
 StaticSemaphore_t usbRxMutexStorage;
 SemaphoreHandle_t usbRxMutex = nullptr;
 std::atomic<bool> usbRxEnabled{false};
+std::atomic<bool> ledAiShell{false};
+std::atomic<bool> ledReceivingBody{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
 std::atomic<bool> usbRxSessionEnded{false};
 std::atomic<bool> usbRxOverflow{false};
@@ -820,6 +823,11 @@ void sendUsbRxAck(size_t totalBytes, uint32_t session = usbCdcSession.load()) {
 
 void sendUsbRxNak(const char* reason, uint32_t session = usbCdcSession.load()) {
   ++usbCdcNaks;
+  if ((deviceSettings.led() & led_status::kEnabled) &&
+      (strcmp(reason, "TIMEOUT") == 0 || strcmp(reason, "OVERFLOW") == 0 ||
+       strcmp(reason, "INVALID_HEADER") == 0 || strcmp(reason, "INVALID_LENGTH") == 0)) {
+    led_status::communicationError();
+  }
   char line[64];
   const int length = snprintf(line, sizeof(line),
                               "PASSMGR-RX-NAK 1 %s\n", reason);
@@ -846,6 +854,7 @@ bool usbRxTransferAccepted(uint32_t transferId, size_t totalBytes,
 void clearUsbRxParserLocked() {
   wipeMemory(usbRxHeader, sizeof(usbRxHeader));
   usbRxHeaderLength = 0;
+  if (usbRxParserState == UsbRxParserState::Body) ledReceivingBody.store(false);
   usbRxParserState = UsbRxParserState::Header;
   usbRxExpectedBytes = 0;
   usbRxReceivedBytes = 0;
@@ -872,6 +881,7 @@ void clearUsbRxLocked() {
   usbRxPendingBytes = 0;
   usbRxPendingCrc32 = 0;
   if (usbRxParserState == UsbRxParserState::Body) {
+    ledReceivingBody.store(false);
     usbRxParserState = UsbRxParserState::DiscardBody;
     usbRxDiscardOnly = true;
     usbRxTransferId = 0;
@@ -1215,6 +1225,7 @@ void processUsbRxByte(uint8_t byte, uint32_t now) {
             }
             usbRxTransferId = usbRxNextTransferId;
             usbRxParserState = UsbRxParserState::Body;
+            ledReceivingBody.store(true);
             usbRxCrc32 = 0xffffffffU;
             eventType = "rxReceiving";
             eventTransferId = usbRxTransferId;
@@ -2641,6 +2652,7 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
   if (group == JsonString("usb")) groupName = "usb";
   else if (group == JsonString("bootloader")) groupName = "bootloader";
   else if (group == JsonString("pairing")) groupName = "pairing";
+  else if (group == JsonString("led")) groupName = "led";
   if (groupName == nullptr) {
     sendResponse(requestId, false, "invalid_settings_group");
     return;
@@ -2659,6 +2671,10 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
       response["firmwareVersion"] = kFirmwareVersion;
       response["cdcProtocolVersion"] = PASSMGR_USB_CDC_PROTOCOL_VERSION;
     }
+    if (strcmp(groupName, "led") == 0) {
+      response["ledStatusSupported"] =
+          (deviceSettings.led() & led_status::kConfirmed) && led_status::available();
+    }
     device_settings::encode(response["settings"].to<JsonObject>(), deviceSettings.current(),
                             groupName);
     sendJson(response);
@@ -2673,6 +2689,7 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
       sendResponse(requestId, false, "invalid_settings");
       return;
     }
+    if (group == JsonString("led") && candidate.ledEnabled) candidate.ledConfirmed = true;
     if (!deviceSettings.save(candidate)) {
       sendResponse(requestId, false, "settings_storage_error");
       return;
@@ -2692,6 +2709,21 @@ void handleDeviceSettings(JsonDocument& request, uint32_t requestId, const char*
   response["group"] = groupName;
   response["restartRequired"] = deviceSettings.restartRequired();
   sendJson(response);
+}
+
+void handleLedStatus(JsonDocument& request, uint32_t requestId, const char* operation) {
+  if (!eventsSubscribed.load()) return;
+  if (!(deviceSettings.led() & led_status::kConfirmed) || !led_status::available()) {
+    sendResponse(requestId, false, "led_unavailable");
+  } else if (strcmp(operation, "ledIdentify") == 0) {
+    led_status::identify();
+    sendResponse(requestId, true, "led_identifying");
+  } else if (!request["active"].is<bool>()) {
+    sendResponse(requestId, false, "invalid_led_state");
+  } else {
+    ledAiShell.store(request["active"].as<bool>());
+    sendResponse(requestId, true, "led_ai_shell");
+  }
 }
 
 void sendInfo(uint32_t requestId) {
@@ -2790,6 +2822,11 @@ void sendMacroCapabilities(uint32_t requestId) {
   response["protocolExtensionVersion"] = "1.4";
   response["firmwareVersion"] = kFirmwareVersion;
   response["cdcProtocolVersion"] = PASSMGR_USB_CDC_PROTOCOL_VERSION;
+  if (negotiatedMtu.load() >= device_settings::kMinSettingsMtu) {
+    response["ledStatusConfigurable"] = true;
+    if ((deviceSettings.led() & led_status::kConfirmed) && led_status::available())
+      response["ledStatusSupported"] = true;
+  }
   JsonArray modifiers = response["supportedModifiers"].to<JsonArray>();
   modifiers.add("CTRL");
   modifiers.add("ALT");
@@ -3061,6 +3098,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     }
     authenticated.store(false);
     connected.store(false);
+    ledAiShell.store(false);
     negotiatedMtu.store(23);
     connectionWasBonded.store(false);
     eventsSubscribed.store(false);
@@ -3175,6 +3213,12 @@ class CommandCallbacks final : public NimBLECharacteristicCallbacks {
 
     if (strcmp(operation, "cdcDiagnostics") == 0 && !bootloaderRequested.load()) {
       handleUsbCdcDiagnostics(request, requestId, mtu);
+      clearPayload(payload);
+      return;
+    }
+    if (!bootloaderRequested.load() &&
+        (strcmp(operation, "ledIdentify") == 0 || strcmp(operation, "ledAiShell") == 0)) {
+      handleLedStatus(request, requestId, operation);
       clearPayload(payload);
       return;
     }
@@ -3330,6 +3374,10 @@ void finishTyping(bool success, const char* resultCode) {
   lcdTypingEndedMs = millis();
   typing.store(false);
   cancelRequested.store(false);
+  if (!success && (deviceSettings.led() & led_status::kEnabled) &&
+      strcmp(resultCode, "keyboard_write_failed") == 0) {
+    led_status::communicationError();
+  }
 
   if (strcmp(resultCode, "disconnected") != 0 &&
       connected.load() && authenticated.load()) {
@@ -3775,6 +3823,34 @@ void loop() {
 
   static uint32_t lastDisplayUpdate = 0;
   const uint32_t now = millis();
+  const uint16_t ledSettings = deviceSettings.led();
+  static bool ledWasConfirmed = false;
+  static bool previousAiTransfer = false;
+  if ((ledSettings & led_status::kConfirmed) || ledWasConfirmed) {
+    ledWasConfirmed = true;
+    if (ledSettings & led_status::kEnabled) {
+      // A short frame can start and finish within one loop iteration.
+      static uint32_t observedAcks = 0, cdcPulseStart = 0;
+      static bool cdcPulse = false;
+      const bool bleConnected = connected.load();
+      const bool aiShell = bleConnected && ledAiShell.load();
+      const uint32_t acks = usbCdcAcks.load();
+      if (!aiShell || !previousAiTransfer) {
+        cdcPulse = false;
+      } else if (acks != observedAcks) {
+        cdcPulseStart = now;
+        cdcPulse = true;
+      }
+      previousAiTransfer = aiShell;
+      observedAcks = acks;
+      cdcPulse = cdcPulse && now - cdcPulseStart < 60;
+      led_status::service(now, ledSettings, {bleConnected, pairingModeActive.load(), aiShell,
+          typing.load(), usbRxEnabled.load(), cdcPulse || ledReceivingBody.load()});
+    } else {
+      previousAiTransfer = false;
+      led_status::service(now, ledSettings, {});
+    }
+  }
   const bool showTyping = lcdShowsTyping(now);
   const bool lcdTypingChanged = lcdNotice == LcdNotice::None && !pairingModeActive.load() &&
                                 showTyping != (lastDisplayedState == 3);

@@ -97,6 +97,13 @@ std::atomic<uint32_t> bondDisconnectStartedMs{0};
 std::atomic<uint16_t> bondDisconnectHandle{UINT16_MAX};
 std::atomic<uint16_t> negotiatedMtu{517};
 device_settings::Store deviceSettings;
+namespace led_status {
+bool mockAvailable = true;
+unsigned mockIdentifications = 0, mockErrors = 0;
+bool available() { return mockAvailable; }
+void identify() { ++mockIdentifications; }
+void communicationError() { ++mockErrors; }
+}
 bool mockSecure = true;
 uint16_t mockMtu = 517;
 std::atomic<uint16_t> connectionHandle{1};
@@ -232,6 +239,7 @@ uint32_t typeTransferId = 0;
 size_t typeTransferExpectedBytes = 0, typeTransferReceivedBytes = 0;
 uint32_t typeTransferLastActivityMs = 0;
 std::atomic<bool> usbRxEnabled{false};
+std::atomic<bool> ledAiShell{false}, ledReceivingBody{false};
 std::atomic<bool> usbRxDrainBeforeEnable{false};
 std::atomic<bool> usbRxSessionEnded{false};
 std::atomic<bool> usbRxOverflow{false};

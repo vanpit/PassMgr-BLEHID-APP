@@ -85,6 +85,14 @@ def main():
         ]
         subprocess.run(command, cwd=temp, check=True)
         subprocess.run([str(temp / "test_cdc_guard.exe")], cwd=temp, check=True)
+        command = command[:-3] + [
+            str(Path(__file__).with_name("test_led.cpp")),
+            str(ROOT / "src" / "led_status.cpp"),
+            f"/Fe:{temp / 'test_led.exe'}",
+        ]
+        subprocess.run(command, cwd=temp, check=True)
+        subprocess.run([str(temp / "test_led.exe")], cwd=temp, check=True)
+        subprocess.run([str(temp / "test_led.exe"), "fail"], cwd=temp, check=True)
 
 
 if __name__ == "__main__":

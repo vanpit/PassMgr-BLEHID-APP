@@ -156,6 +156,8 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool BootloaderLocked { get; set; }
     [ObservableProperty] public partial bool PairingLocked { get; set; }
     [ObservableProperty] public partial bool CdcDiagnosticsEnabled { get; set; }
+    [ObservableProperty] public partial bool LedStatusEnabled { get; set; }
+    [ObservableProperty] public partial int LedBrightness { get; set; } = 10;
     [ObservableProperty] public partial bool DeviceScanRunning { get; private set; }
     [ObservableProperty] public partial bool DeviceSearchCompleted { get; private set; }
     [ObservableProperty] public partial string ScreenCaptureSettingsError { get; private set; } = "";
@@ -527,6 +529,9 @@ public partial class MainViewModel : ViewModelBase
         !DeviceSettingsLoading && !DeviceSettingsSaving && !BondDeleteRunning;
     public bool CanEditCdcDiagnostics => CanEditDeviceSettings && _deviceSettingsSnapshot?.CdcDiagnosticsEnabled is not null;
     public bool CdcDiagnosticsUnavailable => _deviceSettingsSnapshot is not null && _deviceSettingsSnapshot.CdcDiagnosticsEnabled is null;
+    public bool LedSettingsVisible => _deviceSettingsSnapshot?.Led is not null;
+    public bool CanIdentifyDongle => _deviceSettingsSnapshot?.Led?.Supported == true &&
+        !DeviceSettingsLoading && !DeviceSettingsSaving && !BondDeleteRunning;
     public string SettingsFirmwareVersion => "Wersja firmware: " + (_deviceSettingsSnapshot?.FirmwareVersion ?? "niedostępna");
     public bool HasDeviceSettingsChanges => _deviceSettingsSnapshot is not null &&
         DeviceManagementProtocol.TryParseUsbId(UsbVidText, out var vid) &&
@@ -534,7 +539,9 @@ public partial class MainViewModel : ViewModelBase
         (vid != _deviceSettingsSnapshot.UsbVid || pid != _deviceSettingsSnapshot.UsbPid ||
          BootloaderLocked != _deviceSettingsSnapshot.BootloaderLocked ||
          PairingLocked != _deviceSettingsSnapshot.PairingLocked ||
-         (_deviceSettingsSnapshot.CdcDiagnosticsEnabled is bool enabled && CdcDiagnosticsEnabled != enabled));
+         (_deviceSettingsSnapshot.CdcDiagnosticsEnabled is bool enabled && CdcDiagnosticsEnabled != enabled) ||
+         (_deviceSettingsSnapshot.Led is { } led &&
+          (LedStatusEnabled != led.Enabled || LedBrightness != led.Brightness)));
     public bool CanSaveDeviceSettings => CanEditDeviceSettings && HasDeviceSettingsChanges &&
         string.IsNullOrEmpty(DeviceSettingsValidationMessage);
     public bool CanRetryDeviceSettingsRead => DeviceSettingsOpen && !DeviceSettingsLoading &&
@@ -676,8 +683,11 @@ public partial class MainViewModel : ViewModelBase
         Connected = _ble.IsConnected;
         _ble.StateChanged += (message, connected) => Dispatcher.UIThread.Post(() =>
         {
+            var wasConnected = Connected;
             Status = message;
             Connected = connected;
+            if (connected && !wasConnected && AiShellOpen)
+                _ = UpdateAiShellLedAsync(_aiShellDeviceId, true);
             if (!connected)
             {
                 if (AiShellOpen)
@@ -904,6 +914,8 @@ public partial class MainViewModel : ViewModelBase
     partial void OnBootloaderLockedChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnPairingLockedChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnCdcDiagnosticsEnabledChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnLedStatusEnabledChanged(bool value) => RefreshDeviceSettingsState();
+    partial void OnLedBrightnessChanged(int value) => RefreshDeviceSettingsState();
     partial void OnDeviceSettingsLoadingChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnDeviceSettingsSavingChanged(bool value) => RefreshDeviceSettingsState();
     partial void OnBondDeleteRunningChanged(bool value) => RefreshDeviceSettingsState();
@@ -1178,6 +1190,7 @@ public partial class MainViewModel : ViewModelBase
             }
             if (!Unlocked || !_ble.IsReady) return;
             AiShellOpen = true;
+            _ = UpdateAiShellLedAsync(deviceId, true);
             AiShellDongleConnected = _ble.IsReady;
             AiShellConnected = false;
             AiShellLlmError = false;
@@ -1345,6 +1358,7 @@ public partial class MainViewModel : ViewModelBase
             _aiShellSessionCts = null;
             _aiShellCts = null;
             AiShellOpen = false;
+            _ = UpdateAiShellLedAsync(deviceId, false);
             lifetime?.Cancel();
             _aiCommandApproval = null;
             AiShellAwaitingCommandApproval = false;
@@ -1390,6 +1404,14 @@ public partial class MainViewModel : ViewModelBase
             _aiReceiverCleanup = ReleaseAiShellReceiverAsync(deviceId);
         }
         return Task.CompletedTask;
+    }
+
+    private async Task UpdateAiShellLedAsync(string? deviceId, bool active)
+    {
+        if (_ble is null || deviceId is null ||
+            !string.Equals(deviceId, _ble.ActiveDeviceId, StringComparison.OrdinalIgnoreCase)) return;
+        try { await _ble.SetAiShellLedAsync(deviceId, active); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"AI Shell LED: {ex.Message}"); }
     }
 
     private async Task ReleaseAiShellReceiverAsync(string? deviceId)
@@ -3542,7 +3564,8 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             changes = DeviceManagementProtocol.GetChanges(_deviceSettingsSnapshot,
-                UsbVidText, UsbPidText, BootloaderLocked, PairingLocked, CdcDiagnosticsEnabled);
+                UsbVidText, UsbPidText, BootloaderLocked, PairingLocked, CdcDiagnosticsEnabled,
+                LedStatusEnabled, LedBrightness);
         }
         catch (ArgumentException ex)
         {
@@ -3557,6 +3580,8 @@ public partial class MainViewModel : ViewModelBase
         var previousBootloaderLocked = BootloaderLocked;
         var previousPairingLocked = PairingLocked;
         var previousCdcDiagnosticsEnabled = CdcDiagnosticsEnabled;
+        var previousLedStatusEnabled = LedStatusEnabled;
+        var previousLedBrightness = LedBrightness;
         var completed = 0;
         var restartRequired = _deviceSettingsSnapshot.RestartRequired;
         DeviceSettingsSaving = true;
@@ -3592,6 +3617,8 @@ public partial class MainViewModel : ViewModelBase
                 BootloaderLocked = previousBootloaderLocked;
                 PairingLocked = previousPairingLocked;
                 CdcDiagnosticsEnabled = previousCdcDiagnosticsEnabled;
+                LedStatusEnabled = previousLedStatusEnabled;
+                LedBrightness = previousLedBrightness;
                 SetDeviceSettingsMessage($"{saveStatus} Zapis nie został w pełni zakończony: {ex.Message} " +
                     "Odczytano stan dongla; możesz ponowić zapis.",
                     OperationMessageKind.Error);
@@ -3609,6 +3636,25 @@ public partial class MainViewModel : ViewModelBase
         finally { DeviceSettingsSaving = false; }
     }
 
+    [RelayCommand]
+    private async Task IdentifyDongleAsync()
+    {
+        if (!CanIdentifyDongle || _ble is null || _settingsDeviceId is not { } deviceId)
+            return;
+        try
+        {
+            await _ble.IdentifyDongleAsync(deviceId);
+            if (DeviceSettingsOpen && _settingsDeviceId == deviceId)
+                SetDeviceSettingsMessage("Dongiel miga przez 10 s.", OperationMessageKind.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (DeviceSettingsOpen && _settingsDeviceId == deviceId)
+                SetDeviceSettingsMessage(ex.Message, OperationMessageKind.Error);
+        }
+    }
+
     private void ApplyDeviceSettingsSnapshot(DeviceSettingsSnapshot snapshot, bool preserveDraft)
     {
         _deviceSettingsSnapshot = snapshot;
@@ -3619,6 +3665,8 @@ public partial class MainViewModel : ViewModelBase
             BootloaderLocked = snapshot.BootloaderLocked;
             PairingLocked = snapshot.PairingLocked;
             CdcDiagnosticsEnabled = snapshot.CdcDiagnosticsEnabled ?? false;
+            LedStatusEnabled = snapshot.Led?.Enabled ?? false;
+            LedBrightness = snapshot.Led?.Brightness ?? 10;
         }
         RefreshDeviceSettingsState();
     }
@@ -3628,6 +3676,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanEditDeviceSettings));
         OnPropertyChanged(nameof(CanEditCdcDiagnostics));
         OnPropertyChanged(nameof(CdcDiagnosticsUnavailable));
+        OnPropertyChanged(nameof(LedSettingsVisible));
+        OnPropertyChanged(nameof(CanIdentifyDongle));
         OnPropertyChanged(nameof(SettingsFirmwareVersion));
         OnPropertyChanged(nameof(HasDeviceSettingsChanges));
         OnPropertyChanged(nameof(CanSaveDeviceSettings));

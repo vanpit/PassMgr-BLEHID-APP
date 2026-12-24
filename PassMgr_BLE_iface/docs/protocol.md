@@ -306,6 +306,44 @@ is also logged to CDC when available. Release BOOT and reconnect USB to apply
 defaults. This does not erase bonds or enter the bootloader; holding BOOT while
 plugging in instead enters the ROM bootloader.
 
+### Optional LED status (firmware 0.2.2)
+
+This is an additive capability; protocol, EXT and CDC versions remain unchanged.
+`macroCapabilities` advertises `ledStatusConfigurable: true` on firmware
+supporting provisioning with ATT MTU ≥ 483. If the hardware has been confirmed
+and no LED driver failure is latched, it also advertises
+`ledStatusSupported: true`. Missing flags mean false. Do not query or write
+the LED settings group unless configurable; do not send LED actions unless
+supported. After saving settings, read the group again for current support.
+
+`deviceSettingsGet` with `"group":"led"` returns `settings.ledEnabled`
+(default `false`), `settings.ledBrightness` (integer, 1–100; default 10) and
+top-level `ledStatusSupported` (boolean). `deviceSettingsSet` supports either
+or both settings and applies without a restart:
+
+```json
+{"v":1,"id":20,"op":"deviceSettingsSet","group":"led","settings":{"ledEnabled":true,"ledBrightness":10}}
+```
+
+Enabling status on a verified APA102 board confirms the hardware in NVS.
+Turning status off does not clear confirmation, so identification remains
+available. A device settings reset clears confirmation and restores defaults.
+Neither writing an unchanged value nor a transient LED event writes NVS.
+
+```json
+{"v":1,"id":21,"op":"ledIdentify"}
+{"v":1,"id":22,"op":"ledAiShell","active":true}
+{"v":1,"id":23,"op":"ledAiShell","active":false}
+```
+
+These authenticated, subscribed commands reply `led_identifying` (10 s,
+including with ordinary status disabled) or `led_ai_shell`. No LED operation
+is started if the reply is `led_unavailable`; `ledAiShell` requires a boolean
+`active` or returns `invalid_led_state`. The app sends AI Shell entry/exit only
+on session changes and restores entry if the same pinned dongle reconnects
+while the shell is open. The flag is cleared on BLE disconnect or restart.
+Unsupported or failed LED commands do not change HID/RX ownership or data.
+
 ### Bond Management (EXT 1.4)
 
 This module is independent of Device Settings. It requires the existing

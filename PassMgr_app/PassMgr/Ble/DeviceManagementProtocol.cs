@@ -17,7 +17,10 @@ public sealed record DeviceSettingsSnapshot(
     public bool BootloaderLocked => !RemoteBootloaderEnabled;
     public bool? CdcDiagnosticsEnabled { get; init; }
     public string? FirmwareVersion { get; init; }
+    public LedStatusSettings? Led { get; init; }
 }
+
+public sealed record LedStatusSettings(bool Enabled, int Brightness, bool Supported);
 
 public sealed record BondedBleDevice(string BondId, string Address, string? Name, bool Current)
 {
@@ -105,6 +108,13 @@ public static class DeviceManagementProtocol
                 Writable = writable,
                 RestartRequired = restartRequired
             },
+            "led" => current with
+            {
+                Led = new LedStatusSettings(ReadBoolean(settings, "ledEnabled"),
+                    ReadLedBrightness(settings), ReadBoolean(response, "ledStatusSupported")),
+                Writable = writable,
+                RestartRequired = restartRequired
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(expectedGroup), expectedGroup, "Nieznana grupa ustawień.")
         };
     }
@@ -115,7 +125,9 @@ public static class DeviceManagementProtocol
         string usbPidText,
         bool bootloaderLocked,
         bool pairingLocked,
-        bool cdcDiagnosticsEnabled = false)
+        bool cdcDiagnosticsEnabled = false,
+        bool ledEnabled = false,
+        int ledBrightness = 10)
     {
         if (!TryParseUsbId(usbVidText, out var usbVid))
             throw new ArgumentException("VID musi być czterocyfrową wartością HEX z zakresu 0001–FFFE.", nameof(usbVidText));
@@ -147,6 +159,15 @@ public static class DeviceManagementProtocol
             changes.Add(new DeviceSettingsWrite("pairing", pairingValues));
         }
 
+        if (saved.Led is { } led)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(ledBrightness, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(ledBrightness, 100);
+            var ledValues = new Dictionary<string, object>(StringComparer.Ordinal);
+            if (ledEnabled != led.Enabled) ledValues.Add("ledEnabled", ledEnabled);
+            if (ledBrightness != led.Brightness) ledValues.Add("ledBrightness", ledBrightness);
+            if (ledValues.Count > 0) changes.Add(new DeviceSettingsWrite("led", ledValues));
+        }
         return changes;
     }
 
@@ -268,6 +289,13 @@ public static class DeviceManagementProtocol
         }
 
         return (ushort)number;
+    }
+
+    private static int ReadLedBrightness(JsonElement settings)
+    {
+        if (!TryReadInt(settings, "ledBrightness", out var brightness) || brightness is < 1 or > 100)
+            throw new InvalidOperationException("Dongiel zwrócił nieprawidłową jasność LED.");
+        return brightness;
     }
 
     private static bool ReadBoolean(JsonElement source, string property)

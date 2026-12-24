@@ -71,6 +71,29 @@ public sealed class AiShellFlowTests : IDisposable
     }, CancellationToken.None);
 
     [Fact]
+    public Task LedModeFollowsThePinnedShellAcrossReconnectAndIgnoresLedFailure() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var ble = new FakeAiBle { FailLed = true };
+        var vm = new MainViewModel(vault, ble, null) { Unlocked = true };
+        await vm.OpenAiShellAsync();
+        Assert.True(vm.AiShellOpen);
+        Assert.Equal("legacy", ble.PinnedDevice);
+        Assert.Equal([("legacy", true)], ble.LedChanges);
+
+        ble.Disconnect();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (vm.Connected) await Task.Delay(10, deadline.Token);
+        ble.Reconnect();
+        while (ble.LedChanges.Count < 2) await Task.Delay(10, deadline.Token);
+        Assert.Equal(0, ble.UnpinCount);
+        await vm.CloseAiShellAsync();
+        Assert.Equal([("legacy", true), ("legacy", true), ("legacy", false)], ble.LedChanges);
+        Assert.False(vm.AiShellOpen);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
     public Task InvalidMetadataDoesNotBlockConversation() => _session.Dispatch(async () =>
     {
         await using var server = new FakeLmStudio { MetadataResponse = "invalid json" };
@@ -1503,6 +1526,13 @@ public sealed class AiShellFlowTests : IDisposable
         public bool BlockRead { get; set; }
         public bool BlockDisable { get; set; }
         public bool FailDisable { get; set; }
+        public bool FailLed { get; init; }
+        public List<(string, bool)> LedChanges { get; } = new();
+        public Task SetAiShellLedAsync(string deviceId, bool active, CancellationToken cancellationToken)
+        {
+            LedChanges.Add((deviceId, active));
+            return FailLed ? Task.FromException(new InvalidOperationException("LED unavailable")) : Task.CompletedTask;
+        }
         public string? PinnedDevice { get; private set; }
         public int UnpinCount { get; private set; }
         public bool TryPinActiveDevice(string deviceId)

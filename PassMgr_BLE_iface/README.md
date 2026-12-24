@@ -4,8 +4,48 @@ PlatformIO firmware for the LilyGo T-Dongle-S3. The Android password manager
 connects over encrypted BLE; the dongle presents as a USB HID keyboard to the
 computer.
 
-Firmware version: **0.2.1**. BLE protocol: **1.0**; protocol extension and
+Firmware version: **0.2.2 (YOLO-10)**. BLE protocol: **1.0**; protocol extension and
 USB CDC protocol: **1.4**. These versions are independent.
+
+## Optional RGB status (one firmware image)
+
+Use the same `t-dongle-s3` build for all supported 16 MB T-Dongle-S3 units,
+with or without the RGB LED. The [LILYGO board documentation](https://wiki.lilygo.cc/products/t-dongle-series/t-dongle-s3/#pin-diagram)
+and [schematic](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/schematic/T-Dongle-S3.pdf)
+specify an APA102 with BGR wire order, data on GPIO40, clock on GPIO39 and a
+direct 3.3 V supply. There is no documented revision identifier or switch
+for LED power on this board. A processor revision is not a board revision.
+The firmware does not probe pins or assume that a newly manufactured dongle
+has an LED. T-Dongle-S3 Plus and Dual are not validated by this build.
+
+On a unit with a confirmed APA102, check **Włącz status LED** in that dongle's
+settings in PassMgr 0.8.14 or newer and click **Zapisz**. Leave it unchecked on
+devices without a confirmed LED. Brightness defaults to 10% (range 1–100%);
+dragging the slider edits a draft, and only saving changed values writes NVS.
+After the first successful enable, **Zidentyfikuj dongla** works even if
+ordinary status has since been disabled. A device settings reset clears the
+hardware confirmation. No GPIO or LED SPI resources are initialized on an
+unconfirmed unit.
+
+| Priority | Status | Pattern |
+|---|---|---|
+| 1 | Identify | Cyan, 100 ms on / 100 ms off for 10 s |
+| 2 | Communication error | Red, 3 × 100 ms on with 100 ms gaps |
+| 3 | Pairing | Orange, 125 ms every 500 ms |
+| 4 | AI Shell | Cyan, steady for HID/CDC activity; otherwise two 60 ms pulses 150 ms apart, repeated every 3 s |
+| 5 | HID with USB return enabled | Steady purple |
+| 6 | HID typing | Steady white |
+| 7 | USB return enabled | Purple, 60 ms every 5 s |
+| 8 | BLE connected | Green, 60 ms every 5 s |
+| 9 | Waiting for BLE | Blue, 60 ms every 5 s |
+
+The existing Arduino loop observes transport state, starts each new pattern
+immediately, and queues changed colors on hardware SPI3 (the TFT uses SPI2).
+The observer starts no task, timer, or polling loop of its own. A short
+accepted CDC frame gets a 60 ms activity pulse if it would otherwise be missed
+between loop samples. Disabling status stops pattern updates after the LED is
+off, except during explicit identification. Initialization or driver failure
+disables LED output for the rest of the boot, without stopping normal I/O.
 
 ## Build and flash
 
@@ -78,7 +118,7 @@ start, disconnect and reconnect the dongle without holding BOOT.
 ### Toolchain and local patches
 
 The checked-in LilyGo T-Dongle-S3 profile describes 16 MiB flash without PSRAM.
-The YOLO-9 Release environment (`t-dongle-s3`) uses PlatformIO
+The YOLO-10 Release environment (`t-dongle-s3`) retains the YOLO-9 toolchain: PlatformIO
 **`espressif32@9.0.0`**, **Arduino-ESP32 4.0.0**, **ESP-IDF 6.1.1**, and the S3
 SDK's **TinyUSB 0.21.0**. This replaces the `espressif32@6.12.0` / Arduino 2.x /
 ESP-IDF 4.4 toolchain. Library requirements are TFT_eSPI **2.5.43**,

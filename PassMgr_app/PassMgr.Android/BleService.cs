@@ -1532,6 +1532,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             _supportedKeys = ReadStringSet(caps, "supportedKeys");
             var macros = await Protocol.ReadMacroCapabilitiesAsync(_protocolExtensionMinor,
                 operation => SendOperationAsync(gatt, command, callback, operation, token));
+            callback.LedStatusConfigurable = macros.LedStatusConfigurable;
+            callback.LedStatusSupported = macros.LedStatusConfigurable && macros.LedStatusSupported;
             versions = versions with
             {
                 FirmwareVersion = macros.FirmwareVersion ?? versions.FirmwareVersion,
@@ -1744,6 +1746,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         CancellationToken cancellationToken)
     {
         var session = GetDeviceManagementSession(deviceId, minimumMtu);
+        if (group == "led" && !session.Callback.LedStatusConfigurable)
+            throw new NotSupportedException("Ustawienia LED nie są obsługiwane.");
         var id = NextRequestId();
         var request = new Dictionary<string, object>
         {
@@ -1767,8 +1771,12 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         string deviceId,
         CancellationToken cancellationToken = default)
     {
+        var session = GetDeviceManagementSession(deviceId, DeviceManagementProtocol.DeviceSettingsMinimumMtu);
         var settings = DeviceSettingsSnapshot.Empty;
-        foreach (var group in new[] { "usb", "bootloader", "pairing" })
+        string[] groups = session.Callback.LedStatusConfigurable
+            ? ["usb", "bootloader", "pairing", "led"]
+            : ["usb", "bootloader", "pairing"];
+        foreach (var group in groups)
         {
             var response = await SendDeviceManagementRequestAsync(
                 deviceId, "deviceSettingsGet", DeviceManagementProtocol.DeviceSettingsMinimumMtu,
@@ -1776,7 +1784,41 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             using var document = JsonDocument.Parse(response);
             settings = DeviceManagementProtocol.ReadSettingsGroup(settings, document.RootElement, group);
         }
+        session.Callback.LedStatusSupported = settings.Led?.Supported == true;
         return settings;
+    }
+
+    public async Task IdentifyDongleAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        var session = GetDeviceManagementSession(deviceId, DeviceManagementProtocol.DeviceSettingsMinimumMtu);
+        if (!session.Callback.LedStatusSupported)
+            throw new NotSupportedException("Najpierw zapisz włączenie statusu LED na tym donglu.");
+
+        var id = NextRequestId();
+        var response = await SendRequestAsync(session.Gatt, session.Command, session.Callback,
+            id, JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "ledIdentify" }), cancellationToken);
+        using var document = JsonDocument.Parse(response);
+        if (GetCode(document.RootElement) != "led_identifying")
+            throw new InvalidOperationException("Dongiel nie rozpoczął identyfikacji LED.");
+    }
+
+    public async Task SetAiShellLedAsync(string deviceId, bool active, CancellationToken cancellationToken)
+    {
+        (BluetoothGatt Gatt, BluetoothGattCharacteristic Command, GattCallbacks Callback) session;
+        lock (_sync)
+        {
+            if (!_ready || _callbacks?.LedStatusSupported != true ||
+                !string.Equals(deviceId, _activeDeviceId, StringComparison.OrdinalIgnoreCase))
+                return;
+            session = GetDeviceManagementSession(deviceId, DeviceManagementProtocol.DeviceSettingsMinimumMtu);
+        }
+
+        var id = NextRequestId();
+        var response = await SendRequestAsync(session.Gatt, session.Command, session.Callback,
+            id, JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, op = "ledAiShell", active }), cancellationToken);
+        using var document = JsonDocument.Parse(response);
+        if (GetCode(document.RootElement) != "led_ai_shell")
+            throw new InvalidOperationException("Dongiel nie potwierdził trybu LED AI Shell.");
     }
 
     public async Task<string> ReadCdcDiagnosticsSectionAsync(
@@ -1822,6 +1864,7 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             "usb" => new[] { "usbVid", "usbPid" },
             "bootloader" => new[] { "remoteBootloaderEnabled" },
             "pairing" => new[] { "pairingLocked", "cdcDiagnosticsEnabled" },
+            "led" => new[] { "ledEnabled", "ledBrightness" },
             _ => Array.Empty<string>()
         };
         if (change.Values.Count == 0 || change.Values.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal)))
@@ -1831,6 +1874,10 @@ internal sealed class BleService : Java.Lang.Object, IBleService
             if (value.Key is "usbVid" or "usbPid")
             {
                 if (value.Value is not int id || id is < 1 or > 65534) return false;
+            }
+            else if (value.Key == "ledBrightness")
+            {
+                if (value.Value is not int brightness || brightness is < 1 or > 100) return false;
             }
             else if (value.Value is not bool)
                 return false;
@@ -2551,6 +2598,8 @@ internal sealed class BleService : Java.Lang.Object, IBleService
         private BlePendingConnectionClose? _pendingClose;
         private readonly TaskCompletionSource<bool> _pendingCloseCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BluetoothGatt? Gatt { get; set; }
+        public bool LedStatusConfigurable { get; set; }
+        public volatile bool LedStatusSupported;
         public Exception? DisconnectionError { get; private set; }
         public TaskCompletionSource<bool> Connected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

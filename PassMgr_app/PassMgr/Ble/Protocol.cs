@@ -61,10 +61,11 @@ public static class Protocol
     }
 
     public static async Task<(IReadOnlyList<string> Keys, IReadOnlyList<string> Modifiers,
-        string? FirmwareVersion, string? CdcProtocolVersion)> ReadMacroCapabilitiesAsync(
+        string? FirmwareVersion, string? CdcProtocolVersion,
+        bool LedStatusConfigurable, bool LedStatusSupported)> ReadMacroCapabilitiesAsync(
         int protocolExtensionMinor, Func<string, Task<string>> sendOperation)
     {
-        if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>(), null, null);
+        if (protocolExtensionMinor < 2) return (Array.Empty<string>(), Array.Empty<string>(), null, null, false, false);
 
         // Early firmware 1.2 versions omitted macroCapabilities from info.operations.
         // Query it based on the protocol extension version for backward compatibility.
@@ -90,7 +91,11 @@ public static class Protocol
         var modifiers = root.GetProperty("supportedModifiers").EnumerateArray()
             .Select(m => m.GetString() ?? throw new InvalidOperationException("Nieprawidłowy modyfikator dongla."))
             .ToArray();
-        return (keys, modifiers, ReadVersion("firmwareVersion"), ReadVersion("cdcProtocolVersion"));
+        return (keys, modifiers, ReadVersion("firmwareVersion"), ReadVersion("cdcProtocolVersion"),
+            ReadCapability("ledStatusConfigurable"), ReadCapability("ledStatusSupported"));
+
+        bool ReadCapability(string name) =>
+            root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
         string? ReadVersion(string name) =>
             root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&

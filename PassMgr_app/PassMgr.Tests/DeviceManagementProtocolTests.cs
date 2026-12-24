@@ -6,6 +6,42 @@ namespace PassMgr.Tests;
 public class DeviceManagementProtocolTests
 {
     [Theory]
+    [InlineData("", false, false)]
+    [InlineData(",\"ledStatusConfigurable\":true", true, false)]
+    [InlineData(",\"ledStatusConfigurable\":true,\"ledStatusSupported\":true", true, true)]
+    public async Task NegotiatesLedCapabilitiesWithoutRequiringThem(string fields, bool configurable, bool supported)
+    {
+        var caps = await Protocol.ReadMacroCapabilitiesAsync(4, _ => Task.FromResult(
+            """{"ok":true,"code":"macroCapabilities","supportedKeyRanges":[],"supportedModifiers":[]"""
+            + fields + "}"));
+        Assert.Equal(configurable, caps.LedStatusConfigurable);
+        Assert.Equal(supported, caps.LedStatusSupported);
+    }
+
+    [Fact]
+    public void LedSettingsAreOptionalAndSavedAsOneChangedGroup()
+    {
+        var legacy = new DeviceSettingsSnapshot(0x303A, 0x1001, true, false, true, false);
+        Assert.Empty(DeviceManagementProtocol.GetChanges(legacy, "303A", "1001", false, false,
+            ledEnabled: true, ledBrightness: 30));
+
+        using var document = JsonDocument.Parse("""
+            {"ok":true,"code":"deviceSettings","group":"led","schemaVersion":1,"restartRequired":false,
+             "writable":true,"ledStatusSupported":false,"settings":{"ledEnabled":false,"ledBrightness":10}}
+            """);
+        var saved = DeviceManagementProtocol.ReadSettingsGroup(legacy, document.RootElement, "led");
+        Assert.Equal(new LedStatusSettings(false, 10, false), saved.Led);
+        Assert.Empty(DeviceManagementProtocol.GetChanges(saved, "303A", "1001", false, false));
+        var change = Assert.Single(DeviceManagementProtocol.GetChanges(saved, "303A", "1001", false, false,
+            ledEnabled: true, ledBrightness: 30));
+        Assert.Equal("led", change.Group);
+        Assert.Equal(true, change.Values["ledEnabled"]);
+        Assert.Equal(30, change.Values["ledBrightness"]);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            DeviceManagementProtocol.GetChanges(saved, "303A", "1001", false, false, ledBrightness: 101));
+    }
+
+    [Theory]
     [InlineData("1.3", false)]
     [InlineData("1.4", true)]
     [InlineData("1.5", true)]

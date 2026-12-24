@@ -1140,6 +1140,23 @@
                            IsVisible="{Binding CdcDiagnosticsUnavailable}"
                            Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
 
+                <StackPanel IsVisible="{Binding LedSettingsVisible}" Spacing="8">
+                  <TextBlock Text="Sygnalizacja LED" FontWeight="SemiBold" />
+                  <CheckBox Content="Włącz status LED" IsChecked="{Binding LedStatusEnabled, Mode=TwoWay}"
+                            IsEnabled="{Binding CanEditDeviceSettings}" />
+                  <TextBlock Text="Zaznacz tylko wtedy, gdy dongiel ma diodę RGB APA102."
+                             Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <TextBlock Text="Jasność diody" />
+                    <TextBlock Grid.Column="1" Text="{Binding LedBrightness, StringFormat='{}{0}%'}" />
+                  </Grid>
+                  <Slider Minimum="1" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                          Value="{Binding LedBrightness, Mode=TwoWay}" IsEnabled="{Binding CanEditDeviceSettings}"
+                          AutomationProperties.Name="Jasność diody" />
+                  <Button Content="Zidentyfikuj dongla" Command="{Binding IdentifyDongleCommand}"
+                          IsEnabled="{Binding CanIdentifyDongle}" />
+                </StackPanel>
+
                 <Expander IsExpanded="{Binding BondedDevicesExpanded, Mode=TwoWay}"
                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                   <Expander.Template>

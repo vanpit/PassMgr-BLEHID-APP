@@ -24,7 +24,7 @@ void bootTrace(const char* stage, int result) {
   // The SDK already configures UART0 at 115200 baud. Do not initialize a new
   // UART driver, reconfigure any pins, or depend on the USB controller.
   char line[96];
-  const int length = std::snprintf(line, sizeof(line), "YOLO9 %s rc=%d\r\n", stage, result);
+  const int length = std::snprintf(line, sizeof(line), "YOLO10 %s rc=%d\r\n", stage, result);
   if (length <= 0 || length >= sizeof(line)) return;
 
   const auto* bytes = reinterpret_cast<const uint8_t*>(line);

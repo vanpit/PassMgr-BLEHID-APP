@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "led_status.h"
 
 namespace device_settings {
 
@@ -22,13 +23,17 @@ struct Settings {
   bool remoteBootloaderEnabled;
   bool pairingLocked;
   bool cdcDiagnosticsEnabled;
+  bool ledEnabled;
+  uint8_t ledBrightness;
+  bool ledConfirmed;
 };
 
 constexpr Settings kDefaults = {
     0x303A, 0x1001, "Espressif Systems",
-    "LilyGo T-Dongle S3 (16 MB QD, No PSRAM)", true, false, false};
+    "LilyGo T-Dongle S3 (16 MB QD, No PSRAM)", true, false, false,
+    false, led_status::kDefaultBrightness, false};
 
-enum class FieldType : uint8_t { UsbId, UsbString, Boolean };
+enum class FieldType : uint8_t { UsbId, UsbString, Boolean, Percent };
 struct Field {
   const char* name;
   const char* group;
@@ -48,6 +53,9 @@ constexpr Field kFields[] = {
      offsetof(Settings, pairingLocked), false},
     {"cdcDiagnosticsEnabled", "pairing", FieldType::Boolean,
      offsetof(Settings, cdcDiagnosticsEnabled), false},
+    {"ledEnabled", "led", FieldType::Boolean, offsetof(Settings, ledEnabled), false},
+    {"ledBrightness", "led", FieldType::Percent, offsetof(Settings, ledBrightness), false},
+    {"ledConfirmed", "hardware", FieldType::Boolean, offsetof(Settings, ledConfirmed), false},
 };
 
 inline void* address(Settings& settings, const Field& field) {
@@ -59,6 +67,13 @@ inline const void* address(const Settings& settings, const Field& field) {
 }
 
 inline bool assign(Settings& settings, const Field& field, JsonVariantConst value) {
+  if (field.type == FieldType::Percent) {
+    if (!value.is<uint8_t>()) return false;
+    const uint8_t percent = value.as<uint8_t>();
+    if (percent < 1 || percent > 100) return false;
+    *static_cast<uint8_t*>(address(settings, field)) = percent;
+    return true;
+  }
   if (field.type == FieldType::Boolean) {
     if (!value.is<bool>()) return false;
     *static_cast<bool*>(address(settings, field)) = value.as<bool>();
@@ -90,6 +105,9 @@ inline bool equal(const Settings& a, const Settings& b, bool restartOnly = false
     if (field.type == FieldType::UsbId) {
       if (*static_cast<const uint16_t*>(address(a, field)) !=
           *static_cast<const uint16_t*>(address(b, field))) return false;
+    } else if (field.type == FieldType::Percent) {
+      if (*static_cast<const uint8_t*>(address(a, field)) !=
+          *static_cast<const uint8_t*>(address(b, field))) return false;
     } else if (field.type == FieldType::Boolean) {
       if (*static_cast<const bool*>(address(a, field)) !=
           *static_cast<const bool*>(address(b, field))) return false;
@@ -106,6 +124,8 @@ inline void encode(JsonObject object, const Settings& settings, const char* grou
     if (group != nullptr && strcmp(group, field.group) != 0) continue;
     if (field.type == FieldType::UsbId) {
       object[field.name] = *static_cast<const uint16_t*>(address(settings, field));
+    } else if (field.type == FieldType::Percent) {
+      object[field.name] = *static_cast<const uint8_t*>(address(settings, field));
     } else if (field.type == FieldType::Boolean) {
       object[field.name] = *static_cast<const bool*>(address(settings, field));
     } else {
@@ -143,6 +163,7 @@ class Store {
     remoteBootloaderEnabled_.store(kDefaults.remoteBootloaderEnabled);
     pairingLocked_.store(kDefaults.pairingLocked);
     cdcDiagnosticsEnabled_.store(kDefaults.cdcDiagnosticsEnabled);
+    publishLed(kDefaults);
     writable_ = true;
     repair_ = false;
     future_ = false;
@@ -189,6 +210,7 @@ class Store {
     remoteBootloaderEnabled_.store(candidate.remoteBootloaderEnabled);
     pairingLocked_.store(candidate.pairingLocked);
     cdcDiagnosticsEnabled_.store(candidate.cdcDiagnosticsEnabled);
+    publishLed(candidate);
   }
 
   bool save(const Settings& candidate) {
@@ -210,6 +232,7 @@ class Store {
     remoteBootloaderEnabled_.store(candidate.remoteBootloaderEnabled);
     pairingLocked_.store(candidate.pairingLocked);
     cdcDiagnosticsEnabled_.store(candidate.cdcDiagnosticsEnabled);
+    publishLed(candidate);
     repair_ = false;
     return true;
   }
@@ -236,13 +259,22 @@ class Store {
   bool remoteBootloaderEnabled() const { return remoteBootloaderEnabled_.load(); }
   bool pairingLocked() const { return pairingLocked_.load(); }
   bool cdcDiagnosticsEnabled() const { return cdcDiagnosticsEnabled_.load(); }
+  uint16_t led() const { return led_.load(std::memory_order_relaxed); }
 
  private:
+  void publishLed(const Settings& settings) {
+    led_.store(settings.ledBrightness |
+                   (settings.ledConfirmed ? led_status::kConfirmed : 0) |
+                   (settings.ledConfirmed && settings.ledEnabled ? led_status::kEnabled : 0),
+               std::memory_order_relaxed);
+  }
+
   Settings current_ = kDefaults;
   Settings applied_ = kDefaults;
   std::atomic<bool> remoteBootloaderEnabled_{kDefaults.remoteBootloaderEnabled};
   std::atomic<bool> pairingLocked_{kDefaults.pairingLocked};
   std::atomic<bool> cdcDiagnosticsEnabled_{kDefaults.cdcDiagnosticsEnabled};
+  std::atomic<uint16_t> led_{led_status::kDefaultBrightness};
   bool writable_ = true;
   bool repair_ = false;
   bool future_ = false;

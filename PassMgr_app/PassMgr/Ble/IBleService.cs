@@ -59,6 +59,10 @@ public interface IBleService
     Task SelectDeviceAsync(string deviceId) => Task.FromException(new NotSupportedException("Menedżer urządzeń HID jest niedostępny."));
     Task<DeviceSettingsSnapshot> ReadDeviceSettingsAsync(string deviceId, CancellationToken cancellationToken = default) =>
         Task.FromException<DeviceSettingsSnapshot>(new NotSupportedException("Device Management nie jest obsługiwany."));
+    Task IdentifyDongleAsync(string deviceId, CancellationToken cancellationToken = default) =>
+        Task.FromException(new NotSupportedException("Identyfikacja LED nie jest obsługiwana."));
+    Task SetAiShellLedAsync(string deviceId, bool active, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
     Task<string> ReadCdcDiagnosticsSectionAsync(string deviceId, int section, CancellationToken cancellationToken) =>
         Task.FromException<string>(new NotSupportedException("Diagnostyka CDC nie jest dostępna."));
     Task<IReadOnlyList<BondedBleDevice>> ReadBondedDevicesAsync(string deviceId, CancellationToken cancellationToken = default) =>

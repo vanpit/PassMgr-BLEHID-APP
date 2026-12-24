@@ -303,6 +303,16 @@ przed ewentualnym ponowieniem sprawdź bufor. Skrypty nie retransmitują
 automatycznie. Pełne znaczenie kodów oraz ograniczenia opisuje
 [specyfikacja protokołu](../PassMgr_BLE_iface/docs/protocol.md#usb-cdc-reverse-text-channel-extension-14).
 
+## Sygnalizacja LED na donglu
+
+PassMgr 0.8.14 lub nowszy pokazuje sekcję **Sygnalizacja LED** dla dongla
+zgłaszającego obsługę konfiguracji w firmware 0.2.2 (YOLO-10). Zaznacz
+**Włącz status LED** wyłącznie na egzemplarzu z potwierdzoną diodą RGB APA102
+i kliknij **Zapisz**. Jest to ustawienie konkretnego dongla, domyślnie
+wyłączone. Suwak 1–100% zmienia tylko wartość roboczą do momentu zapisania;
+domyślna jasność to 10%. Po pierwszym włączeniu i zapisaniu przycisk
+**Zidentyfikuj dongla** działa również przy wyłączonej zwykłej sygnalizacji.
+
 ## AI Shell i LM Studio
 
 Wpisz adres dostępny z telefonu, np. `http://192.168.1.100:1234`; aplikacja

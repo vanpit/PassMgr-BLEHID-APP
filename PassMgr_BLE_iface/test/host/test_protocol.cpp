@@ -2380,6 +2380,71 @@ void testLcdTypingPresentation() {
   assert(!lcdShowsTyping(clockMs));
 }
 
+void testLedSettingsAndSession() {
+  reset();
+  CommandCallbacks callback;
+  NimBLECharacteristic characteristic;
+  NimBLEConnInfo info;
+  auto command = [&](const std::string& value) {
+    characteristic.value = value;
+    callback.onWrite(&characteristic, info);
+  };
+  constexpr auto get = R"({"v":1,"id":1,"op":"deviceSettingsGet","group":"led"})";
+  constexpr auto enable = R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"led","settings":{"ledEnabled":true,"ledBrightness":22}})";
+  constexpr auto identify = R"({"v":1,"id":3,"op":"ledIdentify"})";
+  constexpr auto shell = R"({"v":1,"id":4,"op":"ledAiShell","active":true})";
+
+  command(get);
+  auto response = readJson(lastJson);
+  assert(response["settings"]["ledEnabled"] == false);
+  assert(response["settings"]["ledBrightness"] == 10);
+  assert(response["ledStatusSupported"] == false);
+  command(identify);
+  assert(events.back() == "led_unavailable");
+  command(shell);
+  assert(events.back() == "led_unavailable" && !ledAiShell.load());
+  command(R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"led","settings":{"ledBrightness":101}})");
+  assert(events.back() == "invalid_settings");
+  command(R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"led","settings":{"ledConfirmed":true}})");
+  assert(events.back() == "invalid_settings" && mockNvsWrites == 0);
+
+  mockNvsCommitFail = true;
+  command(enable);
+  assert(events.back() == "settings_storage_error" && !(deviceSettings.led() & led_status::kConfirmed));
+  mockNvsCommitFail = false;
+  command(enable);
+  const int writes = mockNvsWrites;
+  assert(events.back() == "deviceSettingsUpdated");
+  command(enable);
+  assert(mockNvsWrites == writes);
+  deviceSettings.load();
+  assert(deviceSettings.led() == (22 | led_status::kEnabled | led_status::kConfirmed));
+  sendMacroCapabilities(UINT32_MAX);
+  assert(lastJson.size() <= 480 && readJson(lastJson)["ledStatusSupported"] == true);
+
+  command(shell);
+  assert(events.back() == "led_ai_shell" && ledAiShell.load() && mockNvsWrites == writes);
+  command(R"({"v":1,"id":4,"op":"ledAiShell","active":false})");
+  assert(!ledAiShell.load());
+  command(shell);
+  ServerCallbacks callbacks;
+  callbacks.onDisconnect(nullptr, info, 0);
+  assert(!ledAiShell.load());
+  reset();
+  command(enable);
+  command(R"({"v":1,"id":2,"op":"deviceSettingsSet","group":"led","settings":{"ledEnabled":false}})");
+  deviceSettings.load();
+  assert(deviceSettings.led() == (22 | led_status::kConfirmed));
+  command(identify);
+  assert(events.back() == "led_identifying");
+  led_status::mockAvailable = false;
+  command(identify);
+  assert(events.back() == "led_unavailable");
+  command(R"({"v":1,"id":5,"op":"ping"})");
+  assert(events.back() == "pong");
+  led_status::mockAvailable = true;
+}
+
 int main() {
   assert(keyIntervalMs.load() == 50);
   testKeyIntervalConfig();
@@ -2419,5 +2484,6 @@ int main() {
   testUsbCdcBootReplyFailure();
   testUsbCdcDiagnostics();
   testCdcLoggingSetting();
+  testLedSettingsAndSession();
   std::puts("PASS: firmware regression groups, including CDC session barriers, RX retention and BLE diagnostics");
 }
