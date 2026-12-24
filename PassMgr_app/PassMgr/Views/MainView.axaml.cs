@@ -899,9 +899,9 @@ public partial class MainView : UserControl
 
     private async void AddHidDeviceClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: HidDeviceCandidate candidate } &&
+        if (sender is Button { DataContext: HidDeviceCandidateRowViewModel row } &&
             DataContext is MainViewModel vm)
-            await vm.AddHidDeviceAsync(candidate);
+            await vm.AddHidDeviceAsync(row.Candidate);
     }
 
     private async void SelectHidDeviceClicked(object? sender, RoutedEventArgs e)

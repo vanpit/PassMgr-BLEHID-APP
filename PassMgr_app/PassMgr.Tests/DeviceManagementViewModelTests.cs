@@ -8,6 +8,69 @@ namespace PassMgr.Tests;
 public class DeviceManagementViewModelTests
 {
     [Fact]
+    public async Task DiscoveryUpdatesKeepTheSameRowAndPairingCanStartDuringScan()
+    {
+        using var vault = NewVault();
+        var scanGate = new TaskCompletionSource();
+        var pairGate = new TaskCompletionSource();
+        var ble = new FakeBle { ScanGate = scanGate.Task, PairGate = pairGate.Task };
+        var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+        var scan = vm.ScanForHidDevicesCommand.ExecuteAsync(null);
+
+        var candidate = new HidDeviceCandidate("00:00:00:00:00:01", "PassMgr", -70, DateTimeOffset.UtcNow);
+        ble.SetCandidates(candidate);
+        Dispatcher.UIThread.RunJobs();
+        var row = Assert.Single(vm.DiscoveredHidDevices);
+        Assert.True(vm.DeviceScanRunning);
+        Assert.True(row.CanPair);
+
+        ble.SetCandidates(candidate with { Rssi = -47 });
+        Dispatcher.UIThread.RunJobs();
+        Assert.Same(row, Assert.Single(vm.DiscoveredHidDevices));
+        Assert.Equal(-47, row.Candidate.Rssi);
+
+        var pairing = vm.AddHidDeviceAsync(row.Candidate);
+        await vm.AddHidDeviceAsync(row.Candidate);
+        Assert.Equal("Parowanie…", row.PairButtonText);
+        Assert.False(row.CanPair);
+        Assert.False(vm.CanChangeSelectionMode);
+        Assert.Equal(new[] { candidate.BluetoothAddress }, ble.PairAttempts);
+
+        ble.SetCandidates();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Same(row, Assert.Single(vm.DiscoveredHidDevices));
+        pairGate.SetResult();
+        await pairing;
+        scanGate.SetResult();
+        await scan;
+        Assert.Empty(vm.DiscoveredHidDevices);
+        Assert.True(vm.CanChangeSelectionMode);
+        Assert.Equal("Urządzenie dodane pomyślnie", vm.Result);
+    }
+
+    [Fact]
+    public async Task PairingErrorIsVisibleAndTheSameRowCanBeRetried()
+    {
+        using var vault = NewVault();
+        var ble = new FakeBle { PairGate = Task.FromException(new TimeoutException("Upłynął czas parowania.")) };
+        ble.SetCandidates(new HidDeviceCandidate("00:00:00:00:00:01", "PassMgr", -60, DateTimeOffset.UtcNow));
+        var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+        var row = Assert.Single(vm.DiscoveredHidDevices);
+
+        await vm.AddHidDeviceAsync(row.Candidate);
+
+        Assert.True(vm.ResultIsError);
+        Assert.Contains("Upłynął czas parowania.", vm.Result);
+        Assert.Same(row, Assert.Single(vm.DiscoveredHidDevices));
+        Assert.True(row.CanPair);
+        Assert.Equal("Paruj", row.PairButtonText);
+        ble.PairGate = Task.CompletedTask;
+        await vm.AddHidDeviceAsync(row.Candidate);
+        Assert.Equal(2, ble.PairAttempts.Count);
+        Assert.True(vm.ResultIsSuccess);
+    }
+
+    [Fact]
     public async Task DiagnosticsReadOnlyOnOpenAndRefreshAndStopWhenClosed()
     {
         using var vault = NewVault();
@@ -325,6 +388,24 @@ public class DeviceManagementViewModelTests
         public int SettingsReadCount { get; private set; }
         public List<int> DiagnosticRequests { get; } = new();
         public event Action? DevicesChanged;
+        public IReadOnlyList<HidDeviceCandidate> DiscoveredDevices { get; private set; } = Array.Empty<HidDeviceCandidate>();
+        public Task? ScanGate { get; init; }
+        public Task? PairGate { get; set; }
+        public List<string> PairAttempts { get; } = new();
+
+        public void SetCandidates(params HidDeviceCandidate[] candidates)
+        {
+            DiscoveredDevices = candidates;
+            DevicesChanged?.Invoke();
+        }
+
+        public Task ScanForDevicesAsync() => ScanGate ?? Task.CompletedTask;
+
+        public Task AddDeviceAsync(string bluetoothAddress)
+        {
+            PairAttempts.Add(bluetoothAddress);
+            return PairGate ?? Task.CompletedTask;
+        }
 
         public int GetProtocolExtensionMinor(string deviceId) => 4;
 

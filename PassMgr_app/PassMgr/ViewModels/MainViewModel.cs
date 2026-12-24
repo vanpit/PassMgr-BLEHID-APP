@@ -512,7 +512,8 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<SavedTextContent> SavedContents { get; } = new();
     public ObservableCollection<HidDeviceRowViewModel> HidDevices { get; } = new();
     public ObservableCollection<BondedBleDevice> BondedDevices { get; } = new();
-    public ObservableCollection<HidDeviceCandidate> DiscoveredHidDevices { get; } = new();
+    public ObservableCollection<HidDeviceCandidateRowViewModel> DiscoveredHidDevices { get; } = new();
+    private string? _pairingBluetoothAddress;
     public ObservableCollection<InputScheme> InputSchemes { get; } = new();
     public ObservableCollection<InputSchemeSelectionViewModel> InputSchemeSelections { get; } = new();
     public bool Locked => !Unlocked;
@@ -560,13 +561,13 @@ public partial class MainViewModel : ViewModelBase
     public bool DeviceSettingsMessageIsError => DeviceSettingsMessageKind == "error";
     public bool DeviceSettingsMessageIsWarning => DeviceSettingsMessageKind == "warning";
     public bool DeviceSettingsMessageIsSuccess => DeviceSettingsMessageKind == "success";
-    public bool CanScanForDevices => !DeviceScanRunning;
-    public bool CanChangeSelectionMode => !DeviceScanRunning;
+    public bool CanScanForDevices => !DeviceScanRunning && _pairingBluetoothAddress is null;
+    public bool CanChangeSelectionMode => CanScanForDevices;
     public bool HasNoDiscoveredHidDevices => DiscoveredHidDevices.Count == 0;
     public bool HasSavedContents => SavedContents.Count > 0;
     public bool SavedContentsEmpty => SavedContents.Count == 0;
     public bool HasSavedContentMessage => SavedContentMessage.Length > 0;
-    public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && !DeviceScanRunning;
+    public bool ShowNoDiscoveredHidDevices => DeviceSearchCompleted && HasNoDiscoveredHidDevices && CanScanForDevices;
     public bool ShowNoBondedDevices => BondManagementAvailable && BondedDevices.Count == 0;
     public string DeviceManagerModeText => AutomaticSelection ? "Automatyczny wybór dongla" : "Ręczny wybór";
     public double QuickActionButtonSize => Math.Max(40, (Math.Min(Math.Max(_screenWidth - 32, 240), 720) - 32) / 5);
@@ -716,7 +717,7 @@ public partial class MainViewModel : ViewModelBase
         });
         _ble.DeviceOperationChanged += message => Dispatcher.UIThread.Post(() =>
         {
-            if (DeviceScanRunning) SetResult(message, OperationMessageKind.Information);
+            if (_pairingBluetoothAddress is not null) SetResult(message, OperationMessageKind.Information);
         });
         _ble.RxEventReceived += receiveEvent =>
         {
@@ -3760,38 +3761,60 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private async Task ScanForHidDevicesAsync()
     {
-        if (_ble is null || DeviceScanRunning) return;
+        if (_ble is null || !CanScanForDevices) return;
         DeviceScanRunning = true;
         DeviceSearchCompleted = false;
-        DiscoveredHidDevices.Clear();
-        OnPropertyChanged(nameof(HasNoDiscoveredHidDevices));
-        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
+        SetResult("Wyszukiwanie urządzeń…", OperationMessageKind.Information);
+        var scanResultVersion = _resultVersion;
         try
         {
-            SetResult("Wyszukiwanie urządzeń…", OperationMessageKind.Information);
             await _ble.ScanForDevicesAsync();
             RefreshDeviceManager();
             DeviceSearchCompleted = true;
-            SetResult("Wyszukiwanie zakończone.", OperationMessageKind.Information);
+            if (_resultVersion == scanResultVersion)
+                SetResult("Wyszukiwanie zakończone.", OperationMessageKind.Information);
         }
-        catch (Exception ex) { SetResult("Nie udało się wyszukać dongli: " + ex.Message); }
+        catch (Exception ex)
+        {
+            if (_resultVersion == scanResultVersion)
+                SetResult("Nie udało się wyszukać dongli: " + ex.Message);
+        }
         finally { DeviceScanRunning = false; }
     }
 
     public async Task AddHidDeviceAsync(HidDeviceCandidate candidate)
     {
-        if (_ble is null || DeviceScanRunning) return;
-        DeviceScanRunning = true;
+        if (_ble is null || _pairingBluetoothAddress is not null) return;
+        SetPairingDevice(candidate.BluetoothAddress);
         try
         {
-            SetResult("Przygotowywanie dodawania urządzenia…", OperationMessageKind.Information);
+            SetResult("Parowanie…", OperationMessageKind.Information);
             await _ble.AddDeviceAsync(candidate.BluetoothAddress);
-            RefreshDeviceManager();
             SetResult("Urządzenie dodane pomyślnie", OperationMessageKind.Success);
         }
-        catch (OperationCanceledException) { SetResult("Parowanie anulowane.", OperationMessageKind.Warning); }
+        catch (OperationCanceledException)
+        {
+            SetResult("Parowanie przerwano. Wróć do menedżera urządzeń i spróbuj ponownie.", OperationMessageKind.Warning);
+        }
         catch (Exception ex) { SetResult("Nie udało się dodać dongla: " + ex.Message); }
-        finally { DeviceScanRunning = false; }
+        finally
+        {
+            SetPairingDevice(null);
+            RefreshDeviceManager();
+        }
+    }
+
+    private void SetPairingDevice(string? address)
+    {
+        _pairingBluetoothAddress = address;
+        foreach (var row in DiscoveredHidDevices)
+        {
+            row.CanPair = address is null;
+            row.IsPairing = string.Equals(row.Candidate.BluetoothAddress, address, StringComparison.OrdinalIgnoreCase);
+        }
+        OnPropertyChanged(nameof(CanScanForDevices));
+        OnPropertyChanged(nameof(CanChangeSelectionMode));
+        OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
     }
 
     public void BeginRenameHidDevice(HidDeviceStatus device)
@@ -3892,8 +3915,21 @@ public partial class MainViewModel : ViewModelBase
             if (rows.TryGetValue(device.DeviceId, out var row)) row.Status = device;
             else HidDevices.Add(new HidDeviceRowViewModel(device));
         }
-        DiscoveredHidDevices.Clear();
-        foreach (var candidate in _ble.DiscoveredDevices) DiscoveredHidDevices.Add(candidate);
+        // A live advertisement or RSSI update must not replace a button under the user's finger.
+        var candidates = _ble.DiscoveredDevices.ToDictionary(candidate => candidate.BluetoothAddress,
+            StringComparer.OrdinalIgnoreCase);
+        for (var index = DiscoveredHidDevices.Count - 1; index >= 0; index--)
+        {
+            var row = DiscoveredHidDevices[index];
+            var address = row.Candidate.BluetoothAddress;
+            if (candidates.Remove(address, out var updated)) row.Candidate = updated;
+            else if (!row.IsPairing) DiscoveredHidDevices.RemoveAt(index);
+        }
+        foreach (var candidate in candidates.Values)
+            DiscoveredHidDevices.Add(new HidDeviceCandidateRowViewModel(candidate)
+            {
+                CanPair = _pairingBluetoothAddress is null
+            });
         OnPropertyChanged(nameof(HasNoDiscoveredHidDevices));
         OnPropertyChanged(nameof(ShowNoDiscoveredHidDevices));
         AutomaticSelection = _ble.AutomaticSelection;
@@ -3914,7 +3950,8 @@ public partial class MainViewModel : ViewModelBase
             !string.Equals(activeDeviceId, _lastActiveDeviceId, StringComparison.OrdinalIgnoreCase))
         {
             _lastActiveDeviceId = activeDeviceId;
-            SetResult($"Aktywny dongiel HID: {ActiveDeviceName}.", OperationMessageKind.Information);
+            if (!DeviceManagerOpen && _pairingBluetoothAddress is null)
+                SetResult($"Aktywny dongiel HID: {ActiveDeviceName}.", OperationMessageKind.Information);
         }
         OnPropertyChanged(nameof(DeviceManagerModeText));
         OnPropertyChanged(nameof(CanType));
