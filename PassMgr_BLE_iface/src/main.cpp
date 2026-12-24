@@ -107,7 +107,10 @@ struct TypeJob {
   size_t inlineTextBytes;
 };
 
-TFT_eSPI display;
+TFT_eSPI& lcdDisplay() {
+  static TFT_eSPI display;
+  return display;
+}
 USBHIDKeyboard keyboard;
 USBHID shortcutHid;
 device_settings::Store deviceSettings;
@@ -256,6 +259,12 @@ bool usbCdcTxNeedsClear = false;
 std::atomic<uint32_t> usbLoopIterations{0}, usbCdcActiveRemaining{0};
 std::atomic<uint32_t> usbCdcPings{0}, usbCdcPongs{0}, usbCdcAcks{0}, usbCdcNaks{0};
 std::atomic<uint32_t> usbCdcOverflows{0}, usbCdcInterrupted{0}, usbCdcTimeouts{0};
+// Written by setup before starting BLE; the mount timestamp is written by the USB event task.
+bool usbStarted = false;
+uint32_t usbBeginMs = 0;
+uint32_t usbReadyMs = 0;
+constexpr uint32_t kUsbNotMounted = UINT32_MAX;
+std::atomic<uint32_t> firstUsbMountedMs{kUsbNotMounted};
 bool logUsbCdc(const char* format, ...);
 std::atomic<bool> cpuCommandRequest{false};
 std::atomic<bool> cpuCommandInProgress{false};
@@ -923,6 +932,11 @@ void usbCdcEvent(void*, esp_event_base_t, int32_t eventId, void* eventData) {
   }
 }
 
+void usbMountedEvent(void*, esp_event_base_t, int32_t, void*) {
+  uint32_t expected = kUsbNotMounted;
+  firstUsbMountedMs.compare_exchange_strong(expected, millis());
+}
+
 void observeUsbCdcSessionEnd() {
   usbCdcTxConnected.store(false);
   usbRxSessionEnded.store(true);
@@ -1440,6 +1454,27 @@ void sendUsbRxCapabilities(uint32_t requestId) {
   sendUsbRxJson(response);
 }
 
+const char* resetReasonName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "Power on";
+    case ESP_RST_EXT: return "External reset";
+    case ESP_RST_SW: return "Software reset";
+    case ESP_RST_PANIC: return "Panic";
+    case ESP_RST_INT_WDT: return "Interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "Task watchdog";
+    case ESP_RST_WDT: return "Other watchdog";
+    case ESP_RST_DEEPSLEEP: return "Deep sleep wakeup";
+    case ESP_RST_BROWNOUT: return "Brownout";
+    case ESP_RST_SDIO: return "SDIO reset";
+    case ESP_RST_USB: return "USB reset";
+    case ESP_RST_JTAG: return "JTAG reset";
+    case ESP_RST_EFUSE: return "eFuse error";
+    case ESP_RST_PWR_GLITCH: return "Power glitch";
+    case ESP_RST_CPU_LOCKUP: return "CPU lockup";
+    default: return "Unknown";
+  }
+}
+
 void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t mtu) {
   JsonDocument response;
   response["v"] = 1;
@@ -1459,8 +1494,26 @@ void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t
       response["loopIterations"] = usbLoopIterations.load();
       response["heapFree"] = esp_get_free_heap_size();
       response["heapMin"] = esp_get_minimum_free_heap_size();
+      const esp_reset_reason_t reason = esp_reset_reason();
+      response["resetReason"] = static_cast<int>(reason);
+      response["resetReasonName"] = resetReasonName(reason);
+      response["usbBeginMs"] = usbBeginMs;
+      response["usbReadyMs"] = nullptr;
+      if (usbStarted) response["usbReadyMs"] = usbReadyMs;
+      response["usbStarted"] = usbStarted;
+      const uint32_t mountedMs = firstUsbMountedMs.load();
+      response["firstUsbMountedMs"] = nullptr;
+      if (mountedMs != kUsbNotMounted) response["firstUsbMountedMs"] = mountedMs;
+      if (mtu <= 3 || measureJson(response) > mtu - 3) {
+        response.remove("resetReason");
+        response.remove("resetReasonName");
+        response.remove("usbBeginMs");
+        response.remove("usbReadyMs");
+        response.remove("usbStarted");
+        response.remove("firstUsbMountedMs");
+      }
     } else if (section == 1) {
-      response["dtr"] = (tud_cdc_n_get_line_state(0) & 1) != 0;
+      response["dtr"] = usbStarted && (tud_cdc_n_get_line_state(0) & 1) != 0;
       response["session"] = usbCdcSession.load();
       response["observedSession"] = usbCdcObservedSession.load();
       response["txFaulted"] = usbCdcTxFaulted.load();
@@ -1489,9 +1542,9 @@ void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t
         response["pendingBytes"] = pendingBytes;
       }
     } else if (section == 3) {
-      response["rxArduinoBytes"] = Serial.available();
-      response["rxTinyUsbBytes"] = tud_cdc_n_available(0);
-      response["txTinyUsbFree"] = tud_cdc_n_write_available(0);
+      response["rxArduinoBytes"] = usbStarted ? Serial.available() : 0;
+      response["rxTinyUsbBytes"] = usbStarted ? tud_cdc_n_available(0) : 0;
+      response["txTinyUsbFree"] = usbStarted ? tud_cdc_n_write_available(0) : 0;
       response["activeRemaining"] = usbCdcActiveRemaining.load();
       if (portTRY_ENTER_CRITICAL(&usbCdcTxMux, 0)) {
         const size_t protocol = usbCdcProtocolTx.count;
@@ -1561,6 +1614,10 @@ void handleUsbCdcDiagnostics(JsonDocument& request, uint32_t requestId, uint16_t
 }
 
 void handleUsbRxEnable(uint32_t requestId) {
+  if (!usbStarted) {
+    sendResponse(requestId, false, "usb_unavailable");
+    return;
+  }
   xSemaphoreTake(usbRxMutex, portMAX_DELAY);
   if (usbRxEnabled.load()) {
     xSemaphoreGive(usbRxMutex);
@@ -1859,6 +1916,7 @@ uint32_t generatePairingPasskey() {
 }
 
 void drawPairingScreen(uint32_t now) {
+  auto& display = lcdDisplay();
   const int16_t width = static_cast<int16_t>(display.width());
   const int16_t height = static_cast<int16_t>(display.height());
   const int16_t barX = 8;
@@ -1922,6 +1980,7 @@ bool lcdShowsTyping(uint32_t now) {
 }
 
 void displayStatus() {
+  auto& display = lcdDisplay();
   if (lcdNotice != LcdNotice::None) {
     if (millis() - lcdNoticeStartedMs < 2500) {
       if (!lcdNoticeDrawn) {
@@ -2013,7 +2072,7 @@ void displayStatus() {
     case 2:
       display.println("APP CONNECTED");
       display.setCursor(4, 39);
-      display.println("Keyboard ready");
+      display.println(usbStarted ? "Keyboard ready" : "USB start failed");
       break;
     case 3:
       display.println("TYPING...");
@@ -2073,8 +2132,8 @@ void lcdEnterSleep() {
     return;
   }
   digitalWrite(kBacklightPin, HIGH);  // Backlight off (active low).
-  display.writecommand(ST7735_DISPOFF);
-  display.writecommand(ST7735_SLPIN);
+  lcdDisplay().writecommand(ST7735_DISPOFF);
+  lcdDisplay().writecommand(ST7735_SLPIN);
   lcdSleepEnteredMs = millis();
   lcdPowerState = LcdPowerState::SleepSettle;
 }
@@ -2107,14 +2166,14 @@ void serviceLcdWake(uint32_t now) {
       break;
     case LcdPowerState::WakeGuard:
       if (now - lcdSleepEnteredMs >= kLcdSleepInSettleMs) {
-        display.writecommand(ST7735_SLPOUT);
+        lcdDisplay().writecommand(ST7735_SLPOUT);
         lcdWakeStartedMs = now;
         lcdPowerState = LcdPowerState::WakeSettle;
       }
       break;
     case LcdPowerState::WakeSettle:
       if (now - lcdWakeStartedMs >= kLcdSleepOutSettleMs) {
-        display.writecommand(ST7735_DISPON);
+        lcdDisplay().writecommand(ST7735_DISPON);
         // Force a full redraw of the current state before enabling the
         // backlight so stale content never flashes on screen.
         lastDisplayedState = UINT16_MAX;
@@ -2848,6 +2907,10 @@ bool typeTransferInProgress() {
 }
 
 void handleTypeRequest(JsonDocument& request, uint32_t requestId) {
+  if (!usbStarted) {
+    sendResponse(requestId, false, "usb_unavailable");
+    return;
+  }
   if (requestId == lastTypeRequestId) {
     sendResponse(requestId, true, "duplicate_ignored");
     return;
@@ -2881,6 +2944,10 @@ void sendChunkAccepted(uint32_t requestId, size_t receivedBytes) {
 }
 
 void beginTypeTransfer(uint32_t requestId, JsonVariantConst totalBytesValue) {
+  if (!usbStarted) {
+    sendResponse(requestId, false, "usb_unavailable");
+    return;
+  }
   if (requestId == lastTypeRequestId) {
     sendResponse(requestId, true, "duplicate_ignored");
     return;
@@ -3552,6 +3619,7 @@ bool processTyping() {
 void initializeDisplay() {
   pinMode(kBacklightPin, OUTPUT);
   digitalWrite(kBacklightPin, LOW);
+  auto& display = lcdDisplay();
   display.init();
   display.setRotation(3);
   display.fillScreen(TFT_BLACK);
@@ -3738,16 +3806,9 @@ extern "C" void passmgr_cdc_session_ended(void) {
 
 void setup() {
   bootTrace("setup.enter");
-  Serial.enableReboot(false);
-  Serial.begin(115200);
   cpuMutex = xSemaphoreCreateMutexStatic(&cpuMutexStorage);
   if (cpuMutex == nullptr) {
     logUsbCdc("PassMgr CPU: mutex initialization failed");
-    abort();
-  }
-  typeTransferMutex = xSemaphoreCreateMutexStatic(&typeTransferMutexStorage);
-  if (typeTransferMutex == nullptr) {
-    logUsbCdc("PassMgr transfer: mutex initialization failed");
     abort();
   }
   usbRxMutex = xSemaphoreCreateMutexStatic(&usbRxMutexStorage);
@@ -3756,40 +3817,57 @@ void setup() {
     abort();
   }
   bootTrace("setup.mutexes.ready");
+  Serial.enableReboot(false);
+  Serial.begin(115200);
   Serial.onEvent(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, usbCdcEvent);
+  USB.onEvent(ARDUINO_USB_STARTED_EVENT, usbMountedEvent);
   if (!ensureActiveCpu()) {
     logUsbCdc("PassMgr CPU: startup at full frequency failed");
   }
+
+  bootTrace("setup.settings.before");
+  deviceSettings.load();
+  bootTrace("setup.settings.after");
+  const device_settings::Settings& usbSettings = deviceSettings.current();
+  // TinyUSB adds the mandatory bmAttributes bit 7. Clear self-powered and
+  // leave the core's 500 mA bMaxPower setting unchanged.
+  const bool usbPowerConfigured = USB.usbAttributes(0);
+  const bool usbIdentityConfigured =
+      USB.VID(usbSettings.usbVid) && USB.PID(usbSettings.usbPid) &&
+      USB.manufacturerName(usbSettings.usbManufacturer) &&
+      USB.productName(usbSettings.usbProduct);
+  bootTrace("setup.usb.begin.before");
+  usbBeginMs = millis();
+  usbStarted = USB.begin();
+  if (usbStarted) usbReadyMs = millis();
+  bootTrace("setup.usb.begin.after", usbStarted);
+  if (usbStarted) {
+    keyboard.begin();
+  } else {
+    logUsbCdc("PassMgr USB initialization failed");
+  }
+
+  // The core's usbd task can enumerate while the Arduino loop task initializes LCD.
   bootTrace("setup.lcd.before");
   initializeDisplay();
   bootTrace("setup.lcd.after");
 
+  if (!deviceSettings.writable() || deviceSettings.needsRepair()) {
+    logUsbCdc("PassMgr settings: defaults used; stored configuration unavailable or invalid");
+  }
+  if (!usbPowerConfigured || !usbIdentityConfigured) {
+    logUsbCdc("PassMgr USB configuration failed");
+  }
+  typeTransferMutex = xSemaphoreCreateMutexStatic(&typeTransferMutexStorage);
+  if (typeTransferMutex == nullptr) {
+    logUsbCdc("PassMgr transfer: mutex initialization failed");
+    abort();
+  }
   const uint64_t chipId = ESP.getEfuseMac();
   snprintf(deviceId, sizeof(deviceId), "%012llX",
            static_cast<unsigned long long>(chipId));
   snprintf(deviceName, sizeof(deviceName), "%s%.6s",
            kDevicePrefix, deviceId + 6);
-
-  bootTrace("setup.settings.before");
-  deviceSettings.load();
-  bootTrace("setup.settings.after");
-  if (!deviceSettings.writable() || deviceSettings.needsRepair()) {
-    logUsbCdc("PassMgr settings: defaults used; stored configuration unavailable or invalid");
-  }
-  const device_settings::Settings& usbSettings = deviceSettings.current();
-  if (!USB.VID(usbSettings.usbVid) || !USB.PID(usbSettings.usbPid) ||
-      !USB.manufacturerName(usbSettings.usbManufacturer) ||
-      !USB.productName(usbSettings.usbProduct)) {
-    logUsbCdc("PassMgr USB configuration failed");
-  }
-  bootTrace("setup.usb.begin.before");
-  const bool usbStarted = USB.begin();
-  bootTrace("setup.usb.begin.after", usbStarted);
-  if (!usbStarted) {
-    logUsbCdc("PassMgr USB initialization failed");
-  }
-  keyboard.begin();
-  logUsbCdc("PassMgr USB HID initialized");
   bootTrace("setup.ble.before");
   initializeBluetooth();
   displayStatus();
@@ -3800,13 +3878,15 @@ void setup() {
 
 void loop() {
   ++usbLoopIterations;
-  serviceUsbCdcTx();
+  if (usbStarted) serviceUsbCdcTx();
   serviceCpuCommandRequest();
   serviceBondDisconnect();
   serviceTypeTransferTimeout();
-  serviceUsbSerialRx();
-  serviceUsbBootReply();
-  reportUsbCdcTxDiagnostics();
+  if (usbStarted) {
+    serviceUsbSerialRx();
+    serviceUsbBootReply();
+    reportUsbCdcTxDiagnostics();
+  }
   if (bootloaderRequested.load()) {
     delay(1);
     return;
@@ -3816,7 +3896,8 @@ void loop() {
     ensureActiveCpu();
   }
   const bool maxSpeedProgress =
-      (getCpuFrequencyMhz() == kCpuActiveMhz || hidReleasePending) && processTyping();
+      usbStarted && (getCpuFrequencyMhz() == kCpuActiveMhz || hidReleasePending) &&
+      processTyping();
   serviceBootButton();
   servicePairingMode();
   updateLcdPower();

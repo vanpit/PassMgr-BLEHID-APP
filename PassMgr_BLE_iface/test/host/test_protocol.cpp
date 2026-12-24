@@ -86,6 +86,10 @@ void reset() {
   keyIntervalMs = kDefaultKeyIntervalMs;
   lastTypeRequestId = 0;
   clockMs = 0;
+  usbStarted = true;
+  usbBeginMs = 20;
+  usbReadyMs = 21;
+  firstUsbMountedMs.store(kUsbNotMounted);
   usbRxEnabled.store(false);
   usbRxDrainBeforeEnable.store(false);
   usbRxSessionEnded.store(false);
@@ -2300,7 +2304,13 @@ void testUsbCdcDiagnostics() {
     assert(reply["ok"] == true && reply["code"] == "cdcDiagnostics");
     assert(reply["section"] == section && reply["sections"] == 8);
     assert(lastJson.find("STATIC-DIAG-ONLY!") == std::string::npos);
-    if (section == 0) assert(reply["loopIterations"] == UINT32_MAX);
+    if (section == 0) {
+      assert(reply["loopIterations"] == UINT32_MAX && reply["uptimeMs"] == clockMs);
+      assert(reply["resetReason"] == static_cast<int>(ESP_RST_POWERON));
+      assert(reply["resetReasonName"] == "Power on");
+      assert(reply["usbStarted"] == true && reply["usbBeginMs"] == 20 && reply["usbReadyMs"] == 21);
+      assert(reply["firstUsbMountedMs"].isNull());
+    }
     if (section == 1) assert(reply["txFaulted"] == true && reply["dtr"] == false);
     if (section == 2) assert(reply["pending"] == true && reply["pendingBytes"] == 16);
     if (section == 5) {
@@ -2328,6 +2338,10 @@ void testUsbCdcDiagnostics() {
   reply = query(5);
   assert(reply["ok"] == true && reply["parserTimeouts"] == 0);
   assert(reply["bootBusyMask"].isNull() && reply["bootUnsafeCause"].isNull());
+  mockMtu = 180;
+  reply = query(0);
+  assert(reply["ok"] == true && reply["loopIterations"] == UINT32_MAX);
+  assert(!reply["usbStarted"].is<bool>());
   mockMtu = 100;
   reply = query(0);
   assert(reply["ok"] == false && reply["code"] == "mtu_too_small");
@@ -2335,6 +2349,31 @@ void testUsbCdcDiagnostics() {
   mockSecure = false;
   query(0);
   assert(events.back() == "authentication_required");
+
+  reset();
+  mockMtu = 483;
+  clockMs = 43;
+  usbMountedEvent(nullptr, nullptr, 0, nullptr);
+  clockMs = 900;
+  usbMountedEvent(nullptr, nullptr, 0, nullptr);
+  reply = query(0);
+  assert(reply["firstUsbMountedMs"] == 43 && reply["uptimeMs"] == 900);
+
+  reset();
+  usbStarted = false;
+  reply = query(0);
+  assert(reply["ok"] == true && reply["usbStarted"] == false && reply["usbBeginMs"] == 20);
+  assert(reply["usbReadyMs"].isNull() && reply["firstUsbMountedMs"].isNull());
+  assert(query(1)["dtr"] == false);
+  reply = query(3);
+  assert(reply["rxArduinoBytes"] == 0 && reply["rxTinyUsbBytes"] == 0 && reply["txTinyUsbFree"] == 0);
+  handleUsbRxEnable(1);
+  assert(events.back() == "usb_unavailable" && !usbRxEnabled);
+  beginTypeTransfer(2, ArduinoJson::JsonVariantConst{});
+  assert(events.back() == "usb_unavailable" && !typeTransferActive);
+  JsonDocument typeRequest;
+  handleTypeRequest(typeRequest, 3);
+  assert(events.back() == "usb_unavailable" && !hasPendingJob);
 }
 
 void testLcdTypingPresentation() {

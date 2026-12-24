@@ -4,8 +4,30 @@ PlatformIO firmware for the LilyGo T-Dongle-S3. The Android password manager
 connects over encrypted BLE; the dongle presents as a USB HID keyboard to the
 computer.
 
-Firmware version: **0.2.2 (YOLO-10)**. BLE protocol: **1.0**; protocol extension and
+Firmware version: **0.2.3 (YOLO-11)**. BLE protocol: **1.0**; protocol extension and
 USB CDC protocol: **1.4**. These versions are independent.
+
+## YOLO-11: earlier USB startup
+
+The firmware prepares CDC and loads the USB identity from NVS, then starts
+TinyUSB before the LCD and BLE. The approximately 935 ms of ST7735 startup
+delays are unchanged; they now run after USB startup, while the separate
+TinyUSB task can service the host. The composite descriptor is bus-powered
+with the same 500 mA maximum; USB identity and interfaces are unchanged.
+
+If USB startup fails, the firmware leaves HID and CDC inactive for that boot
+and does not retry or restart. The LCD and authenticated BLE, including
+on-demand diagnostics, remain available as long as they initialize normally.
+
+To verify on hardware, compare repeated cold USB insertions of 0.2.2 and
+0.2.3 on the same host and port. Capture Windows USB ETW events (or use a USB
+protocol analyzer) to distinguish the hardware Serial/JTAG instance from the
+TinyUSB HID/CDC composite and see whether the first instance fully enumerates.
+On 0.2.3, read raw BLE diagnostic section 0 for USB start and first mount times;
+the current Android report does not print the new fields. Use the optional
+UART0 boot trace to correlate the PHY transition with LCD startup. The
+earlier handoff does not by itself prove that double enumeration
+is gone or that USB caused the reported BSOD.
 
 ## Optional RGB status (one firmware image)
 
@@ -118,7 +140,7 @@ start, disconnect and reconnect the dongle without holding BOOT.
 ### Toolchain and local patches
 
 The checked-in LilyGo T-Dongle-S3 profile describes 16 MiB flash without PSRAM.
-The YOLO-10 Release environment (`t-dongle-s3`) retains the YOLO-9 toolchain: PlatformIO
+The YOLO-11 Release environment (`t-dongle-s3`) retains the YOLO-10 toolchain: PlatformIO
 **`espressif32@9.0.0`**, **Arduino-ESP32 4.0.0**, **ESP-IDF 6.1.1**, and the S3
 SDK's **TinyUSB 0.21.0**. This replaces the `espressif32@6.12.0` / Arduino 2.x /
 ESP-IDF 4.4 toolchain. Library requirements are TFT_eSPI **2.5.43**,
@@ -146,8 +168,10 @@ The local build scripts serve these compatibility requirements:
   remains supplied by the S3 SDK.
 
 The separate `t-dongle-s3-bootdiag` environment adds UART0 boot-stage tracing
-without depending on application CDC. Use `t-dongle-s3` for normal Release
-builds.
+without depending on application CDC. Look for `YOLO11` lines with
+`setup.usb.begin.before`, `usb.phy.before/after`, and `setup.usb.begin.after`
+before the LCD stages. Use `t-dongle-s3` for normal Release builds; UART0 trace
+overhead is not representative of release timing.
 
 The firmware suppresses Arduino-ESP32 and NimBLE's automatic NVS partition
 erase when initialization reports no free pages or an unsupported NVS version.

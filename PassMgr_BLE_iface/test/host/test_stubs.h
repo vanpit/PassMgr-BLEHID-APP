@@ -148,6 +148,7 @@ struct DisplayMock {
   void println(const char* value) { text += value; text += '\n'; }
   void printf(const char*, unsigned) {}
 } display;
+DisplayMock& lcdDisplay() { return display; }
 void drawPairingScreen(uint32_t) {
   if (!pairingScreenDrawn) {
     display.fillScreen(TFT_BLACK);
@@ -277,6 +278,13 @@ uint8_t tud_cdc_n_get_line_state(int) { return mockCdcConnected ? 1 : 0; }
 uint32_t tud_cdc_n_available(int) { return 0; }
 uint32_t esp_get_free_heap_size() { return 100000; }
 uint32_t esp_get_minimum_free_heap_size() { return 90000; }
+enum esp_reset_reason_t {
+  ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST_SW, ESP_RST_PANIC,
+  ESP_RST_INT_WDT, ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_DEEPSLEEP,
+  ESP_RST_BROWNOUT, ESP_RST_SDIO, ESP_RST_USB, ESP_RST_JTAG, ESP_RST_EFUSE,
+  ESP_RST_PWR_GLITCH, ESP_RST_CPU_LOCKUP
+};
+esp_reset_reason_t esp_reset_reason() { return ESP_RST_POWERON; }
 size_t tud_cdc_n_write(int, const void* data, size_t length) {
   ++mockCdcWriteCalls;
   const size_t written = std::min(length, mockCdcWriteLimit);

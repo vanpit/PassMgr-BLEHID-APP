@@ -933,6 +933,25 @@ error envelope fits. Invalid sections return `invalid_section`.
 | 6 | `queueFull`, `unavailable`, `shortWrites`, `zeroWrites`, `expired`, `cancelled` |
 | 7 | `droppedLogs`, `flushDeferred`, `clearDeferred`, `invalidLines`, `partialExpired` |
 
+Starting with firmware 0.2.3, section 0 includes the following optional
+fields as a group when they fit the negotiated MTU. The eight sections and
+existing fields are unchanged; older clients can ignore the additional fields.
+
+- `resetReason`: numeric result of `esp_reset_reason()`; `resetReasonName`:
+  its human-readable name.
+- `usbBeginMs`: time since boot immediately before calling `USB.begin()`.
+- `usbStarted`: return value of `USB.begin()`. `usbReadyMs` is the time
+  since boot when that call succeeded, or `null` on failure. This does not
+  indicate host configuration.
+- `firstUsbMountedMs`: time since boot when the Arduino USB event task
+  handled TinyUSB's first host configuration event, or `null` if none has
+  been observed. It does not change on later mounts and is not the time of
+  PHY takeover or CDC DTR assertion.
+
+When `usbStarted` is false, CDC diagnostics return false for DTR and zero
+for USB RX byte counts and TinyUSB TX space without querying the inactive
+USB interface. `rxEnable`, `type`, and `typeBegin` return `usb_unavailable`.
+
 Section 5 may also include these optional fields as a group when they fit the
 negotiated MTU:
 

@@ -30,7 +30,7 @@ def main():
         [
             section("constexpr size_t kMaxCommandBytes", "constexpr uint32_t kCpuActiveMhz"),
             section("constexpr uint32_t kButtonDebounceMs", "// ST7735 datasheet"),
-            section("enum class ActionKind", "TFT_eSPI display;"),
+            section("enum class ActionKind", "TFT_eSPI& lcdDisplay()"),
             section("enum class LcdNotice", "LcdNotice lcdNotice"),
             '#include "test_stubs.h"',
             '#include "firmware_version.h"',
