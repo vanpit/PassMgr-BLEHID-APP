@@ -186,6 +186,7 @@ public sealed class AiShellSession : IDisposable
             "po aktywacji przez połączonego, autoryzowanego dongla. Aplikacja opakuje każde polecenie i dodaje " +
             "unikalny znacznik __PASSMGR_EOT_<executionId>__. Limit wyniku to 32768 bajtów UTF-8 " +
             "łącznie z narzutem protokołu aplikacji, w tym znacznikiem EOT. " +
+            "Minimize command execution time and output size. Prefer targeted commands, filter results at source, and keep output well below the 32 KB transport limit to conserve context. Avoid slow or unbounded operations unless necessary. " +
             "Jeśli wynik jest zbyt duży, nie został dostarczony w całości; możesz zmodyfikować polecenie, " +
             "aby zwróciło mniej danych, ale nie ponawiaj automatycznie wykonanego polecenia. " +
             "Gdy użytkownik przerywa zbyt długie polecenie (status cancelled, reason user_cancelled), zmień strategię " +

@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Android.OS;
 using Android.Views;
 using Avalonia.Android;
 using PassMgr.Ble;
+using PassMgr.ViewModels;
 
 namespace PassMgr.Android;
 
@@ -24,6 +26,7 @@ public class MainActivity : AvaloniaMainActivity
     private BleService? _ble;
     private BiometricUnlock? _biometric;
     private ScreenCaptureProtection? _screenCaptureProtection;
+    private MainViewModel? _viewModel;
     private bool _permissionRequestPending;
     private bool _permissionRequestAttempted;
     private bool _resumed;
@@ -66,6 +69,7 @@ public class MainActivity : AvaloniaMainActivity
         App.ClipboardRegisterOwnText = text => AndroidClipboard.RegisterOwnText(this, text);
         App.BleVaultStateChanged = OnVaultStateChanged;
         App.PinnedSchemeDragHaptic = SchemeDragHaptic;
+        App.ActivityMainViewModelCreated = ObserveMainViewModel;
         base.OnCreate(savedInstanceState);
         BackRequested += (_, args) =>
         {
@@ -107,6 +111,7 @@ public class MainActivity : AvaloniaMainActivity
         base.OnResume();
         _screenCaptureProtection?.Apply();
         _resumed = true;
+        ApplyAiShellScreenSetting();
         var expired = _backgroundTimeout.IsExpired(SystemClock.ElapsedRealtime());
         CancelDisconnectTimer();
         if (expired) _ble?.Stop("resume: background deadline expired");
@@ -167,6 +172,7 @@ public class MainActivity : AvaloniaMainActivity
         App.PendingShares.SetReady(false);
         App.CancelPinnedSchemeDrag();
         _resumed = false;
+        ApplyAiShellScreenSetting();
         _biometric?.SetReady(false);
         App.StopTextTransfer?.Invoke();
         if (IsDeviceLocked()) DisconnectImmediately("pause: device locked");
@@ -176,6 +182,29 @@ public class MainActivity : AvaloniaMainActivity
             StartDisconnectTimer();
         }
         base.OnPause();
+    }
+
+    private void ObserveMainViewModel(MainViewModel viewModel)
+    {
+        if (_viewModel is not null) _viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
+        _viewModel = viewModel;
+        _viewModel.PropertyChanged += OnMainViewModelPropertyChanged;
+        ApplyAiShellScreenSetting();
+    }
+
+    private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(MainViewModel.ShouldKeepAiShellScreenOn))
+            RunOnUiThread(ApplyAiShellScreenSetting);
+    }
+
+    private void ApplyAiShellScreenSetting()
+    {
+        if (_destroyed) return;
+        if (_resumed && _viewModel?.ShouldKeepAiShellScreenOn == true)
+            Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
+        else
+            Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
     }
 
     private bool IsDeviceLocked() =>
@@ -248,6 +277,10 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnDestroy()
     {
         _destroyed = true;
+        if (App.ActivityMainViewModelCreated == ObserveMainViewModel) App.ActivityMainViewModelCreated = null;
+        if (_viewModel is not null) _viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
+        _viewModel = null;
+        Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
         _screenCaptureProtection?.DetachWindow(Window);
         App.CancelPinnedSchemeDrag();
         if (App.PinnedSchemeDragHaptic == SchemeDragHaptic) App.PinnedSchemeDragHaptic = null;

@@ -1943,6 +1943,9 @@
                               IsChecked="{Binding AutoApproveAiShellCommands, Mode=TwoWay}"
                               IsEnabled="{Binding CanEditAiShellConfiguration}"
                               Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
+                    <CheckBox Content="Pozostaw ekran włączony"
+                              IsChecked="{Binding KeepAiShellScreenOn, Mode=TwoWay}"
+                              Margin="4,0" FontSize="12" MinHeight="36" VerticalContentAlignment="Center" />
                   </StackPanel>
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Text="Czas oczekiwania na wynik (s)"
@@ -2011,6 +2014,7 @@
                        FontSize="{Binding AiShellCommandStatusFontSize}" FontFeatures="tnum" Text="{Binding AiShellCommandStatus}"
                        IsVisible="{Binding AiShellCommandStatusVisible}" />
             <TextBox Grid.Row="1" Text="{Binding AiShellPrompt, Mode=TwoWay}" AcceptsReturn="True"
+                     PastingFromClipboard="PasteAiShellPrompt"
                      MinHeight="64" MaxHeight="132" Padding="10,8" TextWrapping="Wrap"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      PlaceholderText="Wpisz polecenie lub zadanie dla agenta" />

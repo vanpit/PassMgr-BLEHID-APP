@@ -182,6 +182,28 @@ public partial class MainView : UserControl
             vm.AiShellConfigurationExpanded = !vm.AiShellConfigurationExpanded;
     }
 
+    private void PasteAiShellPrompt(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox { IsReadOnly: false } prompt || App.ClipboardTextFallback is not { } readText)
+            return;
+
+        string? text;
+        try
+        {
+            // Android can coerce text formats that Avalonia does not expose as plain text.
+            text = readText();
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning("AI Shell clipboard read failed: {0}", ex.GetType().Name);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(text)) return;
+        e.Handled = true;
+        prompt.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = text });
+    }
+
     private async void SendAiShellPromptClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm)

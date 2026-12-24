@@ -323,6 +323,36 @@ public class AiShellTests
         }, CancellationToken.None);
 
         [Fact]
+        public Task KeepScreenOnCheckboxDefaultsToOnAndPersistsChanges() => _session.Dispatch(() =>
+        {
+            var settings = new MemoryAiShellSettings();
+            using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            var vm = new MainViewModel(vault, null, null, autoPasteSettings: settings) { Unlocked = true };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var checkbox = view.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(control => Equals(control.Content, "Pozostaw ekran włączony"));
+                Assert.True(checkbox.IsChecked);
+                Assert.True(vm.ShouldKeepAiShellScreenOn);
+
+                checkbox.IsChecked = false;
+                Assert.False(vm.ShouldKeepAiShellScreenOn);
+                Assert.False(new MainViewModel(vault, null, null, autoPasteSettings: settings).KeepAiShellScreenOn);
+
+                checkbox.IsChecked = true;
+                Assert.True(vm.ShouldKeepAiShellScreenOn);
+                Assert.True(new MainViewModel(vault, null, null, autoPasteSettings: settings).KeepAiShellScreenOn);
+                return true;
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
         public Task TechnicalMessageVisibilityIsPresentationOnlyAndPersistent() => _session.Dispatch(() =>
         {
             var settings = new MemoryAiShellSettings();
@@ -486,6 +516,60 @@ public class AiShellTests
                 return true;
             }
             finally { window.Close(); }
+        }, CancellationToken.None);
+
+        [Fact]
+        public Task PromptPasteUsesAndroidClipboardTextAndPreservesEditing() => _session.Dispatch(async () =>
+        {
+            using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+            const string opening = "start ";
+            const string closing = " end";
+            var vm = new MainViewModel(vault, null, null) { AiShellPrompt = opening + "replace" + closing };
+            typeof(MainViewModel).GetProperty(nameof(MainViewModel.AiShellOpen))!.SetValue(vm, true);
+            var view = new MainView { DataContext = vm };
+            var window = new Window { Width = 360, Height = 750, Content = view };
+            var previousReader = App.ClipboardTextFallback;
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var prompt = view.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => t.PlaceholderText == "Wpisz polecenie lub zadanie dla agenta");
+                Assert.True(prompt.Focus());
+                prompt.SelectionStart = opening.Length;
+                prompt.SelectionEnd = opening.Length + "replace".Length;
+                var multiline = string.Concat(Enumerable.Repeat("  Zażółć 😀\n\n", 800));
+                App.ClipboardTextFallback = () => multiline;
+                prompt.Paste();
+                var expected = opening + multiline + closing;
+                Assert.Equal(expected, prompt.Text);
+                Assert.Equal(expected, vm.AiShellPrompt);
+                Assert.Equal(opening.Length + multiline.Length, prompt.CaretIndex);
+                Assert.Equal(prompt.CaretIndex, prompt.SelectionStart);
+                Assert.Equal(prompt.CaretIndex, prompt.SelectionEnd);
+
+                prompt.SelectAll();
+                Assert.Equal(expected, prompt.SelectedText);
+                prompt.Copy();
+                Assert.Equal(expected, await window.Clipboard!.TryGetTextAsync());
+                Assert.Equal(expected, vm.AiShellPrompt);
+                prompt.Cut();
+                Assert.Equal(expected, await window.Clipboard!.TryGetTextAsync());
+                Assert.Equal(string.Empty, vm.AiShellPrompt);
+
+                App.ClipboardTextFallback = () => null;
+                prompt.Paste();
+                Assert.Equal(expected, vm.AiShellPrompt);
+                prompt.SelectAll();
+                window.KeyTextInput("tekst z klawiatury\ndruga linia");
+                Assert.Equal("tekst z klawiatury\ndruga linia", vm.AiShellPrompt);
+                return true;
+            }
+            finally
+            {
+                App.ClipboardTextFallback = previousReader;
+                window.Close();
+            }
         }, CancellationToken.None);
 
         [Theory]
@@ -672,6 +756,8 @@ public class AiShellTests
         public void SetAutoApproveAiShellCommands(bool enabled) => AutoApproveAiShellCommands = enabled;
         public bool ClearAiShellConsole { get; private set; } = true;
         public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
+        public bool KeepAiShellScreenOn { get; private set; } = true;
+        public void SetKeepAiShellScreenOn(bool enabled) => KeepAiShellScreenOn = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;
         public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
     }

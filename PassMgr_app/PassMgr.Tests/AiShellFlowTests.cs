@@ -94,6 +94,32 @@ public sealed class AiShellFlowTests : IDisposable
     }, CancellationToken.None);
 
     [Fact]
+    public Task KeepScreenOnRequestFollowsShellOpenCloseAndVaultLock() => _session.Dispatch(async () =>
+    {
+        using var vault = new VaultStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new FakeAiBle(), null) { Unlocked = true };
+        var requests = new List<bool>();
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.ShouldKeepAiShellScreenOn))
+                requests.Add(vm.ShouldKeepAiShellScreenOn);
+        };
+        Assert.True(vm.KeepAiShellScreenOn);
+        Assert.False(vm.ShouldKeepAiShellScreenOn);
+
+        await vm.OpenAiShellAsync();
+        await vm.CloseAiShellAsync();
+        Assert.Equal([true, false], requests);
+
+        await vm.OpenAiShellAsync();
+        vm.Unlocked = false;
+        Assert.False(vm.AiShellOpen);
+        Assert.False(vm.ShouldKeepAiShellScreenOn);
+        Assert.Equal([true, false, true, false, false], requests);
+        return true;
+    }, CancellationToken.None);
+
+    [Fact]
     public Task InvalidMetadataDoesNotBlockConversation() => _session.Dispatch(async () =>
     {
         await using var server = new FakeLmStudio { MetadataResponse = "invalid json" };

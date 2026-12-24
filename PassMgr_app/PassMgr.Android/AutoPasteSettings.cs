@@ -13,6 +13,7 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
     private const string HideAiShellTechnicalMessagesSettingName = "hide_ai_shell_technical_messages";
     private const string AutoApproveAiShellCommandsSettingName = "auto_approve_ai_shell_commands";
     private const string ClearAiShellConsoleSettingName = "clear_ai_shell_console";
+    private const string KeepAiShellScreenOnSettingName = "keep_ai_shell_screen_on";
     private const string AiShellResultTimeoutSettingName = "ai_shell_result_timeout_seconds";
     private readonly ISharedPreferences _preferences;
 
@@ -41,6 +42,8 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         _preferences.GetBoolean(AutoApproveAiShellCommandsSettingName, true);
     public bool ClearAiShellConsole =>
         _preferences.GetBoolean(ClearAiShellConsoleSettingName, true);
+    public bool KeepAiShellScreenOn =>
+        _preferences.GetBoolean(KeepAiShellScreenOnSettingName, true);
     public int AiShellResultTimeoutSeconds
     {
         get
@@ -95,6 +98,15 @@ internal sealed class AutoPasteSettings : PassMgr.IAutoPasteSettings
         editor.PutBoolean(ClearAiShellConsoleSettingName, enabled);
         if (!editor.Commit())
             throw new InvalidOperationException("Nie można zapisać ustawienia czyszczenia konsoli.");
+    }
+
+    public void SetKeepAiShellScreenOn(bool enabled)
+    {
+        const string error = "Nie można zapisać ustawienia pozostawiania włączonego ekranu.";
+        using var editor = _preferences.Edit() ?? throw new InvalidOperationException(error);
+        editor.PutBoolean(KeepAiShellScreenOnSettingName, enabled);
+        if (!editor.Commit())
+            throw new InvalidOperationException(error);
     }
 
     public void SetAutoPasteOnDrawerOpen(bool enabled)

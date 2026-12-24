@@ -16,6 +16,8 @@ public interface IAutoPasteSettings
     void SetAutoApproveAiShellCommands(bool enabled);
     bool ClearAiShellConsole { get; }
     void SetClearAiShellConsole(bool enabled);
+    bool KeepAiShellScreenOn { get; }
+    void SetKeepAiShellScreenOn(bool enabled);
     int AiShellResultTimeoutSeconds { get; }
     void SetAiShellResultTimeoutSeconds(int seconds);
 }

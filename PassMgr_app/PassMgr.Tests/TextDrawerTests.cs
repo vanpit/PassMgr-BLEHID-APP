@@ -568,6 +568,8 @@ public class TextDrawerTests
         public void SetAutoApproveAiShellCommands(bool enabled) => AutoApproveAiShellCommands = enabled;
         public bool ClearAiShellConsole { get; private set; } = true;
         public void SetClearAiShellConsole(bool enabled) => ClearAiShellConsole = enabled;
+        public bool KeepAiShellScreenOn { get; private set; } = true;
+        public void SetKeepAiShellScreenOn(bool enabled) => KeepAiShellScreenOn = enabled;
         public int AiShellResultTimeoutSeconds { get; private set; } = 120;
         public void SetAiShellResultTimeoutSeconds(int seconds) => AiShellResultTimeoutSeconds = seconds;
     }

@@ -88,6 +88,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IApiKeyStore? _apiKeyStore;
     private bool _hideAiShellTechnicalMessages = true;
     private bool _clearAiShellConsole = true;
+    private bool _keepAiShellScreenOn = true;
     private bool _autoApproveAiShellCommands = true;
     private TaskCompletionSource<bool>? _aiCommandApproval;
     private readonly ReceiveBuffer _receiveBuffer;
@@ -176,7 +177,9 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool Connected { get; set; }
     [ObservableProperty] public partial bool Busy { get; set; }
     [ObservableProperty] public partial bool Unlocking { get; set; }
-    [ObservableProperty] public partial bool Unlocked { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShouldKeepAiShellScreenOn))]
+    public partial bool Unlocked { get; set; }
     [ObservableProperty] public partial bool Creating { get; set; }
     [ObservableProperty] public partial string MasterPassword { get; set; } = "";
     [ObservableProperty] public partial string MasterConfirmation { get; set; } = "";
@@ -297,7 +300,9 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial string ReceiveStatusText { get; set; } = "Odbiór wyłączony";
     [ObservableProperty] public partial string ReceiveBufferText { get; private set; } = "0 bajtów / 256 KiB";
     [ObservableProperty] public partial string ReceiveToggleText { get; private set; } = "Włącz odbiór";
-    [ObservableProperty] public partial bool AiShellOpen { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShouldKeepAiShellScreenOn))]
+    public partial bool AiShellOpen { get; private set; }
     [ObservableProperty] public partial string AiShellServerAddress { get; set; } = "";
     [ObservableProperty] public partial string AiShellApiKey { get; set; } = "";
     [ObservableProperty]
@@ -476,6 +481,29 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged();
         }
     }
+    public bool KeepAiShellScreenOn
+    {
+        get => _keepAiShellScreenOn;
+        set
+        {
+            if (_keepAiShellScreenOn == value) return;
+            try
+            {
+                _autoPasteSettings?.SetKeepAiShellScreenOn(value);
+                _keepAiShellScreenOn = value;
+            }
+            catch (Exception ex)
+            {
+                AiShellMessages.Add(new AiShellMessage("error",
+                    "Nie udało się zapisać ustawienia pozostawiania włączonego ekranu: " + ex.Message));
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ShouldKeepAiShellScreenOn));
+        }
+    }
+
+    public bool ShouldKeepAiShellScreenOn => AiShellOpen && Unlocked && KeepAiShellScreenOn;
+
     [ObservableProperty] public partial bool SchemeActionOverlayOpen { get; set; }
     [ObservableProperty] public partial string SchemeConfirmationSequence { get; private set; } = "";
     [ObservableProperty] public partial string SchemeConfirmationColor { get; private set; } = "#2563EB";
@@ -662,6 +690,7 @@ public partial class MainViewModel : ViewModelBase
         _apiKeyStore = apiKeyStore;
         _hideAiShellTechnicalMessages = autoPasteSettings?.HideAiShellTechnicalMessages ?? true;
         _clearAiShellConsole = autoPasteSettings?.ClearAiShellConsole ?? true;
+        _keepAiShellScreenOn = autoPasteSettings?.KeepAiShellScreenOn ?? true;
         _autoApproveAiShellCommands = autoPasteSettings?.AutoApproveAiShellCommands ?? true;
         var resultTimeout = autoPasteSettings?.AiShellResultTimeoutSeconds ?? 120;
         _aiShellResultTimeout = TimeSpan.FromSeconds(resultTimeout is >= 30 and <= 600 && resultTimeout % 30 == 0 ? resultTimeout : 120);

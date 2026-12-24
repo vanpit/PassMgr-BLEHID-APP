@@ -15,6 +15,7 @@ public partial class App : Application
     public static System.Func<bool>? TryHandleBack { get; set; }
     public static System.Action? CloseAiShell { get; set; }
     public static System.Action? StopTextTransfer { get; set; }
+    public static System.Action<MainViewModel>? ActivityMainViewModelCreated { get; set; }
     public static event System.Action? PinnedSchemeDragCanceled;
     public static void CancelPinnedSchemeDrag() => PinnedSchemeDragCanceled?.Invoke();
     public static System.Action? PinnedSchemeDragHaptic { get; set; }
@@ -59,7 +60,13 @@ public partial class App : Application
         }
         else if (ApplicationLifetime is IActivityApplicationLifetime singleViewFactoryApplicationLifetime)
         {
-            singleViewFactoryApplicationLifetime.MainViewFactory = () => new MainView { DataContext = new MainViewModel() };
+            singleViewFactoryApplicationLifetime.MainViewFactory = () =>
+            {
+                var viewModel = new MainViewModel();
+                var view = new MainView { DataContext = viewModel };
+                ActivityMainViewModelCreated?.Invoke(viewModel);
+                return view;
+            };
         }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleViewPlatform)
         {
