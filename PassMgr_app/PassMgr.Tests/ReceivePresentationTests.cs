@@ -143,6 +143,36 @@ public sealed class ReceivePresentationTests : IDisposable
     }, CancellationToken.None);
 
     [Fact]
+    public Task DeviceManagerScrollsByTouchWithoutShowingOrReservingSpaceForAScrollbar() => _session.Dispatch(() =>
+    {
+        using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));
+        var vm = new MainViewModel(vault, new DeviceVersionBle(), null) { DeviceManagerOpen = true };
+        var view = new MainView { DataContext = vm };
+        var window = new Window { Width = 320, Height = 300, Content = view };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var title = view.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "Urządzenia HID");
+            var scroller = title.GetVisualAncestors().OfType<ScrollViewer>().First();
+            Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
+            Assert.Equal(ScrollBarVisibility.Hidden, scroller.VerticalScrollBarVisibility);
+            Assert.True(scroller.IsScrollInertiaEnabled);
+            Assert.Equal(scroller.Bounds.Width, scroller.Viewport.Width, 2);
+
+            var start = scroller.TranslatePoint(new Point(scroller.Bounds.Width / 2, 220), window)!.Value;
+            using var touch = window.TouchBegin(start);
+            var end = start - new Vector(0, 100);
+            window.TouchMove(touch, start - new Vector(0, 30));
+            window.TouchMove(touch, end);
+            window.TouchEnd(touch, end);
+            Assert.True(scroller.Offset.Y > 0);
+            return true;
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None);
+
+    [Fact]
     public Task DeviceManagerShowsFourVersionSlotsOnNarrowWindow() => _session.Dispatch(() =>
     {
         using var vault = new VaultStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".kdbx"));

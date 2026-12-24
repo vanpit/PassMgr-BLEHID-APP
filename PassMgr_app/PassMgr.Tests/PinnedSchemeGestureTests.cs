@@ -132,7 +132,7 @@ public class PinnedSchemeGestureTests : IDisposable
     {
         using var fixture = await Fixture.CreateAsync(true);
         fixture.Item.OpenActionCommand.Execute(null);
-        Assert.True(App.CloseTextDrawer?.Invoke());
+        Assert.True(App.TryHandleBack?.Invoke());
         Assert.False(fixture.Vm.SchemeActionOverlayOpen);
         return true;
     }, CancellationToken.None);

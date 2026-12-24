@@ -1,12 +1,70 @@
+using Avalonia.Headless;
 using Avalonia.Threading;
 using PassMgr.Ble;
 using PassMgr.Vault;
 using PassMgr.ViewModels;
+using PassMgr.Views;
 
 namespace PassMgr.Tests;
 
+[Collection("Pinned scheme gestures")]
 public class DeviceManagementViewModelTests
 {
+    [Fact]
+    public async Task SystemBackDismissesOnlyTheTopDeviceDialogAndDoesNotInterruptSaving()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(GestureTestApp));
+        await session.Dispatch(async () =>
+        {
+            using var vault = NewVault();
+            var writeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ble = new FakeBle
+            {
+                WriteGate = writeGate.Task,
+                Bonds = [new BondedBleDevice("1:AA:BB", "AA:BB:CC:DD:EE:FF", null, true)]
+            };
+            var vm = new MainViewModel(vault, ble, null) { DeviceManagerOpen = true };
+            var view = new MainView { DataContext = vm };
+            var handleBack = App.TryHandleBack!;
+
+            var dongle = Assert.Single(ble.Devices, device => device.DeviceId == "A");
+            vm.BeginRenameHidDevice(dongle);
+            Assert.True(handleBack());
+            Assert.False(vm.EditingDeviceName);
+            vm.PrepareHidDeviceDelete(dongle);
+            Assert.True(handleBack());
+            Assert.False(vm.ConfirmingDeviceDelete);
+            Assert.True(vm.DeviceManagerOpen);
+
+            await OpenSettings(vm, ble, "A");
+            vm.PrepareBondedDeviceDelete(Assert.Single(vm.BondedDevices));
+            Assert.True(handleBack());
+            Assert.False(vm.BondDeleteConfirming);
+            Assert.Null(ble.RemovedBondId);
+            await vm.OpenDiagnosticsAsync();
+            Assert.True(vm.DiagnosticsOpen);
+            Assert.True(handleBack());
+            Assert.False(vm.DiagnosticsOpen);
+            Assert.True(vm.DeviceSettingsOpen);
+
+            vm.UsbVidText = "1234";
+            var save = vm.SaveDeviceSettingsCommand.ExecuteAsync(null);
+            Assert.True(vm.DeviceSettingsSaving);
+            Assert.True(handleBack());
+            Assert.True(vm.DeviceSettingsOpen);
+            writeGate.SetResult();
+            await save;
+
+            Assert.True(handleBack());
+            Assert.False(vm.DeviceSettingsOpen);
+            Assert.True(vm.DeviceManagerOpen);
+            Assert.True(handleBack());
+            Assert.False(vm.DeviceManagerOpen);
+            Assert.False(handleBack());
+            return true;
+        }, CancellationToken.None);
+    }
+
     [Fact]
     public async Task DiscoveryUpdatesKeepTheSameRowAndPairingCanStartDuringScan()
     {

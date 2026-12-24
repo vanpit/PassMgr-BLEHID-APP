@@ -564,7 +564,7 @@ public partial class MainViewModel : ViewModelBase
             return "";
         }
     }
-    public string BondedDevicesHeader => $"Sparowane urządzenia ({BondedDevices.Count})";
+    public string BondedDevicesHeader => $"SPAROWANE URZĄDZENIA ({BondedDevices.Count})";
     public bool DeviceSettingsMessageIsError => DeviceSettingsMessageKind == "error";
     public bool DeviceSettingsMessageIsWarning => DeviceSettingsMessageKind == "warning";
     public bool DeviceSettingsMessageIsSuccess => DeviceSettingsMessageKind == "success";

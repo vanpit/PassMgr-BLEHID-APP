@@ -71,7 +71,7 @@ public class MainActivity : AvaloniaMainActivity
         {
             if (!App.IsVaultUnlocked && App.PendingShares.HasPending)
                 App.PendingShares.Clear();
-            if (App.CloseTextDrawer?.Invoke() == true) args.Handled = true;
+            args.Handled = App.TryHandleBack?.Invoke() == true;
         };
         _screenOffReceiver = new ScreenOffReceiver(this);
         var filter = new IntentFilter(Intent.ActionScreenOff);

@@ -93,37 +93,59 @@ public partial class MainView : UserControl
         aiStop.AddHandler(PointerCaptureLostEvent, AiShellStopCaptureLost, RoutingStrategies.Direct | RoutingStrategies.Bubble, true);
         Loaded += MainViewLoaded;
         Unloaded += MainViewUnloaded;
-        App.CloseTextDrawer = () =>
-        {
-            if (DataContext is not MainViewModel vm) return false;
-            if (vm.DiagnosticsOpen)
-            {
-                vm.CloseDiagnostics();
-                return true;
-            }
-            if (vm.AiShellOpen)
-            {
-                _ = vm.CloseAiShellAsync();
-                return true;
-            }
-            if (vm.CloseReceivedData()) return true;
-            if (vm.SchemeActionOverlayOpen)
-            {
-                vm.CloseSchemeAction();
-                return true;
-            }
-            if (vm.GeneratorSettingsOpen)
-            {
-                vm.CancelGeneratorSettingsCommand.Execute(null);
-                return true;
-            }
-            return vm.CloseTextDrawer();
-        };
+        App.TryHandleBack = TryHandleBack;
         App.CloseAiShell = () =>
         {
             if (DataContext is MainViewModel vm) _ = vm.CloseAiShellAsync();
         };
         App.StopTextTransfer = () => (DataContext as MainViewModel)?.StopDrawerText();
+    }
+
+    private bool TryHandleBack()
+    {
+        if (DataContext is not MainViewModel vm) return false;
+        if (vm.CloseReceivedData()) return true;
+
+        // Match the overlay order in the view. A disabled close button still consumes Back.
+        switch (vm)
+        {
+            case { AiShellOpen: true }:
+                _ = vm.CloseAiShellAsync();
+                return true;
+            case { GeneratorSettingsOpen: true }:
+                vm.CancelGeneratorSettingsCommand.Execute(null);
+                return true;
+            case { SchemeActionOverlayOpen: true }:
+                vm.CloseSchemeAction();
+                return true;
+            case { QuickActionDeleting: true }:
+            case { QuickActionMenuVisible: true }:
+                vm.CancelQuickActionDialogs();
+                return true;
+            case { EditingQuickAction: true }:
+                if (vm.CanInteract) vm.CancelQuickActionEditCommand.Execute(null);
+                return true;
+            case { ConfirmingDeviceDelete: true }:
+                vm.CancelHidDeviceDeleteCommand.Execute(null);
+                return true;
+            case { EditingDeviceName: true }:
+                vm.CancelHidDeviceNameCommand.Execute(null);
+                return true;
+            case { BondDeleteConfirming: true }:
+                if (vm.CanDeleteBondedDevice) vm.CancelBondedDeviceDelete();
+                return true;
+            case { DiagnosticsOpen: true }:
+                vm.CloseDiagnostics();
+                return true;
+            case { DeviceSettingsOpen: true }:
+                vm.CloseDeviceSettings();
+                return true;
+            case { DeviceManagerOpen: true }:
+                vm.CloseDeviceManagerCommand.Execute(null);
+                return true;
+            default:
+                return vm.CloseTextDrawer();
+        }
     }
 
     private async void OpenAiShellClicked(object? sender, RoutedEventArgs e)

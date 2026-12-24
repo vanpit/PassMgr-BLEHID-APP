@@ -100,15 +100,11 @@
     <Style Selector="ComboBox.ai-model /template/ Popup#PART_Popup">
       <Setter Property="Width" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource TemplatedParent}}" />
     </Style>
-    <Style Selector="Border.section-heading">
-      <Setter Property="Background" Value="{DynamicResource HeaderSurfaceBrush}" />
-      <Setter Property="CornerRadius" Value="6" />
-    </Style>
-    <Style Selector="ToggleButton.section-heading:checked /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource TealSurfaceBrush}" />
+    <Style Selector="ToggleButton.section-heading /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BoxShadow" Value="none" />
     </Style>
     <Style Selector="ToggleButton.section-heading:pressed /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource PressedSurfaceBrush}" />
+      <Setter Property="Opacity" Value="0.7" />
     </Style>
     <Style Selector="Ellipse.ai-connection">
       <Setter Property="Fill" Value="{DynamicResource DisabledTextBrush}" />
@@ -894,7 +890,7 @@
     <Grid IsVisible="{Binding DeviceManagerOpen}" Background="{DynamicResource DialogOverlayBrush}">
       <Border Classes="luminous-panel" Background="{DynamicResource DialogSurfaceBrush}" CornerRadius="16" Padding="16" Margin="10"
               MaxWidth="620" MaxHeight="760" VerticalAlignment="Center">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ScrollViewer VerticalScrollBarVisibility="Hidden">
           <StackPanel Spacing="10">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
               <TextBlock Text="Urządzenia HID" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
@@ -940,8 +936,7 @@
               <TextBlock Grid.Column="2" Text="{Binding GlobalTypingDelayLabel}" VerticalAlignment="Center" FontSize="12" />
             </Grid>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBlock Text="ZAPAMIĘTANE URZĄDZENIA" Foreground="{DynamicResource SecondaryTextBrush}"
-                         FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="ZAPAMIĘTANE URZĄDZENIA" Margin="0" />
               <TextBlock Grid.Column="1" Text="{Binding DeviceRangeText}" Foreground="{DynamicResource SecondaryTextBrush}"
                          FontSize="11" VerticalAlignment="Center" />
             </Grid>
@@ -1008,8 +1003,7 @@
             </ItemsControl>
             <Button Classes="accent" Content="Dodaj urządzenie" Command="{Binding ScanForHidDevicesCommand}"
                     IsEnabled="{Binding CanScanForDevices}" HorizontalAlignment="Stretch" />
-            <TextBlock Text="WYKRYTE URZĄDZENIA" Foreground="{DynamicResource SecondaryTextBrush}"
-                       FontSize="12" FontWeight="SemiBold" />
+            <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="WYKRYTE URZĄDZENIA" Margin="0" />
             <TextBlock Text="Brak wykrytych urządzeń." IsVisible="{Binding ShowNoDiscoveredHidDevices}"
                        Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" />
             <ItemsControl ItemsSource="{Binding DiscoveredHidDevices}">
@@ -1070,10 +1064,7 @@
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden"
                           HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="True">
               <StackPanel Spacing="14">
-                <Border Classes="section-heading luminous-panel">
-                  <TextBlock Text="IDENTYFIKACJA USB" Foreground="{DynamicResource SecondaryTextBrush}"
-                             FontSize="12" FontWeight="SemiBold" />
-                </Border>
+                <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="IDENTYFIKACJA USB" />
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
                   <StackPanel Spacing="5">
                     <TextBlock Text="VID" FontWeight="SemiBold" />
@@ -1100,11 +1091,7 @@
                 <TextBlock Text="Wpisz czterocyfrowe wartości HEX. Używaj wyłącznie identyfikatorów, do których masz uprawnienia. Zmiana VID/PID wymaga odłączenia dongla od USB i ponownego podłączenia."
                            Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
 
-                <Border Height="1" Background="{DynamicResource BorderBrush}" />
-                <Border Classes="section-heading luminous-panel">
-                  <TextBlock Text="BEZPIECZEŃSTWO" Foreground="{DynamicResource SecondaryTextBrush}"
-                             FontSize="12" FontWeight="SemiBold" />
-                </Border>
+                <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="BEZPIECZEŃSTWO" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                   <TextBlock Text="Blokada programowego wejścia w bootloader"
                              VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -1140,8 +1127,9 @@
                            IsVisible="{Binding CdcDiagnosticsUnavailable}"
                            Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" />
 
+                <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="SYGNALIZACJA LED"
+                                IsVisible="{Binding LedSettingsVisible}" />
                 <StackPanel IsVisible="{Binding LedSettingsVisible}" Spacing="8">
-                  <TextBlock Text="Sygnalizacja LED" FontWeight="SemiBold" />
                   <CheckBox Content="Włącz status LED" IsChecked="{Binding LedStatusEnabled, Mode=TwoWay}"
                             IsEnabled="{Binding CanEditDeviceSettings}" />
                   <TextBlock Text="Zaznacz tylko wtedy, gdy dongiel ma diodę RGB APA102."
@@ -1165,9 +1153,8 @@
                         <ToggleButton Classes="section-heading" Content="{TemplateBinding Header}"
                                       IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                      VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
-                                      Background="{DynamicResource HeaderSurfaceBrush}"
-                                      BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                                      VerticalContentAlignment="Center" MinHeight="48" Padding="0,10" Margin="0"
+                                      Background="Transparent" BorderThickness="0">
                           <ToggleButton.Template>
                             <ControlTemplate>
                               <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
@@ -1190,8 +1177,8 @@
                   </Expander.Template>
                   <Expander.Header>
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Center">
-                      <TextBlock Text="{Binding BondedDevicesHeader}" FontWeight="SemiBold"
-                                 VerticalAlignment="Center" TextWrapping="Wrap" />
+                      <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="{Binding BondedDevicesHeader}"
+                                      Margin="0" />
                       <Canvas Grid.Column="1" Width="24" Height="24"
                               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                         <Path Width="24" Height="24" Stretch="None"
@@ -1388,16 +1375,14 @@
           </Grid>
 
           <StackPanel Grid.Row="1" Spacing="6">
-            <TextBlock Text="ETYKIETA PRZYCISKU" Foreground="{DynamicResource SecondaryTextBrush}"
-                       FontSize="14" FontWeight="SemiBold" />
+            <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="ETYKIETA PRZYCISKU" />
             <TextBox Text="{Binding QuickActionLabel}" PlaceholderText="Np. Otwórz terminal"
                      Height="48" GotFocus="EditorInputGotFocus" LostFocus="EditorInputLostFocus" />
           </StackPanel>
 
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="3" VerticalAlignment="Center">
-              <TextBlock Text="KROKI SEKWENCJI" Foreground="{DynamicResource SecondaryTextBrush}"
-                         FontSize="13" FontWeight="SemiBold" />
+              <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="KROKI SEKWENCJI" />
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <TextBlock Text="{Binding QuickActionSteps.Count}" FontSize="16" FontWeight="SemiBold" />
                 <TextBlock Text="/" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="16" />
@@ -1611,9 +1596,8 @@
                     <ToggleButton Classes="section-heading" Content="{TemplateBinding Header}"
                                   IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                  VerticalContentAlignment="Center" MinHeight="48" Padding="12,10" Margin="0"
-                                  Background="{DynamicResource HeaderSurfaceBrush}"
-                                  BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10"
+                                  VerticalContentAlignment="Center" MinHeight="48" Padding="0,10" Margin="0"
+                                  Background="Transparent" BorderThickness="0"
                                   AutomationProperties.Name="Schematy wpisywania">
                       <ToggleButton.Template>
                         <ControlTemplate>
@@ -1632,8 +1616,7 @@
               </Expander.Template>
               <Expander.Header>
                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" VerticalAlignment="Center">
-                  <TextBlock x:Name="EntrySchemesHeaderLabel" Text="Schematy wpisywania" FontWeight="SemiBold" FontSize="16"
-                             VerticalAlignment="Center" Margin="0" Padding="0" />
+                  <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="SCHEMATY WPISYWANIA" Margin="0" />
                   <TextBlock Grid.Column="1" Text="{Binding SchemeSelectionCountText}"
                              Classes="scheme-header-count" Classes.expanded="{Binding #EntrySchemesExpander.IsExpanded}"
                              FontWeight="SemiBold" FontSize="12" Opacity="1"
@@ -1643,7 +1626,7 @@
                     <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SecondaryTextBrush}"
                           StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                           IsVisible="{Binding !#EntrySchemesExpander.IsExpanded}" Data="M 6,9 L 12,15 L 18,9" />
-                    <Path Width="24" Height="24" Stretch="None" Stroke="{Binding #EntrySchemesHeaderLabel.Foreground}" Opacity="1"
+                    <Path Width="24" Height="24" Stretch="None" Stroke="{DynamicResource SettingsHeadingBrush}" Opacity="1"
                           StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                           IsVisible="{Binding #EntrySchemesExpander.IsExpanded}" Data="M 6,15 L 12,9 L 18,15" />
                   </Canvas>
@@ -1802,7 +1785,7 @@
               <CheckBox Classes="generator-option" Content="Znaki specjalne" IsChecked="{Binding GeneratorIncludeSpecial, Mode=TwoWay}"
                         MinHeight="48" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                         VerticalContentAlignment="Center" />
-              <TextBlock Text="Własne znaki" FontWeight="SemiBold" Margin="0,4,0,0" />
+              <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="WŁASNE ZNAKI" />
               <TextBox Classes="entry-field" Text="{Binding GeneratorCustomCharacters, Mode=TwoWay}"
                        PlaceholderText="Wpisz własne znaki"
                        textInput:TextInputOptions.AutoCapitalization="False"
@@ -1811,7 +1794,7 @@
               <TextBlock Text="{Binding GeneratorSettingsError}" IsVisible="{Binding GeneratorSettingsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                          TextWrapping="Wrap" Foreground="{DynamicResource ErrorBrush}" FontSize="12" />
               <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center" Margin="0,6,0,0">
-                <TextBlock Text="Długość hasła" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <ContentControl Theme="{StaticResource SettingsSectionHeading}" Content="DŁUGOŚĆ HASŁA" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding GeneratorLength, StringFormat='{}{0:0}'}"
                            FontSize="18" FontWeight="Bold" Foreground="{DynamicResource PrimaryBrush}"
                            VerticalAlignment="Center" />

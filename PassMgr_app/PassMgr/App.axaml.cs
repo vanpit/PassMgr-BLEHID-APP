@@ -12,7 +12,7 @@ namespace PassMgr;
 public partial class App : Application
 {
     public static PendingShareService PendingShares { get; } = new();
-    public static System.Func<bool>? CloseTextDrawer { get; set; }
+    public static System.Func<bool>? TryHandleBack { get; set; }
     public static System.Action? CloseAiShell { get; set; }
     public static System.Action? StopTextTransfer { get; set; }
     public static event System.Action? PinnedSchemeDragCanceled;

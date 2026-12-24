@@ -8,6 +8,22 @@
       <BoxShadows x:Key="KeyShadow">0 1 1 #80040812, 0 0 1 1 #276F83ED, inset 0 1 0 #5FB5C5FF</BoxShadows>
       <BoxShadows x:Key="EntrySummaryShadow">0 1 1 #80040812, 0 0 1 1 #146F83ED, inset 0 1 0 #30B5C5FF</BoxShadows>
       <BoxShadows x:Key="InsetShadow">inset 0 0 0 1 #6095AAFF, inset 0 1 2 #84040812</BoxShadows>
+      <ControlTheme x:Key="SettingsSectionHeading" TargetType="ContentControl">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource SettingsHeadingBrush}" />
+        <Setter Property="Margin" Value="0,4,0,2" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <TextBlock Text="{TemplateBinding Content}" VerticalAlignment="Center" />
+              <Border Grid.Column="1" Height="1" VerticalAlignment="Center"
+                      Background="{DynamicResource BorderBrush}" Opacity="0.55" />
+            </Grid>
+          </ControlTemplate>
+        </Setter>
+      </ControlTheme>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceInclude x:Key="Dark" Source="avares://PassMgr/Themes/MidnightDark.axaml" />
         <ResourceInclude x:Key="Light" Source="avares://PassMgr/Themes/MidnightLight.axaml" />

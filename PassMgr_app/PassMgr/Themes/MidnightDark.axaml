@@ -14,6 +14,7 @@
   <Color x:Key="SystemFillColorCritical">#FB7185</Color>
 
   <SolidColorBrush x:Key="PrimaryBrush" Color="#8F9DFF" />
+  <SolidColorBrush x:Key="SettingsHeadingBrush" Color="#ADAFFF" />
   <SolidColorBrush x:Key="SecondaryBrush" Color="#82D1F6" />
   <SolidColorBrush x:Key="PrimaryTextBrush" Color="#F1F4FC" />
   <SolidColorBrush x:Key="SecondaryTextBrush" Color="#B3C0D7" />
