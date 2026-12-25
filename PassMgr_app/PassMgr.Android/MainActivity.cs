@@ -12,7 +12,6 @@ using Android.Views;
 using AndroidX.Core.View;
 using Avalonia.Android;
 using Avalonia.Controls;
-using Avalonia.Controls.Platform;
 using PassMgr.Ble;
 using PassMgr.ViewModels;
 using PassMgr.Views;
@@ -41,10 +40,15 @@ public class MainActivity : AvaloniaMainActivity
     private ScreenOffReceiver? _screenOffReceiver;
     private MainView? _mainView;
     private TopLevel? _mainTopLevel;
-    private bool _rainStatusBarApplied;
+    private bool _rainSystemBarsApplied;
     private bool _originalLightStatusBar;
+    private bool _originalLightNavigationBar;
     private bool _originalStatusBarContrast;
+    private bool _originalNavigationBarContrast;
+    private Avalonia.Media.Color? _originalSystemBarColor;
     private global::Android.Graphics.Color _originalStatusBarColor;
+    private global::Android.Graphics.Color _originalNavigationBarColor;
+    private global::Android.Graphics.Color _originalNavigationBarDividerColor;
     private const int PermissionRequest = 100;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -100,66 +104,83 @@ public class MainActivity : AvaloniaMainActivity
             _mainView = view;
             _mainTopLevel = TopLevel.GetTopLevel(view);
             view.MatrixRainEnabledChanged += OnMatrixRainEnabledChanged;
-            if (_mainTopLevel?.InsetsManager is { } insets)
-                insets.SafeAreaChanged += OnSafeAreaChanged;
-            UpdateRainStatusBar();
+            UpdateRainSystemBars();
         }
     }
 
-    private void OnMatrixRainEnabledChanged(object? sender, EventArgs e) => UpdateRainStatusBar();
+    private void OnMatrixRainEnabledChanged(object? sender, EventArgs e) => UpdateRainSystemBars();
 
-    // On older Android versions extend only under the status bar. Leaving decor fitting in
-    // place for the other edges preserves native navigation and AdjustResize behavior.
-    private void OnSafeAreaChanged(object? sender, SafeAreaChangedArgs e) => UpdateLegacyStatusBarInset();
-
-    private void UpdateLegacyStatusBarInset()
-    {
-        if (OperatingSystem.IsAndroidVersionAtLeast(35) || !_rainStatusBarApplied ||
-            _mainTopLevel is not { } topLevel || Window?.DecorView is not { } decor)
-            return;
-
-        var top = ViewCompat.GetRootWindowInsets(decor)?
-            .GetInsets(WindowInsetsCompat.Type.StatusBars() | WindowInsetsCompat.Type.DisplayCutout())?.Top ?? 0;
-        _mainView?.SetLegacyStatusBarInset(top / topLevel.RenderScaling);
-    }
-
-    private void UpdateRainStatusBar()
+    private void UpdateRainSystemBars()
     {
         if (Window is not { } window || window.DecorView is not { } decor || _mainView is not { } view)
             return;
 
         var enabled = view.IsMatrixRainEnabled;
-        if (!enabled && !_rainStatusBarApplied) return;
+        if (!enabled && !_rainSystemBarsApplied) return;
 
         if (WindowCompat.GetInsetsController(window, decor) is not { } controller) return;
 
-        // Unlike the status bar color, contrast enforcement can still add a scrim on API 35.
+        // Android 15+ already lays out edge-to-edge. The contrast APIs still control
+        // system scrims, including the background of three-button navigation.
 #pragma warning disable CA1422
-        if (!_rainStatusBarApplied)
+        if (!_rainSystemBarsApplied)
         {
+            _originalSystemBarColor = _mainTopLevel?.InsetsManager?.SystemBarColor;
             _originalLightStatusBar = controller.AppearanceLightStatusBars;
+            _originalLightNavigationBar = controller.AppearanceLightNavigationBars;
             if (OperatingSystem.IsAndroidVersionAtLeast(29))
+            {
                 _originalStatusBarContrast = window.StatusBarContrastEnforced;
+                _originalNavigationBarContrast = window.NavigationBarContrastEnforced;
+            }
             if (!OperatingSystem.IsAndroidVersionAtLeast(35))
                 _originalStatusBarColor = new global::Android.Graphics.Color(window.StatusBarColor);
+            if (!OperatingSystem.IsAndroidVersionAtLeast(36))
+                _originalNavigationBarColor = new global::Android.Graphics.Color(window.NavigationBarColor);
+            if (OperatingSystem.IsAndroidVersionAtLeast(28) && !OperatingSystem.IsAndroidVersionAtLeast(35))
+                _originalNavigationBarDividerColor = new global::Android.Graphics.Color(window.NavigationBarDividerColor);
         }
 
-        var changed = enabled != _rainStatusBarApplied;
-        _rainStatusBarApplied = enabled;
-        controller.AppearanceLightStatusBars = !enabled && _originalLightStatusBar;
-        if (OperatingSystem.IsAndroidVersionAtLeast(29))
-            window.StatusBarContrastEnforced = !enabled && _originalStatusBarContrast;
+        var changed = enabled != _rainSystemBarsApplied;
+        _rainSystemBarsApplied = enabled;
+        var transparent = global::Android.Graphics.Color.Transparent;
+        // Avalonia reapplies its system-bar state when the surface becomes visible.
+        if (changed && OperatingSystem.IsAndroidVersionAtLeast(35) &&
+            _mainTopLevel?.InsetsManager is { } systemInsets)
+            systemInsets.SystemBarColor = enabled ? Avalonia.Media.Colors.Transparent : _originalSystemBarColor;
+
         if (!OperatingSystem.IsAndroidVersionAtLeast(35))
         {
-            window.SetStatusBarColor(enabled ? global::Android.Graphics.Color.Transparent : _originalStatusBarColor);
-            var visibility = decor.SystemUiFlags;
-            decor.SystemUiFlags = enabled
-                ? visibility | SystemUiFlags.LayoutFullscreen
-                : visibility & ~SystemUiFlags.LayoutFullscreen;
-            if (enabled) UpdateLegacyStatusBarInset();
-            else view.SetLegacyStatusBarInset(0);
+            // Let Avalonia keep the safe-area and input-pane coordinates in sync.
+            if (changed && _mainTopLevel?.InsetsManager is { } insets)
+                insets.DisplayEdgeToEdgePreference = enabled;
+
+            if (enabled)
+            {
+                window.ClearFlags(WindowManagerFlags.TranslucentStatus | WindowManagerFlags.TranslucentNavigation);
+                window.AddFlags(WindowManagerFlags.DrawsSystemBarBackgrounds);
+            }
+            if (enabled && OperatingSystem.IsAndroidVersionAtLeast(30) && window.Attributes is { } attributes &&
+                attributes.LayoutInDisplayCutoutMode != LayoutInDisplayCutoutMode.Always)
+            {
+                attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.Always;
+                window.Attributes = attributes;
+            }
+            window.SetStatusBarColor(enabled ? transparent : _originalStatusBarColor);
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+                window.NavigationBarDividerColor = enabled ? transparent : _originalNavigationBarDividerColor;
             if (changed) decor.RequestApplyInsets();
         }
+
+        controller.AppearanceLightStatusBars = !enabled && _originalLightStatusBar;
+        controller.AppearanceLightNavigationBars = !enabled && _originalLightNavigationBar;
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            window.StatusBarContrastEnforced = !enabled && _originalStatusBarContrast;
+            window.NavigationBarContrastEnforced = !enabled && _originalNavigationBarContrast;
+        }
+        if (!OperatingSystem.IsAndroidVersionAtLeast(36))
+            window.SetNavigationBarColor(enabled ? transparent : _originalNavigationBarColor);
 #pragma warning restore CA1422
     }
 
@@ -185,7 +206,7 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnResume()
     {
         base.OnResume();
-        UpdateRainStatusBar();
+        UpdateRainSystemBars();
         _screenCaptureProtection?.Apply();
         _resumed = true;
         ApplyAiShellScreenSetting();
@@ -201,7 +222,7 @@ public class MainActivity : AvaloniaMainActivity
         base.OnWindowFocusChanged(hasFocus);
         if (hasFocus)
         {
-            UpdateRainStatusBar();
+            UpdateRainSystemBars();
             ReconcileBle("window focus gained");
         }
     }
@@ -359,7 +380,6 @@ public class MainActivity : AvaloniaMainActivity
     {
         _destroyed = true;
         if (_mainView is not null) _mainView.MatrixRainEnabledChanged -= OnMatrixRainEnabledChanged;
-        if (_mainTopLevel?.InsetsManager is { } insets) insets.SafeAreaChanged -= OnSafeAreaChanged;
         if (App.ActivityMainViewModelCreated == ObserveMainViewModel) App.ActivityMainViewModelCreated = null;
         if (_viewModel is not null) _viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
         _viewModel = null;

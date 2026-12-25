@@ -65,24 +65,18 @@ public partial class MainView : UserControl
     private CancellationTokenSource? _aiStopHold;
     private Action? _aiShortStop;
     private long _aiStopPressedAt;
-    private double _legacyStatusBarInset;
-
     public bool IsMatrixRainEnabled => MainRain.IsEnabled;
     public event EventHandler? MatrixRainEnabledChanged;
-
-    public void SetLegacyStatusBarInset(double inset)
-    {
-        if (_legacyStatusBarInset == inset) return;
-        _legacyStatusBarInset = inset;
-        if (inset > 0) Padding = new Thickness(0, inset, 0, 0);
-        else ClearValue(PaddingProperty);
-    }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == PaddingProperty && OperatingSystem.IsAndroid() && MainRain is not null)
+        {
             UpdateRainBounds();
+            if (!OperatingSystem.IsAndroidVersionAtLeast(35))
+                UpdateScreenMetrics(Bounds.Size);
+        }
     }
 
     private void MainLayoutSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -92,13 +86,13 @@ public partial class MainView : UserControl
 
     private void UpdateRainBounds()
     {
-        // Keep the content in the safe area; only the rain extends above it.
-        var top = IsMatrixRainEnabled ? Padding.Top : 0;
-        var margin = new Thickness(0, -top, 0, 0);
-        MainRain.Margin = ShellRain.Margin = margin;
-        MainLayout.ClipToBounds = top == 0;
-        MainLayout.Clip = top > 0
-            ? new RectangleGeometry(new Rect(0, -top, MainLayout.Bounds.Width, MainLayout.Bounds.Height + top))
+        // Only the background extends into the insets. Keep all interactive content in the safe area.
+        var insets = IsMatrixRainEnabled ? Padding : default;
+        var margin = new Thickness(-insets.Left, -insets.Top, -insets.Right, -insets.Bottom);
+        MainRain.Margin = ShellRain.Margin = ShellBackground.Margin = margin;
+        MainLayout.ClipToBounds = insets == default;
+        MainLayout.Clip = insets != default
+            ? new RectangleGeometry(new Rect(MainLayout.Bounds.Size).Inflate(insets))
             : null;
     }
 
@@ -661,11 +655,21 @@ public partial class MainView : UserControl
 
     private void ViewSizeChanged(object? sender, SizeChangedEventArgs e)
     {
+        UpdateScreenMetrics(e.NewSize);
+        Dispatcher.UIThread.Post(() => UpdateDrawerHeight(Bounds.Height));
+    }
+
+    // Older Android versions previously reported a window that excluded the system bars.
+    private Thickness LegacySystemBarInsets =>
+        OperatingSystem.IsAndroid() && !OperatingSystem.IsAndroidVersionAtLeast(35) ? Padding : default;
+
+    private void UpdateScreenMetrics(Size size)
+    {
         if (DataContext is MainViewModel vm)
         {
-            vm.SetScreenWidth(e.NewSize.Width);
-            UpdateDrawerHeight(e.NewSize.Height);
-            Dispatcher.UIThread.Post(() => UpdateDrawerHeight(Bounds.Height));
+            var insets = LegacySystemBarInsets;
+            vm.SetScreenWidth(Math.Max(0, size.Width - insets.Left - insets.Right));
+            UpdateDrawerHeight(size.Height);
         }
     }
 
@@ -679,8 +683,9 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         var card = this.FindControl<Border>("DongleStatusCard");
         var bottom = card?.TranslatePoint(new Point(0, card.Bounds.Height), this)?.Y ?? 0;
-        height -= _legacyStatusBarInset;
-        bottom -= _legacyStatusBarInset;
+        var insets = LegacySystemBarInsets;
+        height -= insets.Top + insets.Bottom;
+        bottom -= insets.Top;
         vm.SetDrawerHeight(height, Math.Clamp(bottom, 0, Math.Max(0, height - 60)));
     }
 
