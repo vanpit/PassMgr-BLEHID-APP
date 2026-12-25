@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -64,10 +65,52 @@ public partial class MainView : UserControl
     private CancellationTokenSource? _aiStopHold;
     private Action? _aiShortStop;
     private long _aiStopPressedAt;
+    private double _legacyStatusBarInset;
+
+    public bool IsMatrixRainEnabled => MainRain.IsEnabled;
+    public event EventHandler? MatrixRainEnabledChanged;
+
+    public void SetLegacyStatusBarInset(double inset)
+    {
+        if (_legacyStatusBarInset == inset) return;
+        _legacyStatusBarInset = inset;
+        if (inset > 0) Padding = new Thickness(0, inset, 0, 0);
+        else ClearValue(PaddingProperty);
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == PaddingProperty && OperatingSystem.IsAndroid() && MainRain is not null)
+            UpdateRainBounds();
+    }
+
+    private void MainLayoutSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (OperatingSystem.IsAndroid()) UpdateRainBounds();
+    }
+
+    private void UpdateRainBounds()
+    {
+        // Keep the content in the safe area; only the rain extends above it.
+        var top = IsMatrixRainEnabled ? Padding.Top : 0;
+        var margin = new Thickness(0, -top, 0, 0);
+        MainRain.Margin = ShellRain.Margin = margin;
+        MainLayout.ClipToBounds = top == 0;
+        MainLayout.Clip = top > 0
+            ? new RectangleGeometry(new Rect(0, -top, MainLayout.Bounds.Width, MainLayout.Bounds.Height + top))
+            : null;
+    }
 
     public MainView()
     {
         InitializeComponent();
+        MainRain.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != IsEnabledProperty) return;
+            MatrixRainEnabledChanged?.Invoke(this, EventArgs.Empty);
+            if (OperatingSystem.IsAndroid()) UpdateRainBounds();
+        };
         var generateButton = this.FindControl<Button>("GeneratePasswordButton")!;
         generateButton.AddHandler(PointerPressedEvent, GeneratePasswordPressed, RoutingStrategies.Tunnel, true);
         generateButton.AddHandler(PointerMovedEvent, GeneratePasswordMoved, RoutingStrategies.Tunnel, true);
@@ -636,6 +679,8 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         var card = this.FindControl<Border>("DongleStatusCard");
         var bottom = card?.TranslatePoint(new Point(0, card.Bounds.Height), this)?.Y ?? 0;
+        height -= _legacyStatusBarInset;
+        bottom -= _legacyStatusBarInset;
         vm.SetDrawerHeight(height, Math.Clamp(bottom, 0, Math.Max(0, height - 60)));
     }
 

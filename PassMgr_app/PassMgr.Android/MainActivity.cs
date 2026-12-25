@@ -9,9 +9,13 @@ using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Views;
+using AndroidX.Core.View;
 using Avalonia.Android;
+using Avalonia.Controls;
+using Avalonia.Controls.Platform;
 using PassMgr.Ble;
 using PassMgr.ViewModels;
+using PassMgr.Views;
 
 namespace PassMgr.Android;
 
@@ -35,6 +39,12 @@ public class MainActivity : AvaloniaMainActivity
     private readonly BackgroundBleTimeout _backgroundTimeout = new();
     private CancellationTokenSource? _disconnectTimer;
     private ScreenOffReceiver? _screenOffReceiver;
+    private MainView? _mainView;
+    private TopLevel? _mainTopLevel;
+    private bool _rainStatusBarApplied;
+    private bool _originalLightStatusBar;
+    private bool _originalStatusBarContrast;
+    private global::Android.Graphics.Color _originalStatusBarColor;
     private const int PermissionRequest = 100;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -85,6 +95,72 @@ public class MainActivity : AvaloniaMainActivity
         else
             RegisterReceiver(_screenOffReceiver, filter);
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
+        if (Content is MainView view)
+        {
+            _mainView = view;
+            _mainTopLevel = TopLevel.GetTopLevel(view);
+            view.MatrixRainEnabledChanged += OnMatrixRainEnabledChanged;
+            if (_mainTopLevel?.InsetsManager is { } insets)
+                insets.SafeAreaChanged += OnSafeAreaChanged;
+            UpdateRainStatusBar();
+        }
+    }
+
+    private void OnMatrixRainEnabledChanged(object? sender, EventArgs e) => UpdateRainStatusBar();
+
+    // On older Android versions extend only under the status bar. Leaving decor fitting in
+    // place for the other edges preserves native navigation and AdjustResize behavior.
+    private void OnSafeAreaChanged(object? sender, SafeAreaChangedArgs e) => UpdateLegacyStatusBarInset();
+
+    private void UpdateLegacyStatusBarInset()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(35) || !_rainStatusBarApplied ||
+            _mainTopLevel is not { } topLevel || Window?.DecorView is not { } decor)
+            return;
+
+        var top = ViewCompat.GetRootWindowInsets(decor)?
+            .GetInsets(WindowInsetsCompat.Type.StatusBars() | WindowInsetsCompat.Type.DisplayCutout())?.Top ?? 0;
+        _mainView?.SetLegacyStatusBarInset(top / topLevel.RenderScaling);
+    }
+
+    private void UpdateRainStatusBar()
+    {
+        if (Window is not { } window || window.DecorView is not { } decor || _mainView is not { } view)
+            return;
+
+        var enabled = view.IsMatrixRainEnabled;
+        if (!enabled && !_rainStatusBarApplied) return;
+
+        if (WindowCompat.GetInsetsController(window, decor) is not { } controller) return;
+
+        // Unlike the status bar color, contrast enforcement can still add a scrim on API 35.
+#pragma warning disable CA1422
+        if (!_rainStatusBarApplied)
+        {
+            _originalLightStatusBar = controller.AppearanceLightStatusBars;
+            if (OperatingSystem.IsAndroidVersionAtLeast(29))
+                _originalStatusBarContrast = window.StatusBarContrastEnforced;
+            if (!OperatingSystem.IsAndroidVersionAtLeast(35))
+                _originalStatusBarColor = new global::Android.Graphics.Color(window.StatusBarColor);
+        }
+
+        var changed = enabled != _rainStatusBarApplied;
+        _rainStatusBarApplied = enabled;
+        controller.AppearanceLightStatusBars = !enabled && _originalLightStatusBar;
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+            window.StatusBarContrastEnforced = !enabled && _originalStatusBarContrast;
+        if (!OperatingSystem.IsAndroidVersionAtLeast(35))
+        {
+            window.SetStatusBarColor(enabled ? global::Android.Graphics.Color.Transparent : _originalStatusBarColor);
+            var visibility = decor.SystemUiFlags;
+            decor.SystemUiFlags = enabled
+                ? visibility | SystemUiFlags.LayoutFullscreen
+                : visibility & ~SystemUiFlags.LayoutFullscreen;
+            if (enabled) UpdateLegacyStatusBarInset();
+            else view.SetLegacyStatusBarInset(0);
+            if (changed) decor.RequestApplyInsets();
+        }
+#pragma warning restore CA1422
     }
 
     protected override void OnNewIntent(Intent? intent)
@@ -109,6 +185,7 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnResume()
     {
         base.OnResume();
+        UpdateRainStatusBar();
         _screenCaptureProtection?.Apply();
         _resumed = true;
         ApplyAiShellScreenSetting();
@@ -122,7 +199,11 @@ public class MainActivity : AvaloniaMainActivity
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
-        if (hasFocus) ReconcileBle("window focus gained");
+        if (hasFocus)
+        {
+            UpdateRainStatusBar();
+            ReconcileBle("window focus gained");
+        }
     }
 
     private void ReconcileBle(string reason)
@@ -277,6 +358,8 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnDestroy()
     {
         _destroyed = true;
+        if (_mainView is not null) _mainView.MatrixRainEnabledChanged -= OnMatrixRainEnabledChanged;
+        if (_mainTopLevel?.InsetsManager is { } insets) insets.SafeAreaChanged -= OnSafeAreaChanged;
         if (App.ActivityMainViewModelCreated == ObserveMainViewModel) App.ActivityMainViewModelCreated = null;
         if (_viewModel is not null) _viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
         _viewModel = null;

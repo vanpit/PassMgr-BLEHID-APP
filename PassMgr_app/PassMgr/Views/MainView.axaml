@@ -352,8 +352,8 @@
       </Style.Animations>
     </Style>
   </UserControl.Styles>
-  <Grid ClipToBounds="True">
-    <views:MatrixRain IsVisible="{Binding !AiShellOpen}"
+  <Grid x:Name="MainLayout" ClipToBounds="True" SizeChanged="MainLayoutSizeChanged">
+    <views:MatrixRain x:Name="MainRain" IsVisible="{Binding !AiShellOpen}"
                       IsEnabled="{DynamicResource MatrixRainVisible}" IsHitTestVisible="False" />
     <ScrollViewer ScrollChanged="MainScrollChanged">
       <StackPanel Margin="16,20,16,24" Spacing="14" MaxWidth="720">
@@ -1816,7 +1816,7 @@
       </Border>
     </Grid>
   <Grid IsVisible="{Binding AiShellOpen}" Background="{DynamicResource AppBackgroundBrush}">
-    <views:MatrixRain IsVisible="{Binding AiShellOpen}" IsAnimationPaused="True"
+    <views:MatrixRain x:Name="ShellRain" IsVisible="{Binding AiShellOpen}" IsAnimationPaused="True"
                       IsEnabled="{DynamicResource MatrixRainVisible}" IsHitTestVisible="False" />
     <InputPaneAwareDecorator Behavior="Resize">
       <Border Classes="luminous-panel" Margin="8" MaxWidth="720" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
